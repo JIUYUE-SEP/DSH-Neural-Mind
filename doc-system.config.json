@@ -1,0 +1,17 @@
+{
+  "design": {
+    "designDir": "docs/design",
+    "indexFile": "DESIGN.md",
+    "indexHeading": "## 设计树索引",
+    "baselineFile": "docs/design/.baseline",
+    "requireCode": true,
+    "codeRoots": ["lib"],
+    "sectionIdRule": "increasing"
+  },
+  "ops": {
+    "legacyDir": "docs/legacy/ops",
+    "queueFile": "NEXT_STEPS.md",
+    "completedFile": "docs/legacy/completed.md",
+    "maxCurrent": 1
+  }
+}

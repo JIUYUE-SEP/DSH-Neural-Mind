@@ -1,0 +1,597 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { createSearch } from '../lib/search.js'
+import { eligible } from '../lib/access.js'
+import { DAY_MS } from '../lib/util.js'
+import { lexicalEmbedder, testConfig, withLexVectors, withVectors } from './helpers.mjs'
+
+const cfg = testConfig(undefined)
+const rankCfg = { ...cfg.decay, ...cfg.scoring }
+// 2026-11-24 裁决:检索是**纯向量单路**,没有向量路就不召回(返回 null)。
+// 所以"只看检索机制本身"的用例必须给可用 embedder;夹具内容与查询共享词面时词袋 cos
+// 常常低于闸门默认线 0.55,而本文件多数用例测的是硬过滤 / 排序列 / 冷启动,不是准入:
+// 这些用例显式关闸门(项目既有做法),闸门本身另有专门用例(见下方"绝对相关性闸门")。
+const cfgNoGate = testConfig({ coldStartMinLocal: 0, relevanceGate: { enabled: false } })
+const rankNoGate = { ...cfgNoGate.decay, ...cfgNoGate.scoring }
+const NOW = Date.parse('2026-09-15T12:00:00Z')
+const isoDaysAgo = (d) => new Date(NOW - d * DAY_MS).toISOString()
+
+/** 词面 embedder:夹具通过 `withLexVectors` 带上同一指纹的向量。 */
+const embedder = lexicalEmbedder()
+/** 无法走向量路(未配端点 / 缺凭据 / 服务降级)——只给"必须返回 null"的用例。 */
+const noEmbedder = { available: async () => false, model: '', embedQuery: async () => null, embedChunks: async () => undefined }
+
+function memory(over) {
+  return withLexVectors({
+    id: over.id,
+    content: over.content,
+    kind: 'event',
+    source: 'user',
+    importance: 5,
+    confidence: 0.9,
+    topic: '依赖管理',
+    eventTime: isoDaysAgo(1),
+    workspaceId: '/repo/a',
+    workspaceLabel: 'a',
+    sessionId: 's1',
+    evidence: [],
+    status: 'active',
+    createdAt: isoDaysAgo(1),
+    ...over,
+  }, embedder)
+}
+
+test('检索硬过滤(§5.4):hidden 全域不可见;sensitive 不跨域;private 只进不出;archived 仅 recall', async () => {
+  const cfgPriv = testConfig({ privateWorkspaces: ['/repo/priv'], sensitiveNoCross: true, relevanceGate: { enabled: false } })
+  const searchPriv = createSearch({ cfg: cfgPriv, rankCfg: { ...cfgPriv.decay, ...cfgPriv.scoring }, embedder, logger: console })
+  searchPriv.upsertMemory(memory({ id: 'm_hidden', content: '隐藏的记忆 pnpm', hidden: true }))
+  searchPriv.upsertMemory(memory({ id: 'm_sensitive', content: '敏感的记忆 pnpm', sensitive: true, workspaceId: '/repo/b', workspaceLabel: 'b' }))
+  searchPriv.upsertMemory(memory({ id: 'm_private', content: '私有的记忆 pnpm', workspaceId: '/repo/priv', workspaceLabel: 'priv' }))
+  searchPriv.upsertMemory(memory({ id: 'm_archived', content: '已归档的记忆 pnpm', status: 'archived' }))
+  searchPriv.upsertMemory(memory({ id: 'm_normal', content: '正常的记忆 pnpm' }))
+
+  const fromA = { workspaceId: '/repo/a', sessionId: 's2' }
+  const hits = await searchPriv.search({ query: 'pnpm', current: fromA, purpose: 'inject', limit: 10 })
+  const ids = hits.map((h) => h.id)
+  assert.deepEqual(ids, ['m_normal'], `只有正常条目可注入,实际 ${ids}`)
+
+  const recalled = await searchPriv.search({ query: 'pnpm', current: fromA, purpose: 'recall', includeArchived: true, limit: 10 })
+  const rids = recalled.map((h) => h.id)
+  assert.ok(rids.includes('m_archived'), 'archived recall 可见')
+  assert.ok(!rids.includes('m_hidden'), 'hidden recall 也不可见')
+
+  // 本地视角:sensitive 本地照常;private 本地可见
+  const fromB = await searchPriv.search({ query: 'pnpm', current: { workspaceId: '/repo/b', sessionId: 's3' }, purpose: 'inject', limit: 10 })
+  assert.ok(fromB.some((h) => h.id === 'm_sensitive'), 'sensitive 本地照常')
+  const fromPriv = await searchPriv.search({ query: 'pnpm', current: { workspaceId: '/repo/priv', sessionId: 's4' }, purpose: 'inject', limit: 10 })
+  assert.ok(fromPriv.some((h) => h.id === 'm_private'), 'private 本地可见')
+})
+
+test('主人视角(purpose:owner):除 hidden 外全池可见;语义与字面同一批(C5/C6)', async () => {
+  // 记忆页三条路(列表 / 语义 / 字面)必须看到同一批记录:归档、隐私、sensitive 都在,
+  // 只排除 hard forget 的 hidden。以前 ownerView 先 return true,hidden 也被搜出来;
+  // 字面路又没传 purpose,隐私与 sensitive 全被默认域过滤掉——两处都要锁死。
+  const cfgOwner = testConfig({ privateWorkspaces: ['/repo/priv'], sensitiveNoCross: true, coldStartMinLocal: 0, relevanceGate: { enabled: false } })
+  const ownerSearch = createSearch({ cfg: cfgOwner, rankCfg: { ...cfgOwner.decay, ...cfgOwner.scoring }, embedder, logger: console })
+  ownerSearch.upsertMemory(memory({ id: 'm_priv', content: 'pnpm owner', workspaceId: '/repo/priv/proj' }))
+  ownerSearch.upsertMemory(memory({ id: 'm_sens', content: 'pnpm owner', workspaceId: '/repo/b', sensitive: true }))
+  ownerSearch.upsertMemory(memory({ id: 'm_arch', content: 'pnpm owner', status: 'archived' }))
+  ownerSearch.upsertMemory(memory({ id: 'm_hidden', content: 'pnpm owner', hidden: true }))
+
+  const visible = ['m_arch', 'm_priv', 'm_sens']
+  const semantic = await ownerSearch.search({ query: 'pnpm owner', purpose: 'owner', limit: 10 })
+  assert.deepEqual(semantic.map((hit) => hit.id).sort(), visible, '语义:除 hidden 外全池可见')
+  const literal = await ownerSearch.literal({ needle: 'pnpm owner', purpose: 'owner', limit: 10 })
+  assert.deepEqual(literal.map((hit) => hit.id).sort(), visible, '字面:与语义同一批')
+
+  // 对照:默认 recall 口径仍按域过滤(证明 owner 视角确实换了口径,不是恒真)。
+  const recall = await ownerSearch.search({ query: 'pnpm owner', purpose: 'recall', limit: 10 })
+  assert.deepEqual(recall, [], '默认口径下隐私/sensitive 不跨域、archived 默认不列、hidden 不可见')
+})
+
+test('R4(0.6.6):默认配置 sensitive 开关关闭——标记不拦跨域;显式打开仍拦', async () => {
+  // 默认(sensitiveNoCross=false):标了 sensitive 的技术记忆可跨工作区带入(R4 的目的)
+  const searchDefault = createSearch({ cfg: cfgNoGate, rankCfg: rankNoGate, embedder, logger: console })
+  searchDefault.upsertMemory(memory({ id: 'm_marked', content: '标了敏感的 pnpm 技术记忆', sensitive: true, workspaceId: '/repo/b', workspaceLabel: 'b' }))
+  const fromA = { workspaceId: '/repo/a', sessionId: 's2' }
+  const openHits = await searchDefault.search({ query: 'pnpm', current: fromA, purpose: 'inject', limit: 10 })
+  assert.ok(openHits.some((h) => h.id === 'm_marked'), '默认配置下 sensitive 标记不拦跨域(R4)')
+
+  // 显式打开开关:同一份池子恢复跨域拦截(机制未删,只是默认关)
+  const cfgStrict = testConfig({ sensitiveNoCross: true, relevanceGate: { enabled: false } })
+  const searchStrict = createSearch({
+    cfg: cfgStrict,
+    rankCfg: { ...cfgStrict.decay, ...cfgStrict.scoring },
+    embedder,
+    logger: console,
+  })
+  searchStrict.upsertMemory(memory({ id: 'm_marked', content: '标了敏感的 pnpm 技术记忆', sensitive: true, workspaceId: '/repo/b', workspaceLabel: 'b' }))
+  const blocked = await searchStrict.search({ query: 'pnpm', current: fromA, purpose: 'inject', limit: 10 })
+  assert.ok(!blocked.some((h) => h.id === 'm_marked'), '打开开关后仍跨域拦截')
+})
+
+test('本会话排除:当前会话的 L0 条目不参与动态注入(§4.2)', async () => {
+  const search = createSearch({ cfg: cfgNoGate, rankCfg: rankNoGate, embedder, logger: console })
+  const hot = withLexVectors({
+    id: 'hb_1', sessionId: 's1', workspaceId: '/repo/a', workspaceLabel: 'a',
+    turn: 1, startSeq: 0, endSeq: 3, content: '刚才讨论的 pnpm 内容', digested: false, createdAt: isoDaysAgo(0),
+  }, embedder)
+  search.upsertHot(hot)
+  const sameSession = await search.search({ query: 'pnpm', current: { workspaceId: '/repo/a', sessionId: 's1' }, purpose: 'inject', limit: 5 })
+  assert.equal(sameSession.length, 0, '本会话 L0 排除')
+  const otherSession = await search.search({ query: 'pnpm', current: { workspaceId: '/repo/a', sessionId: 's2' }, purpose: 'inject', limit: 5 })
+  assert.equal(otherSession.length, 1, '其他会话可见')
+  // 消化后退出检索池(§1)
+  search.upsertHot({ ...hot, digested: true })
+  const afterDigest = await search.search({ query: 'pnpm', current: { workspaceId: '/repo/a', sessionId: 's2' }, purpose: 'inject', limit: 5 })
+  assert.equal(afterDigest.length, 0)
+})
+
+test('默认检索（不传 workspaceOnly）仍是全池：异地记忆照常可搜', async () => {
+  // §16.11.1 的"同工作区优先"是注入编排的两遍检索，不是把 search() 改成只搜本地：
+  // 手动 recall / 记忆页 / 第二遍回退都靠默认全池。这条锁住默认参数不会被顺手改窄。
+  const search = createSearch({ cfg: cfgNoGate, rankCfg: rankNoGate, embedder, logger: console })
+  search.upsertMemory(memory({ id: 'm_remote', content: '异地的 pnpm 记忆', workspaceId: '/repo/b' }))
+  const hits = await search.search({ query: 'pnpm', current: { workspaceId: '/repo/a', sessionId: 's' }, purpose: 'inject', limit: 5 })
+  assert.equal(hits.length, 1, '默认全池,异地记忆可见')
+})
+
+test('同工作区优先（第一遍）：只留同域 + entity=user 的异地偏好；recall 不受影响', async () => {
+  // §16.11.1：注入的第一遍只取 `workspaceId` 相同的记录；`entity='user'` 的偏好
+  // 天然跨项目，不受此限。回退（第二遍）由 inject.js 在"可注入集合为空"时发起，
+  // 这里只锁 search 侧的两遍过滤口径。
+  const search = createSearch({ cfg: cfgNoGate, rankCfg: rankNoGate, embedder, logger: console })
+  search.rebuild([
+    memory({ id: 'm_local', content: 'pnpm 本地事件' }),
+    memory({ id: 'm_remote', content: 'pnpm 异地事件', workspaceId: '/repo/b', workspaceLabel: 'b' }),
+    memory({ id: 'm_user_remote', content: 'pnpm 异地用户偏好', workspaceId: '/repo/b', workspaceLabel: 'b', entity: 'user' }),
+    memory({ id: 'm_pending_local', content: 'pnpm 本地未决', kind: 'pending' }),
+  ], [])
+  const current = { workspaceId: '/repo/a', sessionId: 's' }
+  const first = await search.search({ query: 'pnpm', current, purpose: 'inject', workspaceOnly: true, limit: 10 })
+  assert.deepEqual(first.map((h) => h.id).sort(), ['m_local', 'm_pending_local', 'm_user_remote'],
+    '第一遍：本地事件/未决 + entity=user 异地偏好；普通异地事件不出现')
+  const full = await search.search({ query: 'pnpm', current, purpose: 'inject', limit: 10 })
+  assert.deepEqual(full.map((h) => h.id).sort(), ['m_local', 'm_pending_local', 'm_remote', 'm_user_remote'],
+    '第二遍/默认：全池都可见（回退由编排层决定）')
+  const recall = await search.search({ query: 'pnpm', current, purpose: 'recall', workspaceOnly: true, limit: 10 })
+  assert.deepEqual(recall.map((h) => h.id).sort(), ['m_local', 'm_pending_local', 'm_remote', 'm_user_remote'],
+    '手动召回/记忆页不受"同工作区优先"约束（workspaceOnly 只对注入生效）')
+})
+
+test('两遍检索复用查询向量：reuse 命中时不再调用 embedQuery（只算一次）', async () => {
+  // §16.11.1 实现约束：查询向量只算一次，第二遍复用。这里用计数 embedder 直接观察调用次数：
+  // 不传 reuse 时两遍 = 两次；传同一个 reuse 对象时两遍 = 一次。若有人把 reuse 短路删掉，
+  // 第二条断言会红（嵌入一次查询的成本会翻倍，且两遍可能落到不同模型上）。
+  let calls = 0
+  const counting = {
+    model: 'count-model',
+    available: async () => true,
+    embedQuery: async () => { calls += 1; return [1, 0] },
+    embedChunks: async () => undefined,
+  }
+  const search = createSearch({ cfg: cfgNoGate, rankCfg: rankNoGate, embedder: counting, logger: console })
+  const record = withVectors(memory({ id: 'm_reuse', content: 'pnpm 复用查询向量' }), counting.model,
+    [{ text: 'pnpm 复用查询向量', embedding: [1, 0] }])
+  search.rebuild([record], [])
+  const current = { workspaceId: '/repo/a', sessionId: 's' }
+  const reuse = {}
+  await search.search({ query: 'pnpm', current, purpose: 'inject', workspaceOnly: true, reuse, limit: 5 })
+  await search.search({ query: 'pnpm', current, purpose: 'inject', reuse, limit: 5 })
+  assert.equal(calls, 1, '两遍检索共用同一份查询向量（reuse）')
+  await search.search({ query: 'pnpm', current, purpose: 'inject', limit: 5 })
+  assert.equal(calls, 2, '对照组：不复用时每遍都 embed（证明计数真的在涨）')
+})
+
+test('行为律法不进检索语料：upsert 被忽略，owner 视角/字面/列表都看不到（§16.10.2）', async () => {
+  // 两处都要排除：`search.upsertMemory` 与 `access.eligible`。只做一处的话，
+  // 另一条入口（rebuild / literal / owner）会把 staged 规则当普通命中注入，等于"没确认就生效"。
+  const search = createSearch({ cfg: cfgNoGate, rankCfg: rankNoGate, embedder, logger: console })
+  search.upsertMemory(memory({ id: 'm_rule', content: 'pnpm 规则候选', kind: 'rule', status: 'staged', stagedBy: 'model' }))
+  assert.equal(search.has('m_rule'), false, 'upsertMemory 直接忽略 rule（不进语料）')
+  assert.equal(search.size, 0, '语料池没有它')
+  // rebuild 是第二条入口：从存储重建时也必须排除。
+  search.rebuild([memory({ id: 'm_rule2', content: 'pnpm 已确认规则', kind: 'rule', status: 'active' })], [])
+  assert.equal(search.has('m_rule2'), false, 'rebuild 同样排除 rule')
+  const semantic = await search.search({ query: 'pnpm', purpose: 'owner', limit: 10 })
+  assert.equal(semantic.some((h) => h.record.kind === 'rule'), false, 'owner 语义搜索也不含 rule')
+  const literal = await search.literal({ needle: 'pnpm', purpose: 'owner', limit: 10 })
+  assert.equal(literal.some((h) => h.record.kind === 'rule'), false, '字面搜索也不含 rule')
+  const listed = await search.list({ current: { workspaceId: '/repo/a', sessionId: 's' }, limit: 10 })
+  assert.equal(listed.some((h) => h.record.kind === 'rule'), false, 'filter-only 列表也不含 rule')
+  // 直接核对 access.eligible 的排除位次：ownerView 也不能把它放出来。
+  assert.equal(eligible({ ref: 'mem', record: { id: 'm_x', kind: 'rule', status: 'active', workspaceId: '/repo/a', hidden: false } }, {
+    current: { workspaceId: '/repo/a', sessionId: 's' }, purpose: 'owner', ownerView: true, cfg: cfgNoGate,
+  }), false, 'rule 在 ownerView 之前就被排除')
+})
+
+test('privateWorkspaces:Windows 正/反斜杠和尾斜杠归一', async () => {
+  const cfgPath = testConfig({ privateWorkspaces: ['C:/repo/priv/'] })
+  const search = createSearch({ cfg: cfgPath, rankCfg: { ...cfgPath.decay, ...cfgPath.scoring }, embedder: noEmbedder, logger: console })
+  const record = memory({ id: 'm_priv', content: 'private pnpm', workspaceId: 'C:\\repo\\priv\\sub' })
+  search.upsertMemory(record)
+  assert.equal(search.canAccess(record, 'mem', {
+    current: { workspaceId: 'C:/repo/priv/sub', sessionId: 's' }, includeArchived: true,
+  }), true, '同域不同分隔符可访问')
+  assert.equal(search.canAccess(record, 'mem', {
+    current: { workspaceId: 'C:/repo/other', sessionId: 's' }, includeArchived: true,
+  }), false, '异地 private 不可访问')
+})
+
+test('filter-only list:纯时间窗/纯 session 可枚举', async () => {
+  const search = createSearch({ cfg, rankCfg, embedder: noEmbedder, logger: console })
+  const now = Date.now()
+  search.upsertMemory(memory({ id: 'm_t1', content: '时间窗一', sessionId: 's1', eventTime: new Date(now - 86_400_000).toISOString() }))
+  search.upsertMemory(memory({ id: 'm_t2', content: '时间窗二', sessionId: 's2', eventTime: new Date(now - 2 * 86_400_000).toISOString() }))
+  const bySession = await search.list({ current: { workspaceId: '/repo/a', sessionId: 's1' }, sessionFilter: 's1', limit: 10 })
+  assert.deepEqual(bySession.map((h) => h.id), ['m_t1'])
+  const byTime = await search.list({
+    current: { workspaceId: '/repo/a', sessionId: 's1' },
+    timeWindow: { from: now - 36 * 3_600_000, to: now }, limit: 10,
+  })
+  assert.deepEqual(byTime.map((h) => h.id), ['m_t1'])
+})
+
+// ── 绝对相关性闸门(§5 v1.9 / 2026-11-24 裁决)──────────────────────────────────
+// 纯向量单路之后闸门只剩 `{ enabled, soloCos }`:注入路径要求 `cos ≥ soloCos`,
+// recall 不受影响;候选及格线 `vectorMinScore` 在向量路内部(先于闸门)。
+
+/** 闸门配置:与默认一致,写全两个键,任何"把共识线加回来"的改动都会让下面用例失真。 */
+const gateCfg = { enabled: true, soloCos: 0.55 }
+
+/** 可控 embedder:查询向量固定 [1,0],便于用 withCos() 精确构造"命中余弦"。 */
+function vectorEmbedder() {
+  return {
+    model: 'test-model',
+    available: async () => true,
+    embedQuery: async () => [1, 0],
+    embedChunks: async () => undefined,
+  }
+}
+
+/**
+ * 构造"与查询向量夹角恰好为 cos"的记录:查询向量是 [1,0],所以单位向量取 [cos, √(1-cos²)]。
+ * 注意别写成 [cos, 0] —— 那样与 [1,0] 的余弦恒为 1,缩放不改变方向(实测踩过)。
+ */
+function withCos(record, cos) {
+  const y = Math.sqrt(Math.max(0, 1 - cos * cos))
+  // 向量挂在**当前模型**的组下(0.7.0):检索按模型键取向量,写旧字段 chunks 会变成"这条没有向量"。
+  return withVectors(record, 'test-model', [{ text: record.content, embedding: [cos, y] }])
+}
+
+test('闸门:开关真的生效——关掉时弱条目照常注入,打开时同一夹具被挡', async () => {
+  // 夹具:内容跟查询不沾边,向量 cos 0.40(< soloCos 0.55)。闸门只认余弦,
+  // 所以"内容与查询逐字相同"的夹具区分不了开关——这里刻意让两者都不沾边。
+  const record = withCos(memory({ id: 'm_weak', content: '完全不相干的内容' }), 0.4)
+  const build = (enabled) => createSearch({
+    cfg: { ...cfg, relevanceGate: { ...gateCfg, enabled } },
+    rankCfg, embedder: vectorEmbedder(), logger: { info: () => {} },
+  })
+  const query = { query: '红烧肉怎么做才好吃', purpose: 'inject', current: { workspaceId: 'w', sessionId: 's' } }
+  const off = build(false)
+  off.rebuild([record], [])
+  assert.equal((await off.search(query)).length, 1, '闸门关闭 → 弱条目照样注入')
+  const on = build(true)
+  on.rebuild([record], [])
+  assert.equal((await on.search(query)).length, 0, '同一夹具在闸门打开时被挡(证明开关真的起作用)')
+})
+
+test('闸门:注入路径 cos < soloCos 被挡(单路时 soloCos 就是唯一门槛)', async () => {
+  const search = createSearch({
+    cfg: { ...cfg, relevanceGate: gateCfg }, rankCfg, embedder: vectorEmbedder(), logger: { info: () => {} },
+  })
+  // 0.40 已过候选及格线 vectorMinScore(0.2),但过不了闸门:挡它的必须是 soloCos。
+  search.rebuild([withCos(memory({ id: 'm_weak', content: '完全不相干的内容' }), 0.40)], [])
+  const hits = await search.search({ query: '红烧肉怎么做才好吃', purpose: 'inject', current: { workspaceId: 'w', sessionId: 's' } })
+  assert.equal(hits.length, 0, 'cos 0.40 < soloCos 0.55 → 不注入')
+})
+
+test('闸门:注入路径 cos ≥ soloCos 放行', async () => {
+  const search = createSearch({
+    cfg: { ...cfg, relevanceGate: gateCfg }, rankCfg, embedder: vectorEmbedder(), logger: { info: () => {} },
+  })
+  search.rebuild([withCos(memory({ id: 'm_solo', content: '完全不相干的内容' }), 0.60)], [])
+  const hits = await search.search({ query: '红烧肉怎么做才好吃', purpose: 'inject', current: { workspaceId: 'w', sessionId: 's' } })
+  assert.equal(hits.length, 1, 'cos 0.60 ≥ soloCos 0.55 → 放行')
+})
+
+test('闸门:soloCos 是阈值本身——把它调到 0.65,同一条 0.60 的命中被挡', async () => {
+  // 反阈值用例:只锁"开关"而不锁"阈值读的是哪个键"时,soloCos 改成常量也能全绿。
+  const search = createSearch({
+    cfg: { ...cfg, relevanceGate: { enabled: true, soloCos: 0.65 } }, rankCfg, embedder: vectorEmbedder(), logger: { info: () => {} },
+  })
+  search.rebuild([withCos(memory({ id: 'm_solo', content: '完全不相干的内容' }), 0.60)], [])
+  const hits = await search.search({ query: '红烧肉怎么做才好吃', purpose: 'inject', current: { workspaceId: 'w', sessionId: 's' } })
+  assert.equal(hits.length, 0, '0.60 < 调高后的 soloCos 0.65 → 被挡')
+})
+
+test('闸门:recall 路径不受影响(用户主动问,保持宽松)', async () => {
+  const search = createSearch({
+    cfg: { ...cfg, relevanceGate: gateCfg }, rankCfg, embedder: vectorEmbedder(), logger: { info: () => {} },
+  })
+  search.rebuild([withCos(memory({ id: 'm_weak', content: '完全不相干的内容' }), 0.40)], [])
+  const hits = await search.search({ query: '红烧肉怎么做才好吃', purpose: 'recall', current: { workspaceId: 'w', sessionId: 's' } })
+  assert.deepEqual(hits.map((h) => h.id), ['m_weak'], 'recall 不设闸门(同一夹具照常召回)')
+})
+
+test('候选及格线 vectorMinScore:cos 低于 0.2 的候选进不了向量路(闸门关也一样)', async () => {
+  // 与闸门分开的一档:它是向量路自己的及格线,recall 也生效。
+  const cfgLow = testConfig({ coldStartMinLocal: 0, relevanceGate: { enabled: false } })
+  const search = createSearch({ cfg: cfgLow, rankCfg: { ...cfgLow.decay, ...cfgLow.scoring }, embedder: vectorEmbedder(), logger: { info: () => {} } })
+  search.rebuild([
+    withCos(memory({ id: 'm_below', content: '低相似度的一条' }), 0.15),
+    withCos(memory({ id: 'm_above', content: '刚过及格线的一条' }), 0.25),
+  ], [])
+  const current = { workspaceId: 'w', sessionId: 's' }
+  for (const purpose of ['inject', 'recall']) {
+    const hits = await search.search({ query: '红烧肉怎么做才好吃', purpose, current, limit: 10 })
+    const ids = hits.map((h) => h.id)
+    assert.deepEqual(ids, ['m_above'], `${purpose}: cos 0.15 < vectorMinScore 0.2 不出现,0.25 出现`)
+  }
+  const diag = await search.diagnose({ query: '红烧肉怎么做才好吃', purpose: 'recall', current, limit: 10 })
+  assert.equal(diag.cos.m_below, 0.15, '诊断仍记原始余弦(便于解释"为什么不召回")')
+  assert.deepEqual(diag.vectorIds, ['m_above'], '向量候选集只含过线的那条')
+})
+
+test('向量路不可用 → search.search 返回 null(没有第二条召回通道),vectorReady() 为 false', async () => {
+  // 2026-11-24 裁决:向量路是唯一召回入口。null 表示"检索这个能力不可用",
+  // 与"确实没想起事"的空数组分开(注入侧据此给"需要配 embedding"的诚实提示)。
+  const search = createSearch({ cfg, rankCfg, embedder: noEmbedder, logger: { info: () => {} } })
+  // 池子里放一条与查询逐字相同的记录:证明"词面命中"不会被任何旁路捡回来。
+  search.upsertMemory(memory({ id: 'm_target', content: '红烧肉怎么做才好吃' }))
+  const current = { workspaceId: '/repo/a', sessionId: 's2' }
+  assert.equal(await search.vectorReady(), false, 'embedder.available() 为 false → vectorReady() 为 false')
+  for (const purpose of ['inject', 'recall']) {
+    const hits = await search.search({ query: '红烧肉怎么做才好吃', purpose, current })
+    assert.equal(hits, null, `${purpose}: 向量路不可用必须返回 null(不是空数组,也不是词面结果)`)
+  }
+})
+
+test('查询向量失败(embedQuery 返回 null / 空数组)→ 同样返回 null,不拿别的东西充数', async () => {
+  // 与"端点根本没配"分开:端点本身可用(vectorReady=true),但这一条查询没有向量。
+  const builds = [
+    ['返回 null', { available: async () => true, model: 'test-model', embedQuery: async () => null, embedChunks: async () => undefined }],
+    ['返回空数组', { available: async () => true, model: 'test-model', embedQuery: async () => [], embedChunks: async () => undefined }],
+  ]
+  for (const [label, brokenQuery] of builds) {
+    const search = createSearch({ cfg, rankCfg, embedder: brokenQuery, logger: { info: () => {} } })
+    search.rebuild([memory({ id: 'm_target', content: '红烧肉怎么做才好吃' })], [])
+    assert.equal(await search.vectorReady(), true, `${label}: 端点可用`)
+    const hits = await search.search({
+      query: '红烧肉怎么做才好吃',
+      purpose: 'inject',
+      current: { workspaceId: '/repo/a', sessionId: 's2' },
+    })
+    assert.equal(hits, null, `${label}: 查询向量失败 → null(不拿别的东西充数,也不是空数组)`)
+  }
+})
+
+test('纯向量单路:内容与查询逐字相同但向量正交 → 搜不到(词面路确实没了)', async () => {
+  // 这是"删掉 BM25 辅路"的可观测判据:若有人把词面命中加回来,这条会红。
+  //  - m_lexical:内容含查询词,但 chunk 向量与查询正交(cos=0)→ 只能在旧词面路上命中;
+  //  - m_vector:内容与查询无共同词,但 chunk 向量同向(cos=1)→ 唯一应当命中的条目。
+  const splitEmbedder = { ...embedder, embedQuery: async () => [1, 0] }
+  const search = createSearch({ cfg: cfgNoGate, rankCfg: rankNoGate, embedder: splitEmbedder, logger: { info: () => {} } })
+  // 两条都必须写在 splitEmbedder.model 这一组下(0.7.0):只认当前模型的向量组,
+  // 写旧字段 chunks 等于两条都没有向量,这条"正交 vs 词面"的判据就失效了。
+  search.upsertMemory(withVectors(memory({ id: 'm_lexical', content: 'anchor token 词面命中的配置' }),
+    splitEmbedder.model, [{ text: 'anchor token 词面命中的配置', embedding: [0, 1] }]))
+  search.upsertMemory(withVectors(memory({ id: 'm_vector', content: '完全不相干的描述' }),
+    splitEmbedder.model, [{ text: '完全不相干的描述', embedding: [1, 0] }]))
+  const current = { workspaceId: '/repo/a', sessionId: 's2' }
+  const hits = await search.search({ query: 'anchor token', purpose: 'inject', current, limit: 5 })
+  assert.deepEqual(hits.map((h) => h.id), ['m_vector'], '只有向量命中进入结果;词面逐字相同的那条不得出现')
+
+  const diag = await search.diagnose({ query: 'anchor token', purpose: 'recall', current, limit: 5 })
+  assert.equal(diag.vectorRan, true, '向量路确实跑了')
+  assert.deepEqual(diag.vectorIds, ['m_vector'], '向量候选集只含向量命中的条目')
+  assert.equal('bm25Ids' in diag, false, '诊断里不再有词面路候选集(2026-11-24 裁决)')
+  assert.equal('bm25Raw' in diag, false, '诊断里不再有词面原始分')
+})
+
+test('排序:relevance 是 RRF 名次衰减(~1/(k+rank)),不是余弦值', async () => {
+  // 2026-11-24 裁决后单路仍走 rrfFuse:relevance ≈ 1/61、1/62……
+  // 若把期望改成 cos 值(0.9 之类),这条会红——它同时防止"顺手把 relevance 换成余弦"。
+  const search = createSearch({ cfg: cfgNoGate, rankCfg: rankNoGate, embedder: vectorEmbedder(), logger: { info: () => {} } })
+  search.rebuild([
+    withCos(memory({ id: 'm_first', content: '余弦最高的一条' }), 0.90),
+    withCos(memory({ id: 'm_second', content: '余弦次高的一条' }), 0.70),
+  ], [])
+  const hits = await search.search({ query: '红烧肉怎么做才好吃', purpose: 'inject', current: { workspaceId: 'w', sessionId: 's' }, limit: 5 })
+  assert.deepEqual(hits.map((h) => h.id), ['m_first', 'm_second'], '按余弦降序')
+  assert.ok(Math.abs(hits[0].relevance - 1 / 61) < 1e-9, `第 1 名 relevance=1/(k+1),实际 ${hits[0].relevance}`)
+  assert.ok(Math.abs(hits[1].relevance - 1 / 62) < 1e-9, `第 2 名 relevance=1/(k+2),实际 ${hits[1].relevance}`)
+  assert.ok(hits[0].relevance < 0.02, '量级仍是 ~0.016,不是 cos')
+})
+
+test('向量防呆:库中向量维度与端点不符 → 跳过不混算,并触发一次重嵌入回调', async () => {
+  const mismatches = []
+  const embedder = {
+    model: 'test-model',
+    available: async () => true,
+    embedQuery: async () => [1, 0, 0],
+    embedChunks: async () => undefined,
+    dimension: () => 3,
+    noteDegraded: () => {},
+  }
+  const search = createSearch({
+    cfg, rankCfg, embedder, logger: { info: () => {} },
+    onVectorMismatch: () => mismatches.push(1),
+  })
+  search.rebuild([withVectors(memory({ id: 'm_old_dim', content: '完全不相干的内容' }),
+    'test-model', [{ text: '完全不相干的内容', embedding: [1, 0] }])], [])
+  const current = { workspaceId: '/repo/a', sessionId: 's2' }
+  const hits = await search.search({ query: '红烧肉怎么做才好吃', purpose: 'inject', current })
+  assert.deepEqual(hits.map((h) => h.id), [], '维度不符的向量不参与打分(不会被当成命中)')
+  assert.equal(mismatches.length, 1, '触发一次重嵌入')
+  await search.search({ query: '红烧肉怎么做才好吃', purpose: 'inject', current })
+  assert.equal(mismatches.length, 1, '5 分钟内不重复触发(日志/kick 节流)')
+})
+
+test('检索失败契约:抛错返回 null(区分"没想起事"与"检索坏了")', async () => {
+  const logs = []
+  const broken = {
+    available: async () => { throw new Error('embedder 炸了') },
+    model: '',
+    embedQuery: async () => null,
+    embedChunks: async () => undefined,
+  }
+  const search = createSearch({ cfg, rankCfg, embedder: broken, logger: { info: (m) => logs.push(m) } })
+  search.rebuild([memory({ id: 'm_1', content: '随便一条' })], [])
+
+  // 回归:旧实现把异常直接抛给调用方,于是 inject/tools 两侧的 `hits === null` 是死代码,
+  // §4.2 承诺的"记忆检索暂时不可用"永远说不出口(真实失败被静默吞成"没想起事")。
+  const hits = await search.search({ query: '随便', purpose: 'inject', current: { workspaceId: 'w', sessionId: 's' } })
+  assert.equal(hits, null, '抛错必须收敛成 null')
+  assert.equal(logs.length, 1, '降级要留一行日志')
+
+  // 对照组:"没有命中"仍是空数组,不能被当成故障(向量路可用、查询向量也有,但语料为空)
+  const empty = createSearch({ cfg, rankCfg, embedder, logger: { info: () => {} } })
+  assert.deepEqual(await empty.search({ query: '随便', current: { workspaceId: 'w', sessionId: 's' } }), [])
+})
+
+// ── 开场动态选择器(§4.2/§16.11)──────────────────────────────────────────────
+
+test('openingDigest:(unknown) 不作为真实同域,也不跨域注入 sensitive', () => {
+  // 本用例锁的是"打开 sensitive 开关时"的跨域拦截(R4 后默认关,机制仍需回归)
+  const cfgDigest = testConfig({ sensitiveNoCross: true })
+  const search = createSearch({
+    cfg: cfgDigest,
+    rankCfg: { ...cfgDigest.decay, ...cfgDigest.scoring },
+    embedder: noEmbedder,
+    logger: { info: () => {} },
+  })
+  search.rebuild([
+    memory({ id: 'u1', workspaceId: '(unknown)', workspaceLabel: '未知', content: '未知位置的动态一', eventTime: isoDaysAgo(1) }),
+    memory({ id: 'u2', workspaceId: '(unknown)', workspaceLabel: '未知', content: '未知位置的动态二', eventTime: isoDaysAgo(1) }),
+    memory({ id: 'u3', workspaceId: '(unknown)', workspaceLabel: '未知', content: '未知位置的敏感动态', eventTime: isoDaysAgo(1), sensitive: true }),
+  ], [])
+  const digest = search.openingDigest({
+    current: { workspaceId: '(unknown)', sessionId: 's' },
+    nowMs: NOW,
+    days: 7,
+    limit: 3,
+  })
+  assert.deepEqual(digest, [], '(unknown) 不是可共享的真实域;敏感条目更不能借此跨会话')
+})
+
+test('openingDigest:近 N 天本地事件 top-N;未决/律法/异地/窗外都不入选;≥3 条启用', () => {
+  // §16.11:数据源改成最新事件。旧用例里的 state/episode/validUntil/expiresAt/todo 语义
+  // 全部随 B4 删除;如果谁把"过期/过去分区"加回来,下面"旧事件仍按窗口筛"的对照会红。
+  const search = createSearch({ cfg, rankCfg, embedder: noEmbedder, logger: { info: () => {} } })
+  search.rebuild([
+    memory({ id: 'd_new', content: '昨天的新进展', eventTime: isoDaysAgo(1), importance: 5 }),
+    memory({ id: 'd_mid', content: '三天前的进展', eventTime: isoDaysAgo(3), importance: 9 }),
+    memory({ id: 'd_third', content: '五天前的进展', eventTime: isoDaysAgo(5), importance: 7 }),
+    memory({ id: 'd_pending', content: '还没定的那件事', kind: 'pending', eventTime: isoDaysAgo(1) }),
+    memory({ id: 'd_rule', content: '一条行为律法', kind: 'rule', status: 'active', eventTime: isoDaysAgo(1) }),
+    memory({ id: 'd_old', content: '十天前的旧事不进窗', eventTime: isoDaysAgo(10) }),
+    memory({ id: 'd_remote', content: '异地动态不选', eventTime: isoDaysAgo(1), workspaceId: '/repo/b' }),
+  ], [])
+  const digest = search.openingDigest({ current: { workspaceId: '/repo/a', sessionId: 's' }, nowMs: NOW, days: 7, limit: 3 })
+  assert.deepEqual(digest.map((r) => r.id), ['d_new', 'd_mid', 'd_third'], '只取窗口内本地事件,近者优先')
+  assert.equal(digest.some((r) => r.kind !== 'event'), false, '未决/律法不混进"近期动态"')
+  assert.equal(digest.some((r) => r.workspaceId !== '/repo/a'), false, '异地事件不选')
+  // 本地条目不足 3 条(本工作区只有 d_old 在窗外也算本地计数)时整体不启用
+  const none = search.openingDigest({ current: { workspaceId: '/repo/empty', sessionId: 's' }, nowMs: NOW, days: 7, limit: 3 })
+  assert.deepEqual(none, [], '本地 <3 条不启用')
+})
+
+test('段即片段精修:只有多段长文本的命中段直出;未分段长条目仍裁到 excerptChars(§4.2,V1.1)', () => {
+  const search = createSearch({ cfg, rankCfg, embedder: noEmbedder, logger: { info: () => {} } })
+  const longContent = '很长的分段内容。'.repeat(100) // ≈800 字符 > excerptChars(300)
+  const hitChunk = '命中段本体。'.repeat(60) // ≈360 字符,也超 300
+  // 真正被滑动窗切成多段:命中段整段直出。
+  // 段数由检索从**当前模型**那一组向量带出来(hit.hitChunkCount),不是读 record.chunks
+  // ——多模型并存时别的模型段数不能拿来判断"这条是不是分段文本"。
+  assert.equal(search.excerptFor({
+    record: { content: longContent },
+    hitChunkText: hitChunk,
+    hitChunkCount: 2,
+  }, ['内容']), hitChunk)
+  // 单 chunk 的 hitChunkText 就是全文:必须裁到 excerptChars
+  const oneChunk = search.excerptFor({
+    record: { content: longContent },
+    hitChunkText: longContent,
+    hitChunkCount: 1,
+  }, ['分段'])
+  assert.ok(oneChunk.length <= cfg.excerptChars + 30, `单 chunk 应裁到 excerptChars 附近,实际 ${oneChunk.length}`)
+  // 未分段长条目:仍按查询词窗口裁剪
+  const clipped = search.excerptFor({ record: { content: longContent } }, ['分段'])
+  assert.ok(clipped.length <= cfg.excerptChars + 30, `应裁到 excerptChars 附近,实际 ${clipped.length}`)
+  assert.ok(clipped.length < longContent.length)
+})
+
+test('entity 加权:cwd 子路径重合或近 N 轮提及 → ×entityBoost(§5.4,V1.1)', async () => {
+  const turns = { recentTexts: (sessionId) => (sessionId === 's1' ? ['我们在聊 web 包的构建'] : []) }
+  const search = createSearch({ cfg: cfgNoGate, rankCfg: rankNoGate, embedder, logger: { info: () => {} }, turns })
+  search.rebuild([
+    memory({ id: 'm_entity', content: '构建相关的约定 pnpm', entity: 'web' }),
+    memory({ id: 'm_plain', content: '构建相关的约定 pnpm 二号' }),
+  ], [])
+  const find = (hits, id) => hits.find((h) => h.id === id)
+  // 通道 1:cwd 子路径重合(workspaceId 含 'web')
+  const hit1 = await search.search({ query: '构建 约定', current: { workspaceId: '/repo/a/packages/web', sessionId: 's9' }, purpose: 'inject', limit: 5 })
+  assert.equal(find(hit1, 'm_entity').parts.entity, 1.1, 'cwd 重合 → entityBoost')
+  assert.equal(find(hit1, 'm_plain').parts.entity, 1, '无 entity 字段不受影响')
+  // 通道 2:近 N 轮提及(s1 近期文本含 'web')
+  const hit2 = await search.search({ query: '构建 约定', current: { workspaceId: '/repo/a', sessionId: 's1' }, purpose: 'inject', limit: 5 })
+  assert.equal(find(hit2, 'm_entity').parts.entity, 1.1, '近 N 轮提及 → entityBoost')
+  // 未命中:无重合无提及
+  const hit3 = await search.search({ query: '构建 约定', current: { workspaceId: '/repo/a', sessionId: 's2' }, purpose: 'inject', limit: 5 })
+  assert.equal(find(hit3, 'm_entity').parts.entity, 1, '未命中 → ×1')
+})
+
+test('冷启动收紧:本地不足 coldStartMinLocal 时,异地及格线 ×2、系数 ×0.625;达标自动恢复(§2/§5.4,V1.1)', async () => {
+  // 纯向量单路下收紧的判据只剩一条:异地候选的及格线 vectorMinScore 0.2 → 0.4。
+  // 弱异地 cos 0.30 卡在两条线之间(过 0.2、过不了 0.4),强异地 0.90 两档都过:
+  // 只收紧"一路"或没收紧的实现在这里会红。
+  const cfgTight = testConfig({ relevanceGate: { enabled: false } })
+  const rankTight = { ...cfgTight.decay, ...cfgTight.scoring }
+  const search = createSearch({ cfg: cfgTight, rankCfg: rankTight, embedder: vectorEmbedder(), logger: { info: () => {} } })
+  const mk = (id, over) => withCos(memory({ id, content: '异地的 pnpm 弱相关记录', workspaceId: '/repo/b', ...over }), 0.30)
+  search.rebuild([
+    memory({ id: 'm_local1', content: '本地记忆一' }),
+    memory({ id: 'm_local2', content: '本地记忆二' }),
+    mk('m_remote_weak'),
+    withCos(memory({ id: 'm_remote_strong', content: 'pnpm pnpm pnpm pnpm pnpm pnpm pnpm pnpm 异地的强相关记录', workspaceId: '/repo/b' }), 0.90),
+  ], [])
+  const cold = await search.search({ query: 'pnpm', current: { workspaceId: '/repo/a', sessionId: 's' }, purpose: 'inject', limit: 10 })
+  const coldIds = cold.map((h) => h.id)
+  assert.ok(!coldIds.includes('m_remote_weak'), '收紧期:弱异地(cos 0.30 < 0.2×2)被 ×2 及格线切掉')
+  assert.ok(coldIds.includes('m_remote_strong'), '收紧期:强异地(cos 0.90 ≥ 0.4)仍可进')
+  assert.equal(cold.find((h) => h.id === 'm_remote_strong').parts.workspace, 0.5, '收紧期异地系数 0.8×0.625=0.5')
+  // 本地达标(补足 10 条)→ 收紧解除,弱异地回留、系数回 0.8
+  for (let i = 0; i < 9; i++) search.upsertMemory(memory({ id: `m_fill${i}`, content: `本地填充 ${i}` }))
+  const warm = await search.search({ query: 'pnpm', current: { workspaceId: '/repo/a', sessionId: 's' }, purpose: 'inject', limit: 10 })
+  assert.ok(warm.map((h) => h.id).includes('m_remote_weak'), '本地达标后收紧解除,弱异地回留')
+  assert.equal(warm.find((h) => h.id === 'm_remote_strong').parts.workspace, 0.8, '恢复后异地系数回 0.8')
+})
+
+test('diagnose:返回单路诊断字段(hits / vectorIds / cos / vectorRan / coldStart / poolSize / gate + 模型口径)', async () => {
+  const search = createSearch({ cfg: cfgNoGate, rankCfg: rankNoGate, embedder, logger: { info: () => {} } })
+  search.rebuild([memory({ id: 'm_diag', content: '诊断 pnpm 记忆' })], [])
+  const diag = await search.diagnose({ query: 'pnpm', purpose: 'inject', current: { workspaceId: '/repo/a', sessionId: 's' }, limit: 5 })
+  assert.deepEqual(
+    Object.keys(diag).sort(),
+    ['coldStart', 'cos', 'dimMismatch', 'gate', 'hits', 'poolSize', 'unvectored', 'vectorIds', 'vectorModel', 'vectorRan'],
+    '诊断字段集合 = 单路口径 + 按模型取向量的解释字段(词面路字段已删)',
+  )
+  assert.ok(diag.hits.some((h) => h.id === 'm_diag'))
+  assert.deepEqual(diag.vectorIds, ['m_diag'], '向量候选可见')
+  assert.equal(diag.vectorRan, true, '向量路确实跑了')
+  assert.equal(diag.cos.m_diag > 0.2, true, '诊断带该条的原始余弦')
+  assert.equal(diag.poolSize, 1, '池子大小如实报')
+  assert.equal(diag.coldStart, false, '本用例关掉冷启动收紧,便于单看候选与闸门')
+  assert.equal(diag.gate, null, '闸门关时诊断为 null(注入路径才报闸门参数)')
+  // 模型口径的三个字段要有真值,不能只在字段表里出现:召回试验台靠它们解释"为什么没召回"。
+  assert.equal(diag.vectorModel, 'lex-test', '如实报当前模型(夹具向量就在这个模型下)')
+  assert.equal(diag.unvectored, 0, '这条有当前模型的向量,不应计入 unvectored')
+  assert.equal(diag.dimMismatch, 0, '维度一致 → 不计维度不符')
+
+  // 冷启动标记本身仍要可从诊断里读出:默认配置下本地 active 1 条 < coldStartMinLocal 10。
+  const coldSearch = createSearch({ cfg, rankCfg, embedder, logger: { info: () => {} } })
+  coldSearch.rebuild([memory({ id: 'm_diag', content: '诊断 pnpm 记忆' })], [])
+  const coldDiag = await coldSearch.diagnose({ query: 'pnpm', purpose: 'recall', current: { workspaceId: '/repo/a', sessionId: 's' }, limit: 5 })
+  assert.equal(coldDiag.coldStart, true, '本地 active 1 条 < coldStartMinLocal(默认 10)')
+})

@@ -1,0 +1,1201 @@
+/**
+ * 配置面板(v1.15,SPEC §7.4)测试。
+ *
+ * 测试姿势与共享基建一致(见 test/helpers-client.mjs):
+ *  - 迷你 hooks 运行时 `createHarness()` + 手动 `initRuntime`,**只加载 config-card.js**,
+ *    不经过页面外壳(配置卡与其它面板没有耦合,单文件测试更稳);
+ *  - `t` 默认返回 key 本身,断言只看 key;只有需要验证插值 / 中文匹配时才注入自定义 `t`;
+ *  - 写入一律断言 `[{ op:"set"|"unset", path, value? }]` 的**精确序列**;
+ *  - fetch 用 `makeFetchRouter` 按 action 路由,`calls` 记录调用序列。
+ *
+ * 覆盖:33 字段闭合 / 分组折叠 / 全部展开收起 / 搜索(键名·标签·说明·中文)/
+ * 诊断卡(正常·异常·跳转)/ 数字校验 / 已覆盖+重置 / 四类控件写入 ops /
+ * 工作区勾选·搜索·全选·手动 / 空列表·接口失败 / 只读态 / 不可用态 / 写入失败 /
+ * 密钥管理 + 连接测试。
+ */
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { createHarness, collectText, collectByProp, makeFetchRouter } from './helpers-client.mjs'
+import { initRuntime } from '../lib/client/runtime.js'
+import { ConfigCard, GROUPS, diagnoseConfig } from '../lib/client/config-card.js'
+import { kernelErrorKeyOf } from '../lib/client/model-panel.js'
+import { zh as zhConfig, en as enConfig } from '../lib/client/i18n/config.js'
+
+/** SPEC §8 的 33 个配置键(冻结清单,顺序不敏感)。 */
+const SPEC_KEYS = [
+  'privateWorkspaces',
+  'disabledWorkspaces',
+  'sensitiveNoCross',
+  'sensitiveKeywords',
+  'semanticSearch.enabled',
+  'semanticSearch.baseUrl',
+  'semanticSearch.modelId',
+  'semanticSearch.apiKeyEnv',
+  'semanticSearch.apiKeyOptional',
+  'semanticSearch.timeoutMs',
+  'semanticSearch.autoStartCommand',
+  'semanticSearch.autoStartWaitMs',
+  'semanticSearch.autoStartWarmup',
+  // P1:内置推理与模型下载(记忆页「本地模型」组)
+  'semanticSearch.localModelPath',
+  'semanticSearch.localModelId',
+  'semanticSearch.contextSize',
+  'semanticSearch.localGpu',
+  'semanticSearch.modelDir',
+  'semanticSearch.modelMirror',
+  'extractEnabled',
+  'extractBatchTurns',
+  'extractIdleMinutes',
+  'toolOutputStorage',
+  'toolOutputOverrides',
+  'failedToolOutputChars',
+  'autoRecall',
+  'injectMaxItems',
+  'injectMaxChars',
+  'sessionInjectMaxChars',
+  'excerptChars',
+  'curation.ruleBudgetChars',
+  'profileFile',
+  'profilePollSeconds',
+]
+
+/** 每个用例都需要的假响应:密钥状态(向量组默认展开,挂载即拉)。 */
+const DEFAULT_PAYLOADS = {
+  embedKeyStatus: { ok: true, name: 'TEST_KEY', configured: false, writable: true, optional: false, credentials: true },
+}
+
+const clone = (value) => (value === undefined ? value : structuredClone(value))
+
+// ── 假 form controller(带嵌套路径的 set/unset,可重放真实快照)────────────────
+
+function setPath(root, path, value) {
+  if (path.length === 1) {
+    root[path[0]] = value
+    return
+  }
+  if (root[path[0]] === null || typeof root[path[0]] !== 'object') root[path[0]] = {}
+  setPath(root[path[0]], path.slice(1), value)
+}
+
+function unsetPath(root, path) {
+  if (path.length === 1) {
+    delete root[path[0]]
+    return
+  }
+  const child = root[path[0]]
+  if (child === null || typeof child !== 'object') return
+  unsetPath(child, path.slice(1))
+}
+
+function applyOp(state, op) {
+  const target = op.op === 'set' ? op.value : undefined
+  if (op.op === 'set') {
+    setPath(state.value, op.path, clone(target))
+    setPath(state.user, op.path, clone(target))
+  } else {
+    unsetPath(state.value, op.path)
+    unsetPath(state.user, op.path)
+  }
+}
+
+/**
+ * 配置表单夹具:mutate 立即改写快照(便于断言「勾选态立刻反映当前值」)。
+ * @param options - `{ value, user, status, writable, reject, throwError }`
+ */
+function makeForm(options = {}) {
+  const state = {
+    status: options.status ?? 'ready',
+    writable: options.writable !== false,
+    value: clone(options.value ?? {}),
+    user: clone(options.user ?? {}),
+    revision: 1,
+  }
+  const mutations = []
+  // 真订阅:组件通过 useSyncExternalStore 接上来;notify 之后无需测试手动 rerender。
+  const listeners = new Set()
+  const notify = () => { for (const listener of [...listeners]) listener() }
+  const form = {
+    subscribe: (listener) => { listeners.add(listener); return () => listeners.delete(listener) },
+    getSnapshot: () => state,
+    mutate: (ops) => {
+      if (state.writable === false) return Promise.resolve(false)
+      if (options.reject === true) return Promise.resolve(false)
+      if (options.throwError !== undefined) return Promise.reject(options.throwError)
+      mutations.push(clone(ops))
+      for (const op of ops) applyOp(state, op)
+      state.revision += 1
+      notify()
+      return Promise.resolve(true)
+    },
+    /** 模拟宿主/另一个入口推来一份新快照(不经过本组件的写入路径)。 */
+    push: (next) => {
+      Object.assign(state, clone(next))
+      state.revision += 1
+      notify()
+    },
+    notify,
+  }
+  return { form, mutations, state, listeners, notify }
+}
+
+// ── 挂载与查找小工具 ───────────────────────────────────────────────────────
+
+async function renderCard(options = {}) {
+  const harness = createHarness()
+  initRuntime(harness.react)
+  const fixture = makeForm(options)
+  const router = makeFetchRouter({ ...DEFAULT_PAYLOADS, ...(options.payloads ?? {}) })
+  const previousFetch = globalThis.fetch
+  globalThis.fetch = router.fetch
+  const t = options.t ?? ((key) => key)
+  // 注意:必须让 ConfigCard 作为**元素**被渲染器展开,而不是在 mount 回调里直接调用它——
+  // 直接调用会在渲染器上下文之外执行 hooks,而 hooks 槽位是按「路径 + 组件名」分组的,
+  // 状态下一次重渲染就会落到别的组件的槽位里(表现为点击后状态丢失)。
+  harness.mount(() => harness.react.createElement(ConfigCard, {
+    t,
+    form: options.noForm === true ? undefined : fixture.form,
+    overview: options.overview,
+    refreshKey: options.refreshKey ?? 0,
+  }))
+  await harness.settle(4)
+  const ctx = {
+    harness,
+    router,
+    form: fixture.form,
+    mutations: fixture.mutations,
+    state: fixture.state,
+    listeners: fixture.listeners,
+    push: fixture.form.push,
+    t,
+    tree: () => harness.rerender(),
+    async settle() {
+      await harness.tick()
+      await harness.settle(4)
+      return harness.rerender()
+    },
+    restore() { globalThis.fetch = previousFetch },
+  }
+  return ctx
+}
+
+function nodeBy(tree, prop, value) {
+  const found = collectByProp(tree, prop).find((node) => node.props[prop] === value)
+  assert.ok(found !== undefined, `找不到 ${prop}=${value} 的节点`)
+  return found
+}
+
+function fieldRows(tree) {
+  return collectByProp(tree, 'data-field')
+}
+
+function fieldRow(tree, key) {
+  const found = fieldRows(tree).find((node) => node.props['data-field'] === key)
+  assert.ok(found !== undefined, `找不到字段 ${key} 的字段行`)
+  return found
+}
+
+/** 字段行里的 DraftInput 渲染结果(输入框 / 文本域;props 上带 onBlur)。 */
+function draftOf(row) {
+  const found = collectByProp(row, 'onBlur')
+  assert.ok(found.length > 0, '字段行里应有 DraftInput')
+  return found[0]
+}
+
+function inputByPlaceholder(tree, placeholder) {
+  return collectByProp(tree, 'placeholder').find((node) => node.props.placeholder === placeholder)
+}
+
+async function clickNode(ctx, node) {
+  assert.equal(typeof node.props.onClick, 'function', '节点应可点击')
+  node.props.onClick()
+  return ctx.settle()
+}
+
+/** 展开一个分组(已展开则不点,避免点成收起)。 */
+async function openGroup(ctx, id) {
+  let tree = ctx.tree()
+  const wrap = nodeBy(tree, 'data-group-wrap', id)
+  if (wrap.props['data-group-open'] === 'true') return tree
+  return clickNode(ctx, nodeBy(tree, 'data-group', id))
+}
+
+/** 把某个 DraftInput 字段改成新文本并提交(失焦语义)。 */
+async function commitField(ctx, key, text) {
+  let tree = ctx.tree()
+  draftOf(fieldRow(tree, key)).props.onChange({ target: { value: text } })
+  await ctx.harness.tick()
+  tree = ctx.tree()
+  draftOf(fieldRow(tree, key)).props.onBlur()
+  return ctx.settle()
+}
+
+// ── ① 契约:33 个键 / 导出形状 / 动态词典齐全 ──────────────────────────────
+
+test('配置键闭合:GROUPS 恰好覆盖 SPEC §8 的 33 个键(含 curation),ConfigCard / GROUPS 照旧导出', () => {
+  assert.equal(typeof ConfigCard, 'function', 'ConfigCard 必须继续导出')
+  assert.ok(Array.isArray(GROUPS), 'GROUPS 必须继续导出')
+  assert.deepEqual(GROUPS.map((group) => group.id), ['privacy', 'embedding', 'models', 'write', 'inject', 'curation', 'profile'],
+    '七个分组:隐私 / 向量 / 本地模型 / 写入 / 注入 / 整理 / 画像')
+
+  const fields = GROUPS.flatMap((group) => group.fields)
+  assert.equal(fields.length, 33, '字段总数必须恰好 33(新增 curation.ruleBudgetChars)')
+  assert.deepEqual(fields.map((field) => field.key).sort(), [...SPEC_KEYS].sort(), '键名与 SPEC §8 完全一致')
+  assert.deepEqual(GROUPS.map((group) => group.fields.length), [4, 9, 6, 6, 5, 1, 2], '各组字段数')
+
+  // kinds must stay within the mapper check-seams ⑨ understands
+  const KINDS = new Set(['toggle', 'text', 'number', 'lines', 'workspaces', 'dict', 'select'])
+  for (const field of fields) {
+    assert.ok(KINDS.has(field.kind), `${field.key} 的 kind=${field.kind} 不在允许集合里`)
+  }
+  assert.deepEqual(
+    GROUPS.find((group) => group.id === 'write').fields.find((field) => field.key === 'toolOutputStorage').options,
+    ['summary', 'head'],
+    'select 候选必须与宿主 union 取值一致(否则选中即被校验拒绝)',
+  )
+
+  // 动态拼的 key(标签 / 说明 / 分组标题)由面板自己保证:这里逐项对账中英词典
+  for (const field of fields) {
+    const labelKey = 'f_' + field.key.split('.').pop()
+    for (const dict of [zhConfig, enConfig]) {
+      assert.equal(typeof dict[labelKey], 'string', `词典缺标签 ${labelKey}`)
+      assert.equal(typeof dict[labelKey + '_desc'], 'string', `词典缺说明 ${labelKey}_desc`)
+    }
+  }
+  for (const group of GROUPS) {
+    assert.equal(typeof zhConfig[group.title], 'string', `zh 缺分组标题 ${group.title}`)
+    assert.equal(typeof enConfig[group.title], 'string', `en 缺分组标题 ${group.title}`)
+  }
+})
+
+// ── ② 折叠 / 全部展开收起 ─────────────────────────────────────────────────
+
+test('分组折叠:默认只展开「向量检索 / 写入与提炼」,点标题展开或收起', async () => {
+  const ctx = await renderCard()
+  try {
+    let tree = ctx.tree()
+    // 默认展开:向量组 5 个非高级字段 + 写入组 6 个 = 11 行
+    assert.equal(fieldRows(tree).length, 11, '默认只渲染默认展开组的字段')
+    assert.equal(nodeBy(tree, 'data-group', 'embedding').props['aria-expanded'], true)
+    assert.equal(nodeBy(tree, 'data-group', 'write').props['aria-expanded'], true)
+    assert.equal(nodeBy(tree, 'data-group', 'privacy').props['aria-expanded'], false)
+    assert.equal(nodeBy(tree, 'data-group', 'inject').props['aria-expanded'], false)
+    assert.equal(nodeBy(tree, 'data-group', 'profile').props['aria-expanded'], false)
+    assert.equal(nodeBy(tree, 'data-group-wrap', 'privacy').props['data-group-open'], 'false')
+
+    tree = await clickNode(ctx, nodeBy(tree, 'data-group', 'privacy'))
+    assert.equal(nodeBy(tree, 'data-group', 'privacy').props['aria-expanded'], true, '点标题展开')
+    assert.equal(fieldRows(tree).length, 15, '展开隐私组后 11 + 4 行')
+    for (const key of ['privateWorkspaces', 'disabledWorkspaces', 'sensitiveNoCross', 'sensitiveKeywords']) {
+      assert.ok(fieldRow(tree, key) !== undefined, `展开后出现 ${key}`)
+    }
+
+    tree = await clickNode(ctx, nodeBy(tree, 'data-group', 'privacy'))
+    assert.equal(fieldRows(tree).some((node) => node.props['data-field'] === 'privateWorkspaces'), false, '再点收起')
+    assert.equal(fieldRows(tree).length, 11, '收起后回到 11 行')
+  } finally {
+    ctx.restore()
+  }
+})
+
+test('配置卡:订阅 form 快照——宿主推来新值后不手动 rerender 也更新(订阅被顶掉就红)', async () => {
+  const ctx = await renderCard({ value: { semanticSearch: { enabled: true, baseUrl: 'http://old/v1' } } })
+  try {
+    const input = () => collectByProp(fieldRow(ctx.harness.tree, 'semanticSearch.baseUrl'), 'className')
+      .find((node) => node.props.className === 'mem-input')
+    assert.equal(input().props.value, 'http://old/v1', '初始值来自快照')
+    assert.ok(ctx.harness.subscriptionCount() >= 1, '组件应订阅 form.subscribe')
+
+    // 宿主侧推送新快照(不经过本组件的 mutate):只靠订阅回调自动重渲染,
+    // 测试不调用 settle()/rerender() —— 订阅被换成空函数时这里会停在旧值。
+    ctx.push({ value: { semanticSearch: { enabled: true, baseUrl: 'http://new/v1' } } })
+    assert.equal(input().props.value, 'http://new/v1', '订阅回调触发重渲染后拿到新值')
+  } finally {
+    ctx.restore()
+  }
+})
+
+test('全部展开 / 全部收起:一次渲染 33 个字段行(含高级选项),收起后清空', async () => {
+  const ctx = await renderCard()
+  try {
+    let tree = await clickNode(ctx, nodeBy(ctx.tree(), 'data-action', 'expand'))
+    const keys = fieldRows(tree).map((node) => node.props['data-field'])
+    assert.equal(keys.length, 33, '全部展开后 33 个字段行都在')
+    assert.deepEqual([...keys].sort(), [...SPEC_KEYS].sort(), '展开的字段集合 = SPEC 清单')
+    for (const group of GROUPS) {
+      assert.equal(nodeBy(tree, 'data-group-wrap', group.id).props['data-group-open'], 'true', `${group.id} 已展开`)
+    }
+    // 向量组的高级选项随「全部展开」一起打开
+    assert.ok(fieldRow(tree, 'semanticSearch.timeoutMs') !== undefined, '高级字段 timeoutMs 可见')
+
+    tree = await clickNode(ctx, nodeBy(tree, 'data-action', 'collapse'))
+    assert.equal(fieldRows(tree).length, 0, '全部收起后不渲染任何字段行')
+    assert.equal(nodeBy(tree, 'data-group-wrap', 'embedding').props['data-group-open'], 'false')
+  } finally {
+    ctx.restore()
+  }
+})
+
+test('向量高级选项:默认收起,单独展开后才出现 4 个高级字段', async () => {
+  const ctx = await renderCard()
+  try {
+    let tree = ctx.tree()
+    assert.ok(!fieldRows(tree).some((node) => node.props['data-field'] === 'semanticSearch.timeoutMs'), '高级字段默认不可见')
+    assert.ok(nodeBy(tree, 'data-advanced', 'embedding') !== undefined, '有高级选项开关')
+
+    tree = await clickNode(ctx, nodeBy(tree, 'data-advanced', 'embedding'))
+    for (const key of ['semanticSearch.timeoutMs', 'semanticSearch.autoStartCommand', 'semanticSearch.autoStartWaitMs', 'semanticSearch.autoStartWarmup']) {
+      assert.ok(fieldRows(tree).some((node) => node.props['data-field'] === key), `展开高级后出现 ${key}`)
+    }
+    assert.equal(fieldRows(tree).length, 15, '默认 11 + 高级 4')
+  } finally {
+    ctx.restore()
+  }
+})
+
+// ── ③ 搜索 ────────────────────────────────────────────────────────────────
+
+test('搜索:按键名过滤、显示匹配数、无匹配给空态,清空后恢复默认折叠', async () => {
+  const ctx = await renderCard()
+  try {
+    let tree = ctx.tree()
+    inputByPlaceholder(tree, 'cfgSearchPlaceholder').props.onChange({ target: { value: 'baseUrl' } })
+    tree = await ctx.settle()
+    assert.equal(fieldRows(tree).length, 1, '按末段键名 baseUrl 只命中一项')
+    assert.ok(collectText(tree).includes('cfgSearchMatches'), '显示匹配数')
+
+    inputByPlaceholder(tree, 'cfgSearchPlaceholder').props.onChange({ target: { value: 'semanticSearch.' } })
+    tree = await ctx.settle()
+    assert.equal(fieldRows(tree).length, 15, '按完整键名前缀命中向量组 15 项')
+    assert.ok(fieldRows(tree).some((node) => node.props['data-field'] === 'semanticSearch.timeoutMs'),
+      '搜索时高级字段强制展开(否则搜到却看不见)')
+
+    inputByPlaceholder(tree, 'cfgSearchPlaceholder').props.onChange({ target: { value: 'f_disabledWorkspaces' } })
+    tree = await ctx.settle()
+    assert.equal(fieldRows(tree).length, 1, '按标签 key 命中')
+
+    inputByPlaceholder(tree, 'cfgSearchPlaceholder').props.onChange({ target: { value: 'zzz-nope' } })
+    tree = await ctx.settle()
+    assert.equal(fieldRows(tree).length, 0, '无匹配不渲染字段')
+    assert.ok(collectText(tree).includes('cfgSearchEmpty'), '无匹配显示空态文案')
+
+    inputByPlaceholder(tree, 'cfgSearchPlaceholder').props.onChange({ target: { value: '' } })
+    tree = await ctx.settle()
+    assert.equal(fieldRows(tree).length, 11, '清空搜索回到默认展开的两组')
+  } finally {
+    ctx.restore()
+  }
+})
+
+test('搜索:中文标签与说明也参与匹配(t 返回真实中文时)', async () => {
+  const LABELS = {
+    f_baseUrl: '端点地址',
+    f_baseUrl_desc: 'OpenAI 兼容端点',
+    f_modelId: '模型名',
+    f_modelId_desc: 'embedding 模型',
+  }
+  const t = (key) => LABELS[key] ?? key
+  const ctx = await renderCard({ t })
+  try {
+    let tree = ctx.tree()
+    inputByPlaceholder(tree, 'cfgSearchPlaceholder').props.onChange({ target: { value: '端点' } })
+    tree = await ctx.settle()
+    assert.deepEqual(fieldRows(tree).map((node) => node.props['data-field']), ['semanticSearch.baseUrl'],
+      '中文标签命中端点,且不误伤其它字段')
+
+    inputByPlaceholder(tree, 'cfgSearchPlaceholder').props.onChange({ target: { value: '兼容' } })
+    tree = await ctx.settle()
+    assert.deepEqual(fieldRows(tree).map((node) => node.props['data-field']), ['semanticSearch.baseUrl'],
+      '中文说明也参与匹配')
+
+    inputByPlaceholder(tree, 'cfgSearchPlaceholder').props.onChange({ target: { value: '模型' } })
+    tree = await ctx.settle()
+    const keys = fieldRows(tree).map((node) => node.props['data-field'])
+    assert.ok(keys.includes('semanticSearch.modelId'), '「模型」命中模型名')
+  } finally {
+    ctx.restore()
+  }
+})
+
+// ── ④ 诊断 ────────────────────────────────────────────────────────────────
+
+test('诊断卡:向量端点不全 / 自动召回关闭 / 提炼关闭 / 停用工作区逐条提示,可跳到分组', async () => {
+  const ctx = await renderCard({
+    value: {
+      semanticSearch: { enabled: true },
+      autoRecall: false,
+      extractEnabled: false,
+      disabledWorkspaces: ['/repo/x'],
+      profileFile: '/p.md',
+    },
+  })
+  try {
+    let tree = ctx.tree()
+    const ids = collectByProp(tree, 'data-diag').map((node) => node.props['data-diag'])
+    for (const id of ['vector-incomplete', 'recall-off', 'extract-off', 'disabled-ws']) {
+      assert.ok(ids.includes(id), `诊断应包含 ${id}`)
+    }
+    assert.ok(!ids.includes('profile-empty'), '画像已配置时不提示')
+    const tones = collectByProp(tree, 'data-diag').map((node) => node.props['data-tone'])
+    assert.equal(tones[0], 'warn', 'warn 排在最前')
+    assert.ok(tones.includes('info'), 'info 也如实展示(不是错误)')
+
+    // 「去设置」跳转:清空搜索并展开对应分组
+    tree = await clickNode(ctx, nodeBy(tree, 'data-diag-jump', 'privacy'))
+    assert.ok(fieldRows(tree).some((node) => node.props['data-field'] === 'disabledWorkspaces'),
+      '点「去设置」后隐私组展开、停用工作区字段出现')
+  } finally {
+    ctx.restore()
+  }
+})
+
+test('诊断卡:配置无问题时显示绿色「配置检查通过」;overview 暴露内存态 / 无工作区', async () => {
+  const healthyValue = {
+    semanticSearch: { enabled: true, baseUrl: 'http://127.0.0.1:11434/v1', modelId: 'bge-m3', apiKeyEnv: 'EMBED_KEY' },
+    autoRecall: true,
+    extractEnabled: true,
+    profileFile: '/p.md',
+    disabledWorkspaces: [],
+    privateWorkspaces: [],
+  }
+  const okCtx = await renderCard({
+    value: healthyValue,
+    overview: { data: { stats: { persisted: true }, workspaces: { total: 2 }, embedding: { lastFailure: '' } } },
+  })
+  const badCtx = await renderCard({
+    value: healthyValue,
+    overview: { data: { stats: { persisted: false }, workspaces: { total: 0 }, embedding: { lastFailure: 'ECONNREFUSED' } } },
+  })
+  try {
+    const okTree = okCtx.tree()
+    assert.equal(collectByProp(okTree, 'data-diag').length, 0, '无问题时没有诊断行')
+    assert.ok(collectText(okTree).includes('cfgDiagOk'), '显示绿色「配置检查通过」')
+
+    const badTree = badCtx.tree()
+    const ids = collectByProp(badTree, 'data-diag').map((node) => node.props['data-diag'])
+    assert.deepEqual(ids.sort(), ['memory-only', 'no-workspace', 'vector-failed'], '内存态 / 无工作区 / 上次向量失败')
+    assert.equal(collectByProp(badTree, 'data-diag').find((node) => node.props['data-diag'] === 'memory-only').props['data-tone'], 'warn')
+  } finally {
+    badCtx.restore()
+    okCtx.restore()
+  }
+})
+
+test('诊断纯函数:无配置不抛错,警告在前、提示在后', () => {
+  const t = (key) => key
+  assert.deepEqual(diagnoseConfig(t, undefined, null).map((item) => item.id), ['vector-off', 'profile-empty'],
+    '空配置:向量关闭 + 画像未配置,两者都是提示')
+
+  const items = diagnoseConfig(t, {
+    semanticSearch: { enabled: true, baseUrl: '', modelId: '' },
+    autoRecall: false,
+  }, null)
+  assert.equal(items[0].id, 'vector-incomplete')
+  assert.equal(items[0].tone, 'warn')
+  assert.ok(items.some((item) => item.id === 'recall-off'))
+  assert.equal(items[items.length - 1].tone, 'info', 'info 排在最后')
+
+  const sorted = diagnoseConfig(t, {
+    semanticSearch: { enabled: false },
+    autoRecall: true,
+    extractEnabled: true,
+    profileFile: '/p.md',
+  }, { stats: { persisted: false }, workspaces: { total: 0 } })
+  assert.equal(sorted[0].id, 'memory-only', 'warn 优先于 info')
+
+  // v1.16:回合管道没起来是最坏的一种静默失效(0 工作区/0 记忆),必须 warn 且带原因
+  const tv = (key, vars) => (vars === undefined ? key : key + JSON.stringify(vars))
+  const failed = diagnoseConfig(tv, {
+    semanticSearch: { enabled: false },
+    autoRecall: true,
+    extractEnabled: true,
+    profileFile: '/p.md',
+  }, { stats: { persisted: true, health: { state: 'failed', error: 'reembedBatchSize 必须是正整数' } }, workspaces: { total: 4 } })
+  assert.equal(failed[0].id, 'boot-failed')
+  assert.equal(failed[0].tone, 'warn')
+  assert.match(failed[0].title, /reembedBatchSize/, '标题带失败原因,便于截图报障')
+  const ready = diagnoseConfig(t, {
+    semanticSearch: { enabled: false },
+    autoRecall: true,
+    extractEnabled: true,
+    profileFile: '/p.md',
+  }, { stats: { persisted: true, health: { state: 'ready' } }, workspaces: { total: 4 } })
+  assert.equal(ready.some((item) => item.id === 'boot-failed'), false, 'ready 时不误报')
+})
+
+// ── ⑤ 字段行:已覆盖 / 重置 / 数字校验 ────────────────────────────────────
+
+test('已覆盖与重置:徽章 + 状态条计数 + 逐项 unset,分组计数同步', async () => {
+  const t = (key, vars) => (vars === undefined ? key : key + JSON.stringify(vars))
+  const ctx = await renderCard({
+    t,
+    value: { autoRecall: false },
+    user: { autoRecall: false },
+  })
+  try {
+    let tree = await openGroup(ctx, 'inject')
+    const row = fieldRow(tree, 'autoRecall')
+    assert.equal(collectByProp(row, 'data-override').length, 1, '已覆盖徽章在')
+    const resetButton = collectByProp(row, 'data-reset').find((node) => node.props['data-reset'] === 'autoRecall')
+    assert.ok(resetButton !== undefined, '重置按钮在')
+    assert.equal(String(collectText(row)).includes('overridden'), true, '徽章文案走词典')
+
+    const texts = collectText(tree)
+    assert.ok(texts.includes('cfgOverriddenCount{"n":1}'), '状态条显示已覆盖 1 项')
+    const changed = collectByProp(tree, 'data-changed').find((node) => node.props['data-changed'] === 1)
+    assert.ok(changed !== undefined, '注入组显示「已改 1 项」')
+    assert.ok(collectText(changed).includes('cfgGroupChanged{"n":1}'))
+
+    tree = await clickNode(ctx, resetButton)
+    assert.deepEqual(ctx.mutations[0], [{ op: 'unset', path: ['autoRecall'] }], '重置走 unset(恢复组合层默认)')
+  } finally {
+    ctx.restore()
+  }
+})
+
+test('数字校验:非法值不提交并就地提示,合法值按 number 写入', async () => {
+  const ctx = await renderCard({ value: { injectMaxItems: 6 } })
+  try {
+    await openGroup(ctx, 'inject')
+    let tree = await commitField(ctx, 'injectMaxItems', 'abc')
+    assert.equal(ctx.mutations.length, 0, '非法值不得写入')
+    const invalid = collectByProp(tree, 'data-invalid').find((node) => node.props['data-invalid'] === 'injectMaxItems')
+    assert.ok(invalid !== undefined, '就地提示非法输入')
+    assert.ok(collectText(tree).includes('cfgNumberInvalid'), '提示文案走词典')
+
+    tree = await commitField(ctx, 'injectMaxItems', '')
+    assert.equal(ctx.mutations.length, 0, '空值不得写入')
+    assert.ok(collectText(tree).includes('cfgNumberRequired'), '空值提示')
+
+    tree = await commitField(ctx, 'injectMaxItems', '12')
+    assert.deepEqual(ctx.mutations, [[{ op: 'set', path: ['injectMaxItems'], value: 12 }]], '合法值写 number')
+    assert.equal(typeof ctx.state.value.injectMaxItems, 'number', '写入类型是数字,不是字符串')
+    assert.equal(ctx.state.value.injectMaxItems, 12)
+    assert.equal(collectByProp(tree, 'data-invalid').length, 0, '合法提交后提示消失')
+  } finally {
+    ctx.restore()
+  }
+})
+
+// ── ⑥ 四类控件的写入 ops 序列 ─────────────────────────────────────────────
+
+test('写入 ops:toggle / select / lines / dict 各自写对 path 与类型', async () => {
+  const ctx = await renderCard({
+    value: { extractEnabled: true, toolOutputStorage: 'summary', autoRecall: true, sensitiveKeywords: ['a'] },
+  })
+  try {
+    // select(写入组默认展开)
+    let tree = ctx.tree()
+    collectByProp(fieldRow(tree, 'toolOutputStorage'), 'data-select')[0]
+      .props.onChange({ target: { value: 'head' } })
+    tree = await ctx.settle()
+
+    // dict:每行 工具名=summary|head,非法行忽略
+    tree = await commitField(ctx, 'toolOutputOverrides', 'web_search=head\nnot-a-line')
+
+    // toggle(注入组默认收起,先展开)
+    tree = await openGroup(ctx, 'inject')
+    collectByProp(fieldRow(tree, 'autoRecall'), 'data-toggle')[0]
+      .props.onChange({ target: { checked: false } })
+    tree = await ctx.settle()
+
+    // lines(隐私组默认收起)
+    tree = await openGroup(ctx, 'privacy')
+    tree = await commitField(ctx, 'sensitiveKeywords', 'secret-one\nsecret-two')
+
+    assert.deepEqual(ctx.mutations, [
+      [{ op: 'set', path: ['toolOutputStorage'], value: 'head' }],
+      [{ op: 'set', path: ['toolOutputOverrides'], value: { web_search: 'head' } }],
+      [{ op: 'set', path: ['autoRecall'], value: false }],
+      [{ op: 'set', path: ['sensitiveKeywords'], value: ['secret-one', 'secret-two'] }],
+    ], '四类控件都走 set + 正确的 path/value 类型')
+  } finally {
+    ctx.restore()
+  }
+})
+
+// ── ⑦ 工作区选择器 ────────────────────────────────────────────────────────
+
+const WORKSPACE_ROWS = {
+  ok: true,
+  workspaces: [
+    { id: '/repo/a', label: 'alpha', count: 3, lastSeenMs: Date.parse('2026-11-07T08:00:00.000Z'), disabled: false },
+    { id: '/repo/b', label: 'beta', count: 0, lastSeenMs: 0, disabled: true },
+    { id: '/repo/c', label: 'gamma', count: 5, lastSeenMs: 0, disabled: false },
+  ],
+}
+
+test('工作区选择器:勾选 = 启用写 disabledWorkspaces,条数与最近出现时间可见', async () => {
+  const t = (key, vars) => (vars === undefined ? key : key + JSON.stringify(vars))
+  const ctx = await renderCard({
+    t,
+    value: { disabledWorkspaces: ['/repo/b'] },
+    payloads: { workspaces: WORKSPACE_ROWS },
+  })
+  try {
+    let tree = await openGroup(ctx, 'privacy')
+    const boxes = () => collectByProp(tree, 'data-workspace').filter((node) => node.props.type === 'checkbox')
+    assert.deepEqual(boxes().map((node) => node.props['data-workspace']), ['/repo/a', '/repo/b', '/repo/c'],
+      '每个已知工作区一行')
+    assert.deepEqual(boxes().map((node) => node.props.checked), [true, false, true],
+      '勾选态 = 不在 disabledWorkspaces 里(以当前配置值为准)')
+
+    const texts = collectText(tree)
+    assert.ok(texts.includes('cfgWsCount{"n":3}'), '每行显示记忆条数')
+    assert.ok(texts.some((text) => text.startsWith('cfgWsLastSeen{"time"')), '有记录的行显示最近出现时间')
+    // beta / gamma 的 lastSeenMs 都是 0:两行的「最近出现」必须走「未记录」回退文案。
+    assert.equal(texts.filter((text) => text.includes('"time":"cfgWsNeverSeen"')).length, 2,
+      '两个无记录行显示「未记录」')
+    assert.ok(texts.includes('cfgWsSummary{"total":3,"disabled":1}'), '汇总条数 / 停用数')
+
+    // 取消勾选 /repo/a(启用 → 停用):基于当前值追加,不覆盖已有条目
+    boxes().find((node) => node.props['data-workspace'] === '/repo/a').props.onChange({ target: { checked: false } })
+    tree = await ctx.settle()
+    assert.deepEqual(ctx.mutations[0], [{ op: 'set', path: ['disabledWorkspaces'], value: ['/repo/b', '/repo/a'] }],
+      '停用 → 追加 workspaceId')
+    assert.equal(
+      collectByProp(tree, 'data-workspace').find((node) => node.props['data-workspace'] === '/repo/a').props.checked,
+      false,
+      '写入后勾选态立刻反映当前值',
+    )
+
+    // 勾选 /repo/b(停用 → 启用):移除覆盖它的条目
+    collectByProp(tree, 'data-workspace').find((node) => node.props['data-workspace'] === '/repo/b')
+      .props.onChange({ target: { checked: true } })
+    tree = await ctx.settle()
+    assert.deepEqual(ctx.mutations[1], [{ op: 'set', path: ['disabledWorkspaces'], value: ['/repo/a'] }],
+      '启用 → 从列表移除该 id')
+  } finally {
+    ctx.restore()
+  }
+})
+
+test('工作区选择器:搜索过滤 / 全部启用 / 全部停用 / 手动添加路径折叠区', async () => {
+  const ctx = await renderCard({
+    value: { disabledWorkspaces: [] },
+    payloads: { workspaces: WORKSPACE_ROWS },
+  })
+  try {
+    let tree = await openGroup(ctx, 'privacy')
+    // 搜索过滤:只留 gamma
+    inputByPlaceholder(tree, 'cfgWsSearch').props.onChange({ target: { value: 'gamma' } })
+    tree = await ctx.settle()
+    assert.deepEqual(
+      collectByProp(tree, 'data-workspace-row').map((node) => node.props['data-workspace-row']),
+      ['/repo/c'],
+      '搜索按 label 过滤',
+    )
+    inputByPlaceholder(tree, 'cfgWsSearch').props.onChange({ target: { value: '' } })
+    tree = await ctx.settle()
+
+    // 全部停用 → 追加所有已知 id(单向批量,直接写)
+    tree = await clickNode(ctx, nodeBy(tree, 'data-ws-action', 'disable-all'))
+    assert.deepEqual(ctx.mutations[0], [{ op: 'set', path: ['disabledWorkspaces'], value: ['/repo/a', '/repo/b', '/repo/c'] }],
+      '全部停用写入所有已知 id')
+
+    // 全部启用会整份清空名单:第一次点击只摆确认条,取消不写,再点确认才落盘
+    tree = await clickNode(ctx, nodeBy(tree, 'data-ws-action', 'enable-all'))
+    assert.equal(ctx.mutations.length, 1, '第一次点击只进入确认态,不写')
+    assert.ok(collectText(tree).some((text) => String(text).includes('cfgWsClearAllConfirm')),
+      '确认提示写清这是一次批量操作')
+    tree = await clickNode(ctx, nodeBy(tree, 'data-ws-action', 'enable-all-cancel'))
+    assert.equal(ctx.mutations.length, 1, '取消不写')
+    assert.ok(nodeBy(tree, 'data-ws-action', 'enable-all') !== undefined, '取消后回到批量按钮')
+    tree = await clickNode(ctx, nodeBy(tree, 'data-ws-action', 'enable-all'))
+    tree = await clickNode(ctx, nodeBy(tree, 'data-ws-action', 'enable-all-confirm'))
+    assert.deepEqual(ctx.mutations[1], [{ op: 'set', path: ['disabledWorkspaces'], value: [] }], '确认后全部启用清空停用列表')
+
+    // 手动添加:折叠区默认收起,展开后每行一条写同一字段
+    assert.equal(inputByPlaceholder(tree, 'cfgWsManualHint') === undefined, true, '手动区默认折叠')
+    tree = await clickNode(ctx, nodeBy(tree, 'data-ws-manual', 'toggle'))
+    const manual = inputByPlaceholder(tree, 'cfgWsManualHint')
+    assert.ok(manual !== undefined, '展开后出现手动输入区')
+    manual.props.onChange({ target: { value: '/repo/manual\n/repo/prefix' } })
+    tree = await ctx.settle()
+    inputByPlaceholder(tree, 'cfgWsManualHint').props.onBlur()
+    tree = await ctx.settle()
+    assert.deepEqual(ctx.mutations[2], [{ op: 'set', path: ['disabledWorkspaces'], value: ['/repo/manual', '/repo/prefix'] }],
+      '手动输入整段写同一字段')
+  } finally {
+    ctx.restore()
+  }
+})
+
+test('工作区选择器:空列表 / 接口失败都不拖垮配置页,手动输入仍可用', async () => {
+  // 情况一:没有任何已知工作区 → 空提示,但手动区照常写
+  const emptyCtx = await renderCard({
+    value: { disabledWorkspaces: [] },
+    payloads: { workspaces: { ok: true, workspaces: [] } },
+  })
+  try {
+    let tree = await openGroup(emptyCtx, 'privacy')
+    assert.ok(collectText(tree).includes('cfgWsEmpty'), '空列表显示提示')
+    assert.ok(nodeBy(tree, 'data-ws-manual', 'toggle') !== undefined, '空列表也有手动入口')
+    assert.equal(inputByPlaceholder(tree, 'cfgWsManualHint'), undefined, '手动区默认折叠')
+    tree = await clickNode(emptyCtx, nodeBy(tree, 'data-ws-manual', 'toggle'))
+    inputByPlaceholder(tree, 'cfgWsManualHint').props.onChange({ target: { value: '/repo/never-seen' } })
+    tree = await emptyCtx.settle()
+    inputByPlaceholder(tree, 'cfgWsManualHint').props.onBlur()
+    tree = await emptyCtx.settle()
+    assert.deepEqual(emptyCtx.mutations[0], [{ op: 'set', path: ['disabledWorkspaces'], value: ['/repo/never-seen'] }],
+      '空列表下手动输入照常可写')
+  } finally {
+    emptyCtx.restore()
+  }
+
+  // 情况二:接口失败 → 控件内错误行;配置页其余部分照常(两个 context 各自持有 fetch,需串行)
+  const failedCtx = await renderCard({
+    value: { disabledWorkspaces: [] },
+    payloads: { workspaces: new Error('workspaces boom') },
+  })
+  try {
+    const tree = await openGroup(failedCtx, 'privacy')
+    const failedTexts = collectText(tree)
+    assert.ok(failedTexts.some((text) => String(text).includes('workspaces boom')), '失败如实显示在控件内')
+    assert.ok(failedTexts.some((text) => String(text).includes('cfgWsError')))
+    assert.ok(collectText(tree).includes('groupPrivacy'), '配置卡其余部分照常渲染')
+    assert.ok(nodeBy(tree, 'data-ws-manual', 'toggle') !== undefined, '失败时手动区入口仍在')
+  } finally {
+    failedCtx.restore()
+  }
+})
+
+// ── ⑧ 三态:只读 / 不可用 / 写入失败 ──────────────────────────────────────
+
+test('只读态:writable=false 显示横幅、控件禁用且不写入', async () => {
+  const ctx = await renderCard({ value: { extractEnabled: true }, writable: false })
+  try {
+    const tree = ctx.tree()
+    const texts = collectText(tree)
+    assert.ok(texts.includes('configReadonly'), '只读横幅')
+    assert.ok(texts.some((text) => String(text).includes('cfgServiceReadonly')), '状态条显示只读')
+
+    const toggle = collectByProp(fieldRow(tree, 'extractEnabled'), 'data-toggle')[0]
+    assert.equal(toggle.props.disabled, true, '开关被禁用')
+    toggle.props.onChange({ target: { checked: false } })
+    await ctx.settle()
+    assert.equal(ctx.mutations.length, 0, '只读态点击不写配置')
+  } finally {
+    ctx.restore()
+  }
+})
+
+test('设置服务不可用 / 加载中:如实提示,不渲染字段也不崩', async () => {
+  const unavailableCtx = await renderCard({ status: 'unavailable' })
+  const loadingCtx = await renderCard({ status: 'loading' })
+  try {
+    const unavailableTexts = collectText(unavailableCtx.tree())
+    assert.ok(unavailableTexts.includes('cfgServiceUnavailable'), '状态条显示不可用')
+    assert.ok(unavailableTexts.includes('configUnavailable'), '给出不可用原因')
+    assert.ok(unavailableTexts.includes('configUnavailableHint'), '给出如何恢复')
+    assert.equal(fieldRows(unavailableCtx.tree()).length, 0, '不可用时不渲染字段(避免改假值)')
+
+    const loadingTexts = collectText(loadingCtx.tree())
+    assert.ok(loadingTexts.includes('configTitle'), '加载中仍有标题')
+    // 加载态与「不可用」态都渲染同一个标题、都不渲染字段:必须钉住加载态专属文案,
+    // 否则把 loading 分支整段跳过(落到「不可用」卡片)这条用例照样绿。
+    assert.ok(loadingTexts.some((text) => String(text).includes('cfgServiceLoading')), '加载中显示「连接中」状态')
+    assert.ok(loadingTexts.some((text) => String(text).includes('configUnavailable')) === false, '加载中不误报「不可用」')
+    assert.equal(fieldRows(loadingCtx.tree()).length, 0, '加载中不渲染字段')
+  } finally {
+    loadingCtx.restore()
+    unavailableCtx.restore()
+  }
+})
+
+test('防御:form 缺席(设置服务没注入)时按「不可用」渲染,不白屏也不渲染字段', async () => {
+  const ctx = await renderCard({ noForm: true })
+  try {
+    const tree = ctx.tree()
+    assert.ok(collectText(tree).includes('configUnavailable'), '给出不可用原因')
+    assert.equal(fieldRows(tree).length, 0, '没有 controller 时不渲染字段')
+  } finally {
+    ctx.restore()
+  }
+})
+
+test('写入失败:横幅如实提示,不谎报成功', async () => {
+  // 宿主判 false(非 loopback / 页面只读 / disposed)→ 必须报失败,不谎报成功
+  const rejectedCtx = await renderCard({ value: { extractEnabled: true }, reject: true })
+  try {
+    let tree = rejectedCtx.tree()
+    collectByProp(fieldRow(tree, 'extractEnabled'), 'data-toggle')[0]
+      .props.onChange({ target: { checked: false } })
+    tree = await rejectedCtx.settle()
+    assert.ok(collectText(tree).includes('configWriteFailed'), '宿主拒绝 → 显示写入失败')
+    assert.equal(rejectedCtx.mutations.length, 0)
+  } finally {
+    rejectedCtx.restore()
+  }
+
+  // 写入抛错 → 异常信息原样上屏
+  const thrownCtx = await renderCard({ value: { extractEnabled: true }, throwError: new Error('boom-write') })
+  try {
+    let tree = thrownCtx.tree()
+    collectByProp(fieldRow(tree, 'extractEnabled'), 'data-toggle')[0]
+      .props.onChange({ target: { checked: false } })
+    tree = await thrownCtx.settle()
+    assert.ok(collectText(tree).some((text) => String(text).includes('boom-write')), '异常信息原样上屏')
+  } finally {
+    thrownCtx.restore()
+  }
+})
+
+// ── ⑨ 向量检索:密钥管理 + 连接测试 ───────────────────────────────────────
+
+test('向量检索:密钥只写不显示(保存/清除),连接测试展示 model / dim / 延迟', async () => {
+  const ctx = await renderCard({
+    value: { semanticSearch: { enabled: true } },
+    payloads: {
+      embedKeyStatus: { ok: true, name: 'EMBED_KEY', configured: true, writable: true, optional: false, credentials: true, source: 'stored' },
+      embedKeySave: { ok: true, name: 'EMBED_KEY', configured: true, writable: true, optional: false, credentials: true },
+      embedKeyClear: { ok: true, name: 'EMBED_KEY', configured: false, writable: true, optional: false, credentials: true },
+      embedTest: { ok: true, model: 'bge-m3', dimensions: 1024, latencyMs: 12 },
+    },
+  })
+  try {
+    let tree = ctx.tree()
+    assert.ok(collectText(tree).some((text) => String(text).includes('embedKeyConfigured')), '展示已配置状态')
+    const keyInput = nodeBy(tree, 'data-embed-key', 'input')
+    assert.equal(keyInput.props.type, 'password', '密钥输入是 password,不回显')
+    keyInput.props.onChange({ target: { value: 'sk-secret-1' } })
+    tree = await ctx.settle()
+    tree = await clickNode(ctx, nodeBy(tree, 'data-embed-action', 'save'))
+    const saveCall = ctx.router.calls.find((call) => call.action === 'embedKeySave')
+    assert.ok(saveCall !== undefined, '保存调 embedKeySave')
+    assert.equal(saveCall.body.key, 'sk-secret-1', '把 key 发给后端')
+    assert.equal(collectText(tree).some((text) => String(text).includes('sk-secret-1')), false, '页面绝不回显 key')
+
+    tree = await clickNode(ctx, nodeBy(tree, 'data-embed-action', 'clear'))
+    assert.ok(ctx.router.calls.some((call) => call.action === 'embedKeyClear'), '清除走 embedKeyClear')
+
+    tree = await clickNode(ctx, nodeBy(tree, 'data-embed-action', 'test'))
+    const result = nodeBy(tree, 'data-embed-result', 'ok')
+    const resultText = collectText(result).join(' ')
+    assert.ok(resultText.includes('bge-m3'), '展示模型名')
+    assert.ok(resultText.includes('1024'), '展示向量维度')
+    assert.ok(resultText.includes('12ms'), '展示延迟')
+    assert.ok(collectText(result).join(' ').includes('embedTestDims'), '维度单位走词典')
+  } finally {
+    ctx.restore()
+  }
+})
+
+test('向量检索:未填凭据变量名时只给引导,不渲染密钥输入框', async () => {
+  const ctx = await renderCard({
+    payloads: {
+      embedKeyStatus: { ok: true, name: '', configured: false, writable: true, optional: false, credentials: true },
+    },
+  })
+  try {
+    const tree = ctx.tree()
+    assert.ok(collectText(tree).includes('embedKeyNeedName'), '提示先填凭据变量名')
+    assert.equal(collectByProp(tree, 'data-embed-key').length, 0, '没有变量名时不渲染密钥输入')
+    assert.ok(nodeBy(tree, 'data-embed-action', 'test') !== undefined, '连接测试仍可用(便于先验证端点)')
+  } finally {
+    ctx.restore()
+  }
+})
+
+test('推理内核接口报 unknown action 时,提示指向"宿主半没重载"而不是泛泛的"接口不可用"', () => {
+  // `unknown action` 只会出现在一种情况:浏览器半已热更新、宿主半还是启动时那一份。
+  // 这种错误对用户毫无操作性,必须直接告诉他去重启 DSH。
+  assert.equal(kernelErrorKeyOf('请求失败: unknown action'), 'kernelErrorStaleHost')
+  assert.equal(kernelErrorKeyOf('UNKNOWN ACTION'), 'kernelErrorStaleHost')
+  // 其它错误仍走通用提示,不要把所有故障都归咎于"没重启"。
+  assert.equal(kernelErrorKeyOf('fetch failed'), 'kernelErrorHint')
+  assert.equal(kernelErrorKeyOf(''), 'kernelErrorHint')
+  assert.equal(kernelErrorKeyOf(undefined), 'kernelErrorHint')
+})
+
+test('本地模型面板显示「当前推理」:GPU/CPU 与维度来自宿主快照,缺字段就不渲染', async () => {
+  // 用户装了 605 MB 模型却不知道自己在 CPU 上跑、也不知道 GPU 生效没有——
+  // 这行就是补这个洞。反过来,快照里没有的字段一个都不许猜(猜错的 GPU 标签更害人)。
+  const withInfo = await renderCard({
+    payloads: {
+      models: {
+        ok: true,
+        dir: 'C:/models',
+        mirror: '',
+        rows: [],
+        job: null,
+        embedder: { kind: 'local', status: 'ready', backend: 'gpu', devices: ['RTX 4090'], dimension: 1024, model: 'bge-m3-q8', failure: '' },
+      },
+    },
+  })
+  const opened = await openGroup(withInfo, 'models')
+  const line = collectByProp(opened, 'data-embedder-line').at(0)
+  assert.ok(line, '有快照时必须渲染这一行')
+  const text = collectText(line).join('')
+  // 测试里 t 是恒等函数,所以断言看到的是键名;真正给人看的是 i18n 里的"GPU / 维"。
+  assert.match(text, /modelEmbedderLabel/)
+  assert.match(text, /modelBackendGpu/)
+  assert.doesNotMatch(text, /modelBackendCpu/, 'GPU 后端不该同时渲染 CPU 标签')
+  assert.match(text, /1024/)
+  assert.match(text, /bge-m3-q8/)
+
+  const noInfo = await renderCard({
+    payloads: { models: { ok: true, dir: 'C:/models', mirror: '', rows: [], job: null, embedder: null } },
+  })
+  const opened2 = await openGroup(noInfo, 'models')
+  assert.equal(collectByProp(opened2, 'data-embedder-line').length, 0, '没有快照就不该渲染空行')
+})
+
+test('双后端:两路各显示一段,内置那路的 GPU/CPU 标签来自 lanes.local.backend(不读顶层)', async () => {
+  // 双后端时 describe() 的顶层字段恒取自公开首选路(外部端点):backend 为空、model 是外部模型。
+  // 面板若仍只读顶层,内置那一路"跑在 CPU 还是 GPU"就从界面上消失——本用例锁住 lanes 分支。
+  const dual = await renderCard({
+    payloads: {
+      models: {
+        ok: true,
+        dir: 'C:/models',
+        mirror: '',
+        rows: [],
+        job: null,
+        embedder: {
+          kind: 'local',
+          status: 'unknown',
+          backend: '',
+          devices: [],
+          dimension: 1024,
+          model: 'text-embedding-3-small',
+          failure: '',
+          lanes: {
+            local: { model: 'bge-m3-q8', backend: 'cpu', devices: [], dimension: 1024, status: 'ready', failure: '' },
+            external: { model: 'text-embedding-3-small', backend: '', devices: [], dimension: 1024, status: 'unknown', failure: '' },
+          },
+          active: [
+            { kind: 'local', backend: 'cpu', dimension: 1024, model: 'bge-m3-q8' },
+            { kind: 'external', backend: '', dimension: 1024, model: 'text-embedding-3-small' },
+          ],
+        },
+      },
+    },
+  })
+  try {
+    const opened = await openGroup(dual, 'models')
+    const line = collectByProp(opened, 'data-embedder-line').at(0)
+    assert.ok(line, '双路快照必须渲染这一行')
+    const value = collectByProp(line, 'key').find((node) => node.props.key === 'value')
+    assert.ok(value, '这一行有值的那一段')
+    const segments = collectText(value).join('').split(' | ')
+    assert.equal(segments.length, 2, '双路恰好两段(内置 | 外部)')
+
+    const [local, external] = segments
+    assert.match(local, /modelLaneLocal modelBackendCpu/, '内置段:路名 + CPU(来自 lanes.local.backend)')
+    assert.match(local, /1024 modelDimUnit/)
+    assert.match(local, /bge-m3-q8/)
+    assert.doesNotMatch(local, /text-embedding-3-small/, '内置段不许混进外部模型名')
+    assert.match(external, /modelLaneExternal/, '外部段有路名')
+    assert.match(external, /text-embedding-3-small/)
+    assert.doesNotMatch(external, /modelBackendCpu|modelBackendGpu/, '外部端点没有 GPU/CPU 可言,不许猜一个标签')
+    assert.match(collectText(line).join(''), /modelEmbedderLabel/)
+  } finally {
+    dual.restore()
+  }
+
+  // 缺字段仍不猜:lanes 里没有 backend / dimension / status 时,只显示确定存在的路名与模型名。
+  const bare = await renderCard({
+    payloads: {
+      models: {
+        ok: true,
+        dir: 'C:/models',
+        mirror: '',
+        rows: [],
+        job: null,
+        embedder: {
+          kind: 'local',
+          status: 'unknown',
+          backend: '',
+          devices: [],
+          dimension: null,
+          model: 'text-embedding-3-small',
+          failure: '',
+          lanes: {
+            local: { model: 'bge-m3-q8' },
+            external: { model: 'text-embedding-3-small' },
+          },
+          active: [],
+        },
+      },
+    },
+  })
+  try {
+    const opened = await openGroup(bare, 'models')
+    const line = collectByProp(opened, 'data-embedder-line').at(0)
+    assert.ok(line, '只有路名/模型名时这一行仍要渲染(两路都在是事实)')
+    const value = collectByProp(line, 'key').find((node) => node.props.key === 'value')
+    const segments = collectText(value).join('').split(' | ')
+    assert.deepEqual(segments, ['modelLaneLocal · bge-m3-q8', 'modelLaneExternal · text-embedding-3-small'],
+      '缺字段只少显示一段,不补值')
+    assert.doesNotMatch(segments.join(' '), /null|undefined|NaN/, '不许把 JS 值漏到界面上')
+  } finally {
+    bare.restore()
+  }
+})
+
+// ── 本地模型行:校验失败后必须能就地「重新下载」 ───────────────────────────
+test('本地模型:校验失败后就地给出「重新下载」,点击真的再发一次 modelDownload', async () => {
+  const modelRow = {
+    id: 'fake-model',
+    label: '假模型（测试注入）',
+    file: 'fake-model.gguf',
+    bytes: 47,
+    dim: 8,
+    contextSize: 64,
+    license: 'MIT',
+    note: '测试用的几十字节假条目',
+    installed: true,
+    path: 'C:/models/fake-model.gguf',
+  }
+  const ctx = await renderCard({
+    payloads: {
+      models: { ok: true, dir: 'C:/models', mirror: '', rows: [modelRow], job: null, embedder: null },
+      // 宿主半校验失败时回 body.ok=false → api() 抛错,面板的 catch 分支要点亮重下入口。
+      modelVerify: { ok: false, error: '校验和不符(实际 deadbeef…)' },
+      modelDownload: { ok: true, started: true, id: 'fake-model' },
+    },
+  })
+  try {
+    // 「本地模型」组默认收起:展开后 LocalModels 才挂载并拉清单。
+    await openGroup(ctx, 'models')
+    const modelActions = () => collectByProp(ctx.tree(), 'data-model-action');
+    const byAction = (name) => modelActions().find((node) => node.props['data-model-action'] === name);
+
+    const verifyButton = byAction('verify')
+    assert.ok(verifyButton !== undefined, '已安装行要有「校验」按钮')
+    assert.equal(byAction('redownload'), undefined, '没校验失败前不该出现「重新下载」')
+
+    await clickNode(ctx, verifyButton)
+    assert.ok(ctx.router.calls.some((call) => call.action === 'modelVerify' && call.body.id === 'fake-model'),
+      '点「校验」应发出 modelVerify')
+    const redownload = byAction('redownload')
+    // 旧实现:校验失败只在行内挂一条红字,没有任何重下入口,用户只能自己去目录删文件。
+    assert.ok(redownload !== undefined, '校验失败后必须出现「重新下载」')
+    assert.equal(redownload.props['data-model-id'], 'fake-model')
+    assert.deepEqual(collectText(redownload), ['modelRedownload'], '按钮文案走词典(中英都有这条 key)')
+    // 「已安装」和「校验失败」要同时可见:文件在、大小对、内容错,这三件事都得让用户知道。
+    const row = collectByProp(ctx.tree(), 'data-model-row').find((node) => node.props['data-model-row'] === 'fake-model')
+    assert.match(collectText(row).join(' '), /modelVerifyFailed/)
+
+    await clickNode(ctx, redownload)
+    const downloadCall = ctx.router.calls.find((call) => call.action === 'modelDownload')
+    assert.ok(downloadCall !== undefined, '点「重新下载」必须真的发下载请求')
+    assert.equal(downloadCall.body.id, 'fake-model')
+    // 已经开始重下:坏文件正在被替换,按钮不该留在界面上让人重复点。
+    assert.equal(byAction('redownload'), undefined, '重下开始后收起「重新下载」')
+  } finally {
+    ctx.restore()
+  }
+
+  // 词典中英都要有:面板文案靠 t() 取,漏一边就会在对应语言下显示 key。
+  for (const dict of [zhConfig, enConfig]) {
+    assert.equal(typeof dict.modelRedownload, 'string')
+    assert.ok(dict.modelRedownload.length > 0)
+    assert.equal(typeof dict.modelRedownloadHint, 'string')
+  }
+})
+
+// ── 本地模型:「使用这个模型」只有写入真的成功才提示已填入 ──────────────────
+test('本地模型:设置写入被拒绝时不提示「已填入」,成功时才提示', async () => {
+  const modelRow = {
+    id: 'fake-model',
+    label: '测试模型',
+    file: 'fake-model.gguf',
+    bytes: 47,
+    dim: 8,
+    contextSize: 64,
+    license: 'MIT',
+    note: '',
+    installed: true,
+    path: 'C:/models/fake-model.gguf',
+  }
+  const models = { ok: true, dir: 'C:/models', mirror: '', rows: [modelRow], job: null, embedder: null };
+  const clickUse = async (ctx) => {
+    await openGroup(ctx, 'models')
+    const use = collectByProp(ctx.tree(), 'data-model-action').find((node) => node.props['data-model-action'] === 'use')
+    assert.ok(use !== undefined, '已安装行要有「使用这个模型」')
+    return clickNode(ctx, use)
+  }
+
+  // 宿主拒绝(mutate 返回 false):旧实现把 setError() 的 undefined 当成"不是 false",
+  // 界面照样提示"已填入,正在热重建"——这里必须只剩失败横幅。
+  const rejected = await renderCard({ reject: true, payloads: { models } })
+  try {
+    const tree = await clickUse(rejected)
+    const texts = collectText(tree)
+    assert.equal(texts.includes('modelUseDone'), false, '写入失败不得提示已填入')
+    assert.ok(texts.includes('configWriteFailed'), '失败要如实显示(写入通道统一报错)')
+  } finally {
+    rejected.restore()
+  }
+
+  // 写入成功:才给成功反馈
+  const accepted = await renderCard({ payloads: { models } })
+  try {
+    const tree = await clickUse(accepted)
+    assert.ok(collectText(tree).includes('modelUseDone'), '宿主接受后提示已填入')
+  } finally {
+    accepted.restore()
+  }
+})
+
+test('配置:工具输出存法的下拉显示词典文案,不把 summary / head 枚举直接上屏', async () => {
+  const ctx = await renderCard()
+  try {
+    const tree = ctx.tree()
+    const select = collectByProp(tree, 'data-select').find((node) => node.props['data-select'] === 'toolOutputStorage')
+    assert.ok(select !== undefined, '写入组默认展开,存法下拉在')
+    const labels = collectText(select)
+    assert.deepEqual(labels, ['cfgToolOutputSummary', 'cfgToolOutputHead'], '候选显示走词典')
+    assert.equal(labels.includes('summary') || labels.includes('head'), false, '不再直接打印内部枚举')
+    for (const dict of [zhConfig, enConfig]) {
+      assert.equal(typeof dict.cfgToolOutputSummary, 'string')
+      assert.equal(typeof dict.cfgToolOutputHead, 'string')
+    }
+  } finally {
+    ctx.restore()
+  }
+})
+
+// ── 运行日志面板:路径 / 复制 / 查看最近日志(0.7.0)──────────────────────────
+test('配置页:显示运行日志路径,可复制路径,按需拉取最近日志', async () => {
+  const logPath = 'A:/dsh/neural-mind.log'
+  const logLine = 'memory: 启动失败,记忆插件未生效: tools boom'
+  const writes = []
+  const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { clipboard: { writeText: async (text) => { writes.push(text) } } },
+  })
+  const ctx = await renderCard({
+    overview: { data: { log: { path: logPath, rotatedPath: logPath + '.1', maxBytes: 2097152 } } },
+    payloads: { log: { ok: true, available: true, path: logPath, limit: 40, lines: [logLine] } },
+  })
+  try {
+    // 展开「向量检索」组不是必须的:日志面板在状态卡里,默认就可见。
+    let tree = ctx.tree()
+    assert.ok(collectText(tree).includes(logPath), '显示日志文件路径');
+    assert.ok(collectText(tree).includes('cfgLogTitle'), '有「运行日志」标题');
+
+    const copy = nodeBy(tree, 'data-action', 'copy-log-path')
+    copy.props.onClick()
+    await ctx.settle()
+    assert.deepEqual(writes, [logPath], '「复制路径」把完整路径写进剪贴板')
+    assert.ok(collectText(ctx.tree()).includes('commonCopied'), '复制成功有反馈')
+
+    assert.equal(ctx.router.calls.some((call) => call.action === 'log'), false, '没点「查看」不发请求')
+    const view = nodeBy(ctx.tree(), 'data-action', 'view-log')
+    view.props.onClick()
+    await ctx.settle()
+    const call = ctx.router.calls.find((entry) => entry.action === 'log')
+    assert.ok(call !== undefined, '点「查看最近日志」才请求 log 动作')
+    assert.equal(call.body.limit, 40, '只取末尾 40 行')
+    const texts = collectText(ctx.tree())
+    assert.ok(texts.includes(logLine), '日志行显示在面板里')
+    assert.ok(texts.includes('cfgLogTail'), '标注只显示末尾 N 行')
+  } finally {
+    ctx.restore()
+    if (previousNavigator === undefined) delete globalThis.navigator
+    else Object.defineProperty(globalThis, 'navigator', previousNavigator)
+  }
+})
