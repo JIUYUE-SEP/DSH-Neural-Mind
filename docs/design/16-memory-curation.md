@@ -280,15 +280,15 @@ code: [lib/curate.js, lib/curate-topic.js, lib/curate-digest.js, lib/curate-rule
 
 ### 16.8.6 主题概览
 
-**B7 已裁决 b：概览由模型写。** 每次整理调一次模型，覆盖“有新事件的 topic”（没变化的不重写），产出各自的 2–3 句叙述；`runs.overviewModelCalls` 记调用次数。约束：
+**B7 已裁决 b：概览由模型写。** 每次整理只覆盖“有新事件的 topic”（没变化的不重写），产出各自的 2–3 句叙述；`runs.overviewModelCalls` 记调用次数（按 topic 分批，每批一次调用）。约束：
 
 - **按 topic 分批**（每批 ≤20 个），单次调用复用提炼的超时常量；一批失败只影响该批，其他批照常写。
 - **按 topic id 校验返回**：未知 topic 丢弃并审计，缺失 topic 保留旧版；空概览**不覆盖**非空概览。
 - **新 topic 没有旧版**：概览可空，记忆页显示“尚未生成”，不影响事件本身。
-- 概览在**水位落定之后**算，失败不回滚水位，只记 `curation-overview-failed`，下次重试。
+- 概览在**水位落定之后**算，失败不回滚水位，只记 `curation-overview-failed`。失败的那批 topic **不会自动补做**：下一轮只覆盖“有新事件”的 topic，所以模型修好后也要等这些 topic 再产生新事件才会重写；旧概览一直保留。
 - 概览只用于“读得懂”，**不参与检索**——检索用的是事件，所以概览写坏了不影响记忆本身。
 
-模型路由走 `agentDefaultModel`（与提炼同一条），不另配。
+**用哪个模型**（2026-12-05 增）：优先 `llm.overview`——记忆页「提炼与概览模型」组里从 DSH 已配置的模型选，值形态 `provider/model`；没配才走 `agentDefaultModel`（概览不分会话，没有"会话请求头"这一环）。配了但不可用时**不回退默认模型**：格式不对 / provider 不在会提前跳过这批概览并审计 `curation-overview-skipped`（写明"配置的概览模型不可用"）；模型名不存在 / 凭据没配这类问题要到调用时才发现，按批次记 `curation-overview-failed`。两种情况下旧概览都保留，整理其余步骤照常。解析与判定与提炼共用 `lib/llmroute.js`。
 
 ### 16.8.7 topic 的查询面
 

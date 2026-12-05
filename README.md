@@ -84,7 +84,9 @@ dsh plugin --profile <profile> add /path/to/neural-mind   # 或 github: 地址
 | `soulEnabled` | `true` | SOUL 层总开关（注入 + 提议通道） |
 | `soulSelfEditEnabled` | `true` | 关掉后 `soul_propose` 拒绝（记忆页仍可改） |
 
-**高级层**：其余 54 项（注入治理 / 写入 / 检索 / 排序系数 / 生命周期 / 注入防御）全在 Config schema（`lib/config.js`），默认值即全场景起点；其中 `semanticSearch` 下的 4 个内置推理参数（`localModelPath` / `localModelId` / `contextSize` / `localGpu`）也属高级层，见下文「接入本地 embedding」。注意这是两回事**：「常用 / 高级」只是文档分层的说法；"能不能在记忆页直接改"由 `.volatile` 决定（共 35 项 = 配置卡 33 + SOUL 卡 2），两者不是一回事。全量清单与默认值见 [docs/design/10-config-ledger.md](docs/design/10-config-ledger.md)（`check:ledger` 与 schema 机械对账，加配置忘写文档会红）。
+**高级层**：其余 55 项（注入治理 / 写入 / 检索 / 排序系数 / 生命周期 / 注入防御 / 模型路由）全在 Config schema（`lib/config.js`），默认值即全场景起点；其中 `semanticSearch` 下的 4 个内置推理参数（`localModelPath` / `localModelId` / `contextSize` / `localGpu`）也属高级层，见下文「接入本地 embedding」。注意这是两回事**：「常用 / 高级」只是文档分层的说法；"能不能在记忆页直接改"由 `.volatile` 决定（共 37 项 = 配置卡 35 + SOUL 卡 2），两者不是一回事。全量清单与默认值见 [docs/design/10-config-ledger.md](docs/design/10-config-ledger.md)（`check:ledger` 与 schema 机械对账，加配置忘写文档会红）。
+
+**提炼 / 概览用哪个模型**：默认分别跟随「当前会话的模型」与「DSH 默认模型」。想在记忆页直接指定，去「配置 → 提炼与概览模型」：两个下拉从 **DSH 已配置的 provider / 模型**里选（写进 `llm.extract` / `llm.overview`，值形如 `provider/model`；留空 = 跟随默认；提炼时对话原文会发送给所选模型）。**配了但不可用时不会偷偷换回默认模型**——格式不对、provider 不在、模型名不存在 / 凭据没配这类**配置问题**都算：提炼批次留给你改配置（不标死信、不烧重试额度），概览这批跳过、保留旧版并记审计。
 
 **L1 用户画像**：唯一入口是文件（上表 `profileFile`），记忆页「画像」直接编辑同一份；手改后下一轮自动生效。这一层只放**关于你和项目的陈述性事实**；"你要怎么做"的规矩请写 `AGENTS.md`（DSH 原生注入），两边放同一句会注入两遍、造出两个权威。
 
@@ -168,7 +170,7 @@ npm test              # bundle 校验 + §10 配置账本 + DSH 接缝对账（1
 npm run verify:release  # 全量发布门禁：host / shapes / conform / 设计 P1 strict / E2E / release-matrix
 ```
 
-改完自己跑一遍：本机 Windows 上**再跑 727 项**（其中 3 项按平台判据跳过；逐次总数与通过数以 [STATUS.md](STATUS.md) 为准）。3 项跳过都带判据：建 symlink 需开发者模式（2 项，探测而非猜平台）、边车看门狗依赖 POSIX shell（Windows 1 项，显式 SKIP），Linux / WSL / macOS 照常跑。
+改完自己跑一遍：本机 Windows 上**再跑 758 项**（其中 3 项按平台判据跳过；逐次总数与通过数以 [STATUS.md](STATUS.md) 为准）。3 项跳过都带判据：建 symlink 需开发者模式（2 项，探测而非猜平台）、边车看门狗依赖 POSIX shell（Windows 1 项，显式 SKIP），Linux / WSL / macOS 照常跑。
 
 **两条收口纪律**（`npm run check:conform` 机械守住）：① 故意吞掉失败必须走 `bestEffort`（可 grep、可数），要留痕的失败走 `fireAndForget` 或审计；② 未接线的配置项必须在 schema 描述里标 `[未实现]`，由 `check:ledger` 双向对账。
 

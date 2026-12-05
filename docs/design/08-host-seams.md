@@ -28,7 +28,7 @@ code: [lib/index.js]
 | 知道一个回合什么时候结束 | `ctx.on('session/event')` 观察 `turn/end`,**再按 reason 过滤** | session.md:43,629-651 |
 | 会话被压缩时(V1.1 已接线),把被折叠的注入消息收回来、放开 id | `session/event` 观察 `compaction/*`:被折叠的注入消息字符回冲(占用的字符额度退回来)+ id 解禁(经 `sessionQuery` 比对插件来源消息,重新允许这些 id 再注入);被折叠消息的序号(`shadowedSeqs`)记进查找侧的集合,本会话 L0(刚进池子、还没提炼的原文)解禁(§4.2) | compaction.md;session-query.md:461 |
 | 取回会话原文 | `session/event` 流自己累积 / `ctx.get('sessionQuery')`;**别用** `eventAt/snapshotEvents/ownEvents`(已弃用) | session.md:476-502 |
-| 让模型提炼记忆 | `ctx.get('llm').stream`;找模型的回退链**实测两环**:`requestHeader` → `agentDefaultModel`(文档早先写的 `agent.options` 一环不存在);`purpose` 保持 `unset` | llm-streaming.md:295,574-613;session.md:561;core.md:65,431 |
+| 让模型提炼记忆 | `ctx.get('llm').stream`;找模型的链:**配置的 `llm.extract` / `llm.overview` 优先且独占**(`lib/llmroute.js` 解析,配了就不看下面两环),没配才走老的实测两环:`requestHeader` → `agentDefaultModel`(文档早先写的 `agent.options` 一环不存在);`purpose` 保持 `unset`。候选清单用 `llm.listProviders()` + `listModels(provider)`(`/neural-mind/api` 的 `llmModels` 动作只读透出;**并行**拉、单个 4s 超时,失败只废那一条) | llm-streaming.md:295,574-613;session.md:561;core.md:65,431 |
 | 把记忆落盘 | `ctx.get('storageDomain')` + `storageDomain.open(domainSpec)`——**spec 是手写的字面量,没用官方 `defineDomain`**(为了依赖最少;形状规则靠 `test/schema.test.mjs` 自己守);**高频写选“一条记录一个文件”的布局(per-record layout)**;版本纪律靠 `version`/`compatibleVersions` | storage.md:47,61-65,95,126 |
 | 注册工具 | `ctx.tools.register({ name, parameters, output, execute })`——**用原始 JSON Schema 注册,没走 `defineTool`**(入参自己校验,`output.schema` 仍强制校验);没有审批(approval)服务时,ask(询问用户)会变成 denial(直接拒绝) | tools.md:149,504,654 |
 | 留审计标记 | **写进插件自己的 `storageDomain` 审计表**——不写会话日志(会踩 ignorable 陷阱:日志事件可能被当成可忽略的) | session.md:257-264;packages/core/session/src/known-event-types.ts:7-20 |

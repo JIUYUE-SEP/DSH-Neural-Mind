@@ -1,7 +1,7 @@
 # neural-mind 当前状态
 
 > **本文是当前状态的唯一事实来源**（覆写式：发布 / 验证 / 里程碑后重写）。
-> 最后更新：2026-12-04（§16 事件模型与整理层落地：记忆单位改成事件、两轮提炼、纯向量单路、行为律法页签、整理层与禁止区间、主题概览）
+> 最后更新：2026-12-05（§16 事件模型与整理层落地：记忆单位改成事件、两轮提炼、纯向量单路、行为律法页签、整理层与禁止区间、主题概览；同日 review 收口：配置类模型错误不再烧重试、provider 清单并行/共享请求、隐私披露与下拉体验）
 > 现行文档：[README](README.md) · [DESIGN](DESIGN.md) · [NEXT_STEPS](NEXT_STEPS.md) · [CHANGELOG](CHANGELOG.md)
 > 历史发布物与校验和：`bench-results/artifacts/SHA256SUMS`；原始门禁日志已随 2026-11-19 文档重建移除（git 历史可查）。
 
@@ -34,15 +34,15 @@
 
 | 项目 | 结果 |
 |---|---|
-| 单测（`node --test test/*.test.mjs`，按文件隔离） | **727 测试 / 724 通过 / 0 失败 / 3 跳过**（59 个测试文件） |
-| `check:ledger` | §10 配置账本 **顶层 66/66**，零差异（`semanticSearch` 子项 16；`curation` 子项 4） |
-| `check:seams` | **12 项**（volatile 35 双侧闭合；bundle 484,314 B） |
-| `check:design` | **10 份设计文档 / 索引 11 行 / 代码归属 68 条**：front-matter 与索引双向一致；漂移检查（P1）走 `verify:release --strict` |
+| 单测（`node --test test/*.test.mjs`，按文件隔离） | **758 测试 / 755 通过 / 0 失败 / 3 跳过**（62 个测试文件） |
+| `check:ledger` | §10 配置账本 **顶层 67/67**，零差异（`semanticSearch` 子项 16、`curation` 子项 4、`llm` 子项 2） |
+| `check:seams` | **12 项**（volatile 37 双侧闭合；bundle 496,530 B） |
+| `check:design` | **10 份设计文档 / 索引 11 行 / 代码归属 69 条**：front-matter 与索引双向一致；漂移检查（P1）走 `verify:release --strict` |
 | `check:ops` | **0 份定稿计划 / 当前操作 0（上限 1）/ 排队 0 / 完成登记 0**（2026-11-19 文档重建后队列清空） |
 | `check:conform` | **39 条 / 0 不符**（强 17 · 弱 22） |
 | `check:host` | **51/51**（本机 DSH Desktop 0.2.3-alpha.2；9 条 `ui-*` 已按压缩产物重写，§8.2） |
 | `check:shapes` | **10/10**（本机 0.2.3-alpha.2 的 `app.asar.unpacked` 布局，2026-12-05 实测） |
-| E2E / 发版矩阵 | **E2E 26/26 + default-smoke 28/28 + 升级 smoke PASS（§16.14 清库契约）+ `release-matrix` PASS**（2026-12-05） |
+| E2E / 发版矩阵 | **E2E 26/26 + default-smoke 28/28 + N1 长驻提炼 PASS + 升级 smoke PASS（§16.14 清库契约）+ `release-matrix` PASS**（2026-12-05） |
 
 ## 验证与复现
 
@@ -106,7 +106,7 @@ node tools/check-design.mjs --history # 只查"代码改了、对应设计文档
 | 项 | 值 | 怎么测的 |
 |---|---|---|
 | 发布 tarball | **587,403 B**（573.6 KB），解包 1,775,916 B / **102 个文件**；sha256 `E043EB5F…82CCEF` | `npm pack --json` / `SHA256SUMS` |
-| 浏览器半 bundle | **484,314 B** | `node tools/build-client.mjs --check` |
+| 浏览器半 bundle | **492,158 B** | `node tools/build-client.mjs --check` |
 | 模型（bge-m3 Q8_0） | **634,553,760 B**（605.2 MB），1024 维，sha256 钉在 `lib/models.js` | 下载文件实际大小 |
 | 推理内核 | **76 个包**，下载 48.1 MiB，解包约 75.6 MiB | `lib/runtime-manifest.json` + 安装日志 |
 | 内核安装耗时 | **约 151 s**（本机网络，含逐个 sha512 校验） | 端到端安装一次 |
@@ -120,7 +120,7 @@ node tools/check-design.mjs --history # 只查"代码改了、对应设计文档
 
 | 步骤 | 结果 | 命令 |
 |---|---|---|
-| 单测 + 四道门禁 | **727/724/3** 全绿 | `npm test` |
+| 单测 + 四道门禁 | **748/745/3** 全绿 | `npm test` |
 | 宿主接缝 | **51/51**（`ui-*` 已按 0.2.3-alpha.2 压缩产物重写，§8.2） | `check-host-compat.mjs`（`DSH_ASAR=A:\deepseek-harness\resources\app.asar`） |
 | 会话形状 | **10/10** | `check-session-shapes.mjs` |
 | 代码与文档一致 | **39 条 / 0 不符** | `check-code-vs-docs.mjs` |

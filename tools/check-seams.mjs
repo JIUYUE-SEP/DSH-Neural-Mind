@@ -242,11 +242,13 @@ if (clientManifest === undefined) {
  * else 分支渲染成文本框,于是把**字符串写进 boolean/number 字段**——要么被宿主校验拒绝
  * (用户看到莫名其妙的失败),要么写进去后插件读到错类型。
  * 这里按宿主 schema 的 `type` 反推应有 kind,并把 select 的候选值对回 union 的 const 集。
- * 一个宿主类型允许多种编辑器时列成数组(目前只有 array:`lines` 是通用文本域,
- * `workspaces` 是带候选列表的自定义控件);其余类型仍保持单值。
+ * 一个宿主类型允许多种编辑器时列成数组(目前两处:array 的 `lines` 是通用文本域、
+ * `workspaces` 是带候选列表的自定义控件;string 的 `llmRoute` 是「从 DSH 已配置模型里选」的
+ * 下拉,写回的值仍是 `provider/model` 字符串——所以宿主类型仍是 string,不另造类型);
+ * 其余类型仍保持单值。
  */
 const KIND_BY_TYPE = {
-  boolean: 'toggle', number: 'number', string: 'text', array: ['lines', 'workspaces'], dict: 'dict', union: 'select',
+  boolean: 'toggle', number: 'number', string: ['text', 'llmRoute'], array: ['lines', 'workspaces'], dict: 'dict', union: 'select',
 }
 if (plain !== null) {
   const bad = []
@@ -261,6 +263,12 @@ if (plain !== null) {
       if (!allowed.includes(field.kind)) {
         const expected = allowed.map((kind) => `"${kind}"`).join(' 或 ')
         bad.push(`${field.kind === undefined ? field.key : `${field.key}:kind="${field.kind}"`} 应为 ${expected}(宿主类型 ${node.type})`)
+        continue
+      }
+      // `llmRoute` 写回的是 provider/model 字符串,但语义只属于模型路由组:
+      // 别的 string 字段误标成它会渲染成模型下拉、写入任意字符串,这里把适用范围钉死。
+      if (field.kind === 'llmRoute' && !field.key.startsWith('llm.')) {
+        bad.push(`${field.key}:kind="llmRoute" 只能用于 llm.* 配置`)
         continue
       }
       if (field.kind === 'select') {

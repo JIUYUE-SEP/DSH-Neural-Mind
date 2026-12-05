@@ -19,6 +19,7 @@ import {
   MANUAL_CURATE_THROTTLE_MS,
 } from '../lib/curate-schedule.js'
 import { createSearch } from '../lib/search.js'
+import { resolveOverviewRoute } from '../lib/llmroute.js'
 import { openStore } from '../lib/store.js'
 import { DAY_MS } from '../lib/util.js'
 import {
@@ -656,6 +657,89 @@ test('概览:有 llm 时按 topic 写 overview;未知 topic id 丢弃并审计,�
     const prompt = llm.calls[0].messages[0].content[0].text
     assert.ok(prompt.includes('检索') && prompt.includes('归档'), 'payload 带 topic 名')
     assert.ok(prompt.includes('检索改成向量单路'), 'payload 带近期事件正文')
+  } finally {
+    await env.store.close()
+  }
+})
+
+test('概览:配置了 llm.overview 就用它,不落回默认模型(§16.8.6)', async () => {
+  // 破坏点:把 route 的配置分支删掉(仍用 agentDefaultModel)→ provider 变 default-p,红。
+  const records = [
+    record({ id: 'm_ov1', topic: '检索', content: '检索改成向量单路', eventTime: iso(NOW - DAY), createdAt: iso(NOW - DAY) }),
+  ]
+  const env = await makeEnv({ records })
+  try {
+    const llm = scriptedLlm([{ topics: [{ id: topicIdOf('/repo/a', '检索'), overview: '检索已改成向量单路。' }] }])
+    const curator = createCurator({
+      store: env.store, cfg: env.cfg, audit: env.audit, logger: LOGGER,
+      llm,
+      route: () => resolveOverviewRoute({
+        configured: 'cfg-provider/cfg-model',
+        defaultSelection: { provider: 'default-p', model: 'default-m' },
+      }),
+      now: () => NOW,
+    })
+    const run = await curator.run()
+    assert.equal(run.overviewModelCalls, 1)
+    assert.equal(llm.calls[0].provider, 'cfg-provider')
+    assert.equal(llm.calls[0].model, 'cfg-model')
+  } finally {
+    await env.store.close()
+  }
+})
+
+test('概览:配置的模型不可用 → 跳过概览且不回退默认模型(§16.8.6)', async () => {
+  // 破坏点:
+  //  ① 把 `routeSelection?.error` 当成"没配"继续走默认模型 → llm.calls 变 1,红;
+  //  ② 不写 curation-overview-skipped(或原因里不含"配置的概览模型")→ 审计断言红。
+  const records = [
+    record({ id: 'm_ov2', topic: '检索', content: '检索改成向量单路', eventTime: iso(NOW - DAY), createdAt: iso(NOW - DAY) }),
+  ]
+  const env = await makeEnv({ records })
+  try {
+    const llm = scriptedLlm([{ topics: [] }])
+    const curator = createCurator({
+      store: env.store, cfg: env.cfg, audit: env.audit, logger: LOGGER,
+      llm,
+      route: () => resolveOverviewRoute({
+        configured: 'ov-provider/',
+        defaultSelection: { provider: 'default-p', model: 'default-m' },
+      }),
+      now: () => NOW,
+    })
+    const run = await curator.run()
+    assert.equal(run.ok, true, '概览失败不拖垮整理')
+    assert.equal(run.overviewModelCalls, 0)
+    assert.equal(llm.calls.length, 0, '不回退默认模型:零调用')
+    hasAudit(env.store, 'curation-overview-skipped', '配置的概览模型不可用')
+  } finally {
+    await env.store.close()
+  }
+})
+
+test('概览:配置的 provider 已不在 → 跳过概览且不发注定失败的请求(§16.8.6)', async () => {
+  // 破坏点:删掉 `providerRegistered(llmService, route.provider)` 检查 → 替身会真的被调一次,
+  // llm.calls 变 1、overviewModelCalls 变 1,红。
+  const records = [
+    record({ id: 'm_ov3', topic: '检索', content: '检索改成向量单路', eventTime: iso(NOW - DAY), createdAt: iso(NOW - DAY) }),
+  ]
+  const env = await makeEnv({ records })
+  try {
+    const llm = scriptedLlm([{ topics: [] }])
+    llm.listProviders = () => [{ id: 'other-provider', name: 'Another' }]
+    const curator = createCurator({
+      store: env.store, cfg: env.cfg, audit: env.audit, logger: LOGGER,
+      llm,
+      route: () => resolveOverviewRoute({
+        configured: 'gone-provider/gpt',
+        defaultSelection: { provider: 'default-p', model: 'default-m' },
+      }),
+      now: () => NOW,
+    })
+    const run = await curator.run()
+    assert.equal(run.overviewModelCalls, 0)
+    assert.equal(llm.calls.length, 0, '不发请求,也不回退默认模型')
+    hasAudit(env.store, 'curation-overview-skipped', 'gone-provider')
   } finally {
     await env.store.close()
   }

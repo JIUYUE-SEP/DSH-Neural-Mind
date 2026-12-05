@@ -2,7 +2,7 @@
 id: 3
 title: "写入路径:双速通道 + 显式通道"
 verified: 2026-11-24
-code: [lib/turns.js, lib/ops.js, lib/embed-write.js, lib/extract.js, lib/extract-prompt.js, lib/extract-items.js, lib/extract-soul.js, lib/extract-schedule.js, lib/soulproposal.js, lib/tools.js, lib/tools/recall.js, lib/tools/remember.js, lib/tools/forget.js, lib/tools/soul-propose.js, lib/outbox.js, lib/dedupe.js, lib/audit.js]
+code: [lib/turns.js, lib/llmroute.js, lib/ops.js, lib/embed-write.js, lib/extract.js, lib/extract-prompt.js, lib/extract-items.js, lib/extract-soul.js, lib/extract-schedule.js, lib/soulproposal.js, lib/tools.js, lib/tools/recall.js, lib/tools/remember.js, lib/tools/forget.js, lib/tools/soul-propose.js, lib/outbox.js, lib/dedupe.js, lib/audit.js]
 ---
 
 # §3 写入路径:双速通道 + 显式通道
@@ -92,7 +92,7 @@ code: [lib/turns.js, lib/ops.js, lib/embed-write.js, lib/extract.js, lib/extract
 
 **什么时候攒一批**：每个会话攒到 N 轮(默认 6)或空闲 M 分钟(默认 5),就排一次整理。这就是"攒几轮一起整理"。
 
-**用哪个模型**：调一次 `ctx.llm.stream`。路由回退链**实测只有两环**:先看 `session.requestHeader?.config` 里的 provider/model,缺席就用 `ctx.get('agentDefaultModel')?.currentSelection`。v1.9 复核时发现,文档早先写过一个中间环 `agent.options`,实现里根本没有,别照抄。
+**用哪个模型**：调一次 `ctx.llm.stream`。**配置优先**（2026-12-05 增）：记忆页「提炼与概览模型」组里的 `llm.extract`（值形态 `provider/model`，从 DSH 已配置的模型里选）配了就用它，**独占**——不再看会话请求头，也不看 `agentDefaultModel`。配了但不可用时**直接失败、不回退**：格式不对 / provider 已经不在，会提前留 pending 并审计 `extract-llm-route-unavailable`；调用时才发现是配置类错误（模型名不存在 `UNKNOWN_MODEL`、凭据没配 `MISSING_CREDENTIAL`、目录里有但无法配置 `MODEL_METADATA_UNAVAILABLE`）的，由 `outbox.markDeferred` 把批次退回 pending——只改状态、**不涨 `retries`**，不走死信（死信会连 L0 一起清掉，等于配错一次就丢记忆）。重试额度只留给超时 / 限流 / 5xx 这类真正的调用失败。配置值解析时若拿到已注册 provider 清单，按最长前缀消歧（provider id 自身带 `/` 也不会切错），拿不到才按第一个 `/` 切。没配时才走原来的两环：先看 `session.requestHeader?.config` 里的 provider/model，缺席就用 `ctx.get('agentDefaultModel')?.currentSelection`。解析与判定只有一份实现：`lib/llmroute.js`；失败语义见 §6。v1.9 复核时发现，文档早先写过一个中间环 `agent.options`，实现里根本没有，别照抄。
 
 **一批放多少、超了怎么截**：
 
@@ -111,7 +111,7 @@ code: [lib/turns.js, lib/ops.js, lib/embed-write.js, lib/extract.js, lib/extract
 - `basis`(为什么拆成多条):`events.length > 1` 时必填;缺了就合并成一条、其余正文进 `points`,并审计 `extract-split-invalid`(§16.5.2)。
 - SOUL 通道仍在第一轮:`soulSignal` / `soulContent` / `soulSummary`;第二轮只含 `events`(§4.4)。
 
-**两轮提炼(上限写死)**：第一轮最多 2 条(`EVENT_MAX_PER_BATCH = 2`,解析侧常量,不做配置项——配置化只会让人调大,回到"一批产 N 条"的老毛病)。模型报回第 3 件及以后时,同一批再提炼一次:第二轮带"已记录:A、B"清单,最多写 1 条;没有新事就返回空数组(正常结果,不算失败)。两轮合计超过 3 条的丢弃并审计 `extract-event-overflow`,**不塞进 `points`**——塞进去的内容既不会被检索也不会被注入,等于永久不可见。第二轮失败不回滚第一轮已写的两条,只记审计,也不重跑整批(重跑会重复写入)。第二轮先与第一轮去重再取第一条:同 topic 且内容相似视为重述,记 `duplicate-r2`,不补印证。
+**两轮提炼(上限写死)**：第一轮最多 2 条(`EVENT_MAX_PER_BATCH = 2`,解析侧常量,不做配置项——配置化只会让人调大,回到"一批产 N 条"的老毛病)。模型报回第 3 件及以后时,同一批再提炼一次:第二轮带"已记录:A、B"清单,最多写 1 条;没有新事就返回空数组(正常结果,不算失败)。**两轮复用同一路由**(路由在批次开始时解析一次,第二轮不重新解析,避免中途配置变化让两轮落到不同模型)。两轮合计超过 3 条的丢弃并审计 `extract-event-overflow`,**不塞进 `points`**——塞进去的内容既不会被检索也不会被注入,等于永久不可见。第二轮失败不回滚第一轮已写的两条,只记审计,也不重跑整批(重跑会重复写入)。第二轮先与第一轮去重再取第一条:同 topic 且内容相似视为重述,记 `duplicate-r2`,不补印证。
 
 **和旧记忆是什么关系**：关系判断已整段退役(B5=a,§16.7):模型不再判"印证 / 矛盾 / 两派并存 / 无关",新事件也不取代旧事件——两条都真、都留着,旧事件靠时间衰减自然沉下去。`supersededBy` 字段与两个关系文件一起删除。
 

@@ -8,20 +8,22 @@
  *  - 写入一律断言 `[{ op:"set"|"unset", path, value? }]` 的**精确序列**;
  *  - fetch 用 `makeFetchRouter` 按 action 路由,`calls` 记录调用序列。
  *
- * 覆盖:33 字段闭合 / 分组折叠 / 全部展开收起 / 搜索(键名·标签·说明·中文)/
+ * 覆盖:35 字段闭合 / 分组折叠 / 全部展开收起 / 搜索(键名·标签·说明·中文)/
  * 诊断卡(正常·异常·跳转)/ 数字校验 / 已覆盖+重置 / 四类控件写入 ops /
  * 工作区勾选·搜索·全选·手动 / 空列表·接口失败 / 只读态 / 不可用态 / 写入失败 /
- * 密钥管理 + 连接测试。
+ * 密钥管理 + 连接测试 / 模型路由下拉(选中·清单外·写回路径·拉取失败退化·部分失败提示·
+ * 共享请求·只读回退·隐私披露文案)。
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createHarness, collectText, collectByProp, makeFetchRouter } from './helpers-client.mjs'
 import { initRuntime } from '../lib/client/runtime.js'
 import { ConfigCard, GROUPS, diagnoseConfig } from '../lib/client/config-card.js'
+import { labelKeyOf, descKeyOf } from '../lib/client/config-fields.js'
 import { kernelErrorKeyOf } from '../lib/client/model-panel.js'
 import { zh as zhConfig, en as enConfig } from '../lib/client/i18n/config.js'
 
-/** SPEC §8 的 33 个配置键(冻结清单,顺序不敏感)。 */
+/** SPEC §8 的 35 个配置键(冻结清单,顺序不敏感)。 */
 const SPEC_KEYS = [
   'privateWorkspaces',
   'disabledWorkspaces',
@@ -49,6 +51,9 @@ const SPEC_KEYS = [
   'toolOutputStorage',
   'toolOutputOverrides',
   'failedToolOutputChars',
+  // 模型路由:提炼 / 主题概览各自跟随哪个 DSH 已配置模型(空串 = 跟随默认)
+  'llm.extract',
+  'llm.overview',
   'autoRecall',
   'injectMaxItems',
   'injectMaxChars',
@@ -59,7 +64,8 @@ const SPEC_KEYS = [
   'profilePollSeconds',
 ]
 
-/** 每个用例都需要的假响应:密钥状态(向量组默认展开,挂载即拉)。 */
+/** 每个用例都需要的假响应:密钥状态(向量组默认展开,挂载即拉)。模型路由组也默认展开,
+ *  但它的 `llmModels` 由用例按需给(不给时退化成手填区,足够绝大多数用例)。 */
 const DEFAULT_PAYLOADS = {
   embedKeyStatus: { ok: true, name: 'TEST_KEY', configured: false, writable: true, optional: false, credentials: true },
 }
@@ -229,21 +235,22 @@ async function commitField(ctx, key, text) {
   return ctx.settle()
 }
 
-// ── ① 契约:33 个键 / 导出形状 / 动态词典齐全 ──────────────────────────────
+// ── ① 契约:35 个键 / 导出形状 / 动态词典齐全 ──────────────────────────────
 
-test('配置键闭合:GROUPS 恰好覆盖 SPEC §8 的 33 个键(含 curation),ConfigCard / GROUPS 照旧导出', () => {
+test('配置键闭合:GROUPS 恰好覆盖 SPEC §8 的 35 个键(含 curation / 模型路由),ConfigCard / GROUPS 照旧导出', () => {
   assert.equal(typeof ConfigCard, 'function', 'ConfigCard 必须继续导出')
   assert.ok(Array.isArray(GROUPS), 'GROUPS 必须继续导出')
-  assert.deepEqual(GROUPS.map((group) => group.id), ['privacy', 'embedding', 'models', 'write', 'inject', 'curation', 'profile'],
-    '七个分组:隐私 / 向量 / 本地模型 / 写入 / 注入 / 整理 / 画像')
+  assert.deepEqual(GROUPS.map((group) => group.id),
+    ['privacy', 'embedding', 'models', 'write', 'llm', 'inject', 'curation', 'profile'],
+    '八个分组:隐私 / 向量 / 本地模型 / 写入 / 模型路由 / 注入 / 整理 / 画像')
 
   const fields = GROUPS.flatMap((group) => group.fields)
-  assert.equal(fields.length, 33, '字段总数必须恰好 33(新增 curation.ruleBudgetChars)')
+  assert.equal(fields.length, 35, '字段总数必须恰好 35(新增 llm.extract / llm.overview)')
   assert.deepEqual(fields.map((field) => field.key).sort(), [...SPEC_KEYS].sort(), '键名与 SPEC §8 完全一致')
-  assert.deepEqual(GROUPS.map((group) => group.fields.length), [4, 9, 6, 6, 5, 1, 2], '各组字段数')
+  assert.deepEqual(GROUPS.map((group) => group.fields.length), [4, 9, 6, 6, 2, 5, 1, 2], '各组字段数')
 
   // kinds must stay within the mapper check-seams ⑨ understands
-  const KINDS = new Set(['toggle', 'text', 'number', 'lines', 'workspaces', 'dict', 'select'])
+  const KINDS = new Set(['toggle', 'text', 'number', 'lines', 'workspaces', 'dict', 'select', 'llmRoute'])
   for (const field of fields) {
     assert.ok(KINDS.has(field.kind), `${field.key} 的 kind=${field.kind} 不在允许集合里`)
   }
@@ -252,31 +259,48 @@ test('配置键闭合:GROUPS 恰好覆盖 SPEC §8 的 33 个键(含 curation),C
     ['summary', 'head'],
     'select 候选必须与宿主 union 取值一致(否则选中即被校验拒绝)',
   )
+  // 模型路由两项的末段(extract / overview)会拼出与既有 f_extractEnabled 无关的 key,
+  // 所以它们靠 def.label / def.desc 显式指到 llm 专属文案;这里锁住覆盖真的生效。
+  const llmFields = GROUPS.find((group) => group.id === 'llm').fields
+  assert.deepEqual(llmFields.map((field) => labelKeyOf(field)), ['f_llmExtract', 'f_llmOverview'])
+  assert.deepEqual(llmFields.map((field) => descKeyOf(field)), ['f_llmExtract_desc', 'f_llmOverview_desc'])
+  assert.deepEqual(llmFields.map((field) => field.follow), ['cfgLlmFollowExtract', 'cfgLlmFollowOverview'])
 
-  // 动态拼的 key(标签 / 说明 / 分组标题)由面板自己保证:这里逐项对账中英词典
+  // 动态拼的 key(标签 / 说明 / 分组标题)由面板自己保证:这里逐项对账中英词典。
+  // 注意用 labelKeyOf / descKeyOf 而不是自己拼:覆盖型字段(模型路由)拼不出正确 key。
   for (const field of fields) {
-    const labelKey = 'f_' + field.key.split('.').pop()
+    const labelKey = labelKeyOf(field)
+    const descKey = descKeyOf(field)
     for (const dict of [zhConfig, enConfig]) {
       assert.equal(typeof dict[labelKey], 'string', `词典缺标签 ${labelKey}`)
-      assert.equal(typeof dict[labelKey + '_desc'], 'string', `词典缺说明 ${labelKey}_desc`)
+      assert.equal(typeof dict[descKey], 'string', `词典缺说明 ${descKey}`)
     }
   }
   for (const group of GROUPS) {
     assert.equal(typeof zhConfig[group.title], 'string', `zh 缺分组标题 ${group.title}`)
     assert.equal(typeof enConfig[group.title], 'string', `en 缺分组标题 ${group.title}`)
   }
+  // 「跟随默认」与清单外的当前值也要有话说,否则界面上只剩一个 key。
+  for (const key of ['cfgLlmFollowExtract', 'cfgLlmFollowOverview', 'cfgLlmLoading', 'cfgLlmListFailed', 'cfgLlmStale']) {
+    for (const dict of [zhConfig, enConfig]) {
+      assert.equal(typeof dict[key], 'string', `词典缺 ${key}`)
+    }
+  }
 })
 
 // ── ② 折叠 / 全部展开收起 ─────────────────────────────────────────────────
 
-test('分组折叠:默认只展开「向量检索 / 写入与提炼」,点标题展开或收起', async () => {
+test('分组折叠:默认展开「向量检索 / 写入与提炼 / 模型路由」,点标题展开或收起', async () => {
   const ctx = await renderCard()
   try {
     let tree = ctx.tree()
-    // 默认展开:向量组 5 个非高级字段 + 写入组 6 个 = 11 行
-    assert.equal(fieldRows(tree).length, 11, '默认只渲染默认展开组的字段')
+    // 默认展开:向量组 5 个非高级字段 + 写入组 6 个 + 模型路由 2 个 = 13 行
+    assert.equal(fieldRows(tree).length, 13, '默认只渲染默认展开组的字段')
     assert.equal(nodeBy(tree, 'data-group', 'embedding').props['aria-expanded'], true)
     assert.equal(nodeBy(tree, 'data-group', 'write').props['aria-expanded'], true)
+    // F8:模型路由组默认展开——选错模型会直接让提炼/概览失败,不该藏在折叠里。
+    assert.equal(nodeBy(tree, 'data-group', 'llm').props['aria-expanded'], true)
+    assert.equal(nodeBy(tree, 'data-group-wrap', 'llm').props['data-group-open'], 'true')
     assert.equal(nodeBy(tree, 'data-group', 'privacy').props['aria-expanded'], false)
     assert.equal(nodeBy(tree, 'data-group', 'inject').props['aria-expanded'], false)
     assert.equal(nodeBy(tree, 'data-group', 'profile').props['aria-expanded'], false)
@@ -284,14 +308,14 @@ test('分组折叠:默认只展开「向量检索 / 写入与提炼」,点标题
 
     tree = await clickNode(ctx, nodeBy(tree, 'data-group', 'privacy'))
     assert.equal(nodeBy(tree, 'data-group', 'privacy').props['aria-expanded'], true, '点标题展开')
-    assert.equal(fieldRows(tree).length, 15, '展开隐私组后 11 + 4 行')
+    assert.equal(fieldRows(tree).length, 17, '展开隐私组后 13 + 4 行')
     for (const key of ['privateWorkspaces', 'disabledWorkspaces', 'sensitiveNoCross', 'sensitiveKeywords']) {
       assert.ok(fieldRow(tree, key) !== undefined, `展开后出现 ${key}`)
     }
 
     tree = await clickNode(ctx, nodeBy(tree, 'data-group', 'privacy'))
     assert.equal(fieldRows(tree).some((node) => node.props['data-field'] === 'privateWorkspaces'), false, '再点收起')
-    assert.equal(fieldRows(tree).length, 11, '收起后回到 11 行')
+    assert.equal(fieldRows(tree).length, 13, '收起后回到 13 行')
   } finally {
     ctx.restore()
   }
@@ -314,12 +338,12 @@ test('配置卡:订阅 form 快照——宿主推来新值后不手动 rerender 
   }
 })
 
-test('全部展开 / 全部收起:一次渲染 33 个字段行(含高级选项),收起后清空', async () => {
+test('全部展开 / 全部收起:一次渲染 35 个字段行(含高级选项),收起后清空', async () => {
   const ctx = await renderCard()
   try {
     let tree = await clickNode(ctx, nodeBy(ctx.tree(), 'data-action', 'expand'))
     const keys = fieldRows(tree).map((node) => node.props['data-field'])
-    assert.equal(keys.length, 33, '全部展开后 33 个字段行都在')
+    assert.equal(keys.length, 35, '全部展开后 35 个字段行都在')
     assert.deepEqual([...keys].sort(), [...SPEC_KEYS].sort(), '展开的字段集合 = SPEC 清单')
     for (const group of GROUPS) {
       assert.equal(nodeBy(tree, 'data-group-wrap', group.id).props['data-group-open'], 'true', `${group.id} 已展开`)
@@ -346,7 +370,7 @@ test('向量高级选项:默认收起,单独展开后才出现 4 个高级字段
     for (const key of ['semanticSearch.timeoutMs', 'semanticSearch.autoStartCommand', 'semanticSearch.autoStartWaitMs', 'semanticSearch.autoStartWarmup']) {
       assert.ok(fieldRows(tree).some((node) => node.props['data-field'] === key), `展开高级后出现 ${key}`)
     }
-    assert.equal(fieldRows(tree).length, 15, '默认 11 + 高级 4')
+    assert.equal(fieldRows(tree).length, 17, '默认 13 + 高级 4')
   } finally {
     ctx.restore()
   }
@@ -380,7 +404,7 @@ test('搜索:按键名过滤、显示匹配数、无匹配给空态,清空后恢
 
     inputByPlaceholder(tree, 'cfgSearchPlaceholder').props.onChange({ target: { value: '' } })
     tree = await ctx.settle()
-    assert.equal(fieldRows(tree).length, 11, '清空搜索回到默认展开的两组')
+    assert.equal(fieldRows(tree).length, 13, '清空搜索回到默认展开的三组')
   } finally {
     ctx.restore()
   }
@@ -608,6 +632,228 @@ test('写入 ops:toggle / select / lines / dict 各自写对 path 与类型', as
       [{ op: 'set', path: ['autoRecall'], value: false }],
       [{ op: 'set', path: ['sensitiveKeywords'], value: ['secret-one', 'secret-two'] }],
     ], '四类控件都走 set + 正确的 path/value 类型')
+  } finally {
+    ctx.restore()
+  }
+})
+
+// ── ⑥.5 模型路由下拉(提炼 / 主题概览)────────────────────────────────────
+
+const LLM_MODELS = {
+  ok: true,
+  providers: [
+    { id: 'deepseek', name: 'DeepSeek', models: [{ id: 'chat', name: 'Chat' }, { id: 'coder', name: 'Coder' }], error: '' },
+    { id: 'openai', name: 'OpenAI', models: [{ id: 'gpt-5', name: 'GPT-5' }], error: '' },
+  ],
+}
+
+/** 字段行里的真 `<select>`(按 data-select 定位;拉取失败时同一 key 落在手填区上)。 */
+function selectOf(row, key) {
+  const found = collectByProp(row, 'data-select').find((node) => node.props['data-select'] === key && node.type === 'select')
+  assert.ok(found !== undefined, `找不到 data-select=${key} 的下拉`)
+  return found
+}
+
+/** select 里所有 option 的 value(按渲染顺序)。 */
+function optionValues(select) {
+  return collectByProp(select, 'value').filter((node) => node.type === 'option').map((node) => node.props.value)
+}
+
+test('提炼/概览模型:配置值原样选中、清单外的值补同值选项、选择写回 llm.<字段> 路径', async () => {
+  const t = (key, vars) => (vars === undefined ? key : key + JSON.stringify(vars))
+  const ctx = await renderCard({
+    t,
+    value: { llm: { extract: 'deepseek/coder', overview: 'removed/model' } },
+    payloads: { llmModels: LLM_MODELS },
+  })
+  try {
+    const tree = await openGroup(ctx, 'llm')
+    const extract = selectOf(fieldRow(tree, 'llm.extract'), 'llm.extract')
+    // 破坏点:select 不接当前值(或写成默认选中第一项)时,用户看到的就是「跟随」而不是自己配的模型。
+    assert.equal(extract.props.value, 'deepseek/coder', '配置值 p/m 必须原样成为 select 的 value')
+    assert.deepEqual(optionValues(extract), ['', 'deepseek/chat', 'deepseek/coder', 'openai/gpt-5'],
+      '「跟随」+ 每个 provider 的每个模型(值 provider/model)')
+    assert.deepEqual(
+      collectByProp(extract, 'label').filter((node) => node.type === 'optgroup').map((node) => node.props.label),
+      ['DeepSeek', 'OpenAI'],
+      '同一 provider 归到一个 optgroup',
+    )
+    const extractTexts = collectText(extract)
+    assert.ok(extractTexts.includes('cfgLlmFollowExtract'), '第一项是「跟随当前会话模型」')
+    assert.ok(extractTexts.includes('DeepSeek · Chat'), '选项显示 provider · model 的给人看的名字')
+    assert.ok(extractTexts.includes('OpenAI · GPT-5'))
+
+    // 清单外的值(配置被手改 / 模型被删):select 仍显示它,靠额外补的同值选项。
+    // 破坏点(已实测):注释掉 LlmRouteSelect 里的 stale 分支 → 下面第一条断言立刻红;
+    // 没有这条同值 option 时,浏览器会把 select 渲染成列表第一项(「跟随」)。
+    const overview = selectOf(fieldRow(tree, 'llm.overview'), 'llm.overview')
+    assert.equal(overview.props.value, 'removed/model', '清单外的配置值不能被吞成列表第一项')
+    assert.ok(optionValues(overview).includes('removed/model'),
+      '清单外的当前值必须有同值 option,否则浏览器会把 select 渲染成第一项')
+    assert.ok(collectText(overview).some((text) => text.includes('cfgLlmStale') && text.includes('removed/model')),
+      '同值选项的文案说明「清单里没有」')
+
+    // 选一个清单里的模型:写 llm.extract,不是 llmExtract / extract。
+    extract.props.onChange({ target: { value: 'openai/gpt-5' } })
+    await ctx.settle()
+    assert.deepEqual(ctx.mutations[0], [{ op: 'set', path: ['llm', 'extract'], value: 'openai/gpt-5' }],
+      '路径必须是 ["llm","extract"](写错路径宿主会忽略)')
+
+    // 选「跟随」= 写空串:宿主把空串当成没配。
+    selectOf(fieldRow(ctx.tree(), 'llm.extract'), 'llm.extract').props.onChange({ target: { value: '' } })
+    await ctx.settle()
+    assert.deepEqual(ctx.mutations[1], [{ op: 'set', path: ['llm', 'extract'], value: '' }],
+      '空串就是「跟随默认」,不能吞掉这次选择')
+  } finally {
+    ctx.restore()
+  }
+})
+
+test('提炼/概览模型:清单拉取失败时退化成可手填的文本框,写明原因且不静默', async () => {
+  // t 要真的做插值:失败原因走 {reason},恒等 t 会把这一行吞成光秃秃的 key。
+  const t = (key, vars) => (vars === undefined ? key : key + JSON.stringify(vars))
+  const ctx = await renderCard({
+    t,
+    value: { llm: { extract: 'p/m' } },
+    payloads: { llmModels: new Error('llm registry boom') },
+  })
+  try {
+    const tree = await openGroup(ctx, 'llm')
+    const row = fieldRow(tree, 'llm.extract')
+    // 破坏点:失败分支只给红字、不给输入框,用户就再也改不了这一项;两个都要在。
+    assert.equal(collectByProp(row, 'data-select').filter((node) => node.type === 'select').length, 0,
+      '拉不到清单时不渲染空下拉')
+    const manual = collectByProp(row, 'data-select').find((node) => node.type === 'div')
+    assert.ok(manual !== undefined, 'data-select 沿用同一 key(退化成手填区,自动化仍能定位)')
+    const texts = collectText(row)
+    assert.ok(texts.some((text) => text.includes('cfgLlmListFailed')), '失败要有一行说明,不能静默')
+    assert.ok(texts.some((text) => text.includes('llm registry boom')), '原因原样上屏')
+    assert.equal(collectByProp(row, 'onBlur')[0].props.value, 'p/m', '已配置值仍可编辑')
+
+    // 手填 provider/model 仍走同一个字段路径。
+    await commitField(ctx, 'llm.extract', 'other/model')
+    assert.deepEqual(ctx.mutations[0], [{ op: 'set', path: ['llm', 'extract'], value: 'other/model' }],
+      '手填的值与下拉写的是同一 path')
+  } finally {
+    ctx.restore()
+  }
+})
+
+test('提炼/概览模型:清单加载中只给一项「读取中」并禁用,不先摆一个假下拉', async () => {
+  // 永不 resolve 的响应:把组件钉在首帧的 loading 分支上,不依赖时序。
+  const ctx = await renderCard({ payloads: { llmModels: () => new Promise(() => {}) } })
+  try {
+    const tree = await openGroup(ctx, 'llm')
+    const select = selectOf(fieldRow(tree, 'llm.extract'), 'llm.extract')
+    assert.equal(select.props.disabled, true, '加载中下拉必须禁用')
+    assert.deepEqual(optionValues(select), [''], '加载中只有一项占位')
+    assert.deepEqual(collectText(select), ['cfgLlmLoading'], '占位文案是「正在读取…」')
+  } finally {
+    ctx.restore()
+  }
+})
+
+test('提炼/概览模型(F4):中英说明都写明会话原文 / 已整理事件会发送给所选模型', () => {
+  // 隐私披露不是装饰:用户选了模型才需要知道哪段数据会离开本机,删掉这句要能红。
+  for (const [lang, dict, extractNeedle, overviewNeedle] of [
+    ['zh', zhConfig, '提炼时对话原文会发送给所选模型', '概览会读取已整理的事件并发送给所选模型'],
+    ['en', enConfig, 'the conversation text is sent to the selected model', 'reads curated events and sends them to the selected model'],
+  ]) {
+    assert.ok(dict.f_llmExtract_desc.includes(extractNeedle), `${lang} 提炼说明缺隐私提示`)
+    assert.ok(dict.f_llmOverview_desc.includes(overviewNeedle), `${lang} 概览说明缺隐私提示`)
+  }
+})
+
+test('提炼/概览模型(F5):部分 provider 拉取失败时下拉照常可用,并点名失败的 provider', async () => {
+  const t = (key, vars) => (vars === undefined ? key : key + JSON.stringify(vars))
+  const ctx = await renderCard({
+    t,
+    value: { llm: { extract: 'ok/model' } },
+    payloads: {
+      llmModels: {
+        ok: true,
+        providers: [
+          { id: 'ok', name: 'GoodProvider', models: [{ id: 'model', name: 'Model' }], error: '' },
+          { id: 'bad', name: 'BrokenProvider', models: [], error: 'boom' },
+        ],
+      },
+    },
+  })
+  try {
+    const row = fieldRow(ctx.tree(), 'llm.extract')
+    const select = selectOf(row, 'llm.extract')
+    // 破坏点:失败信息只藏进"整表失败"分支(F5 之前的行为)→ 下拉正常时没有任何提示,下面红。
+    assert.ok(optionValues(select).includes('ok/model'), '正常 provider 的模型照常在下拉里')
+    const hint = collectByProp(row, 'data-llm-partial')[0]
+    assert.ok(hint !== undefined, '失败提示要在 select 下面(部分失败也要可见)')
+    const hintText = collectText(hint).join('')
+    assert.match(hintText, /cfgLlmPartialFailed/)
+    assert.match(hintText, /"n":1/, '只数失败的 provider')
+    assert.match(hintText, /BrokenProvider/, '点名哪个 provider 失败了')
+    assert.doesNotMatch(hintText, /GoodProvider/, '成功的 provider 不进失败清单')
+  } finally {
+    ctx.restore()
+  }
+})
+
+test('提炼/概览模型(F7):两个下拉共享一次 llmModels 请求,关组重开 / 重新挂载都不重发', async () => {
+  const ctx = await renderCard({ payloads: { llmModels: LLM_MODELS } })
+  try {
+    const calls = () => ctx.router.calls.filter((call) => call.action === 'llmModels').length
+    let tree = ctx.tree()
+    assert.equal(fieldRows(tree).filter((node) => node.props['data-field'].startsWith('llm.')).length, 2,
+      '两个下拉同时渲染')
+    // 破坏点 1:去掉 in-flight 复用 → 两个实例各发一次,这里立刻是 2。
+    assert.equal(calls(), 1, '两个实例共享同一个 in-flight 请求')
+    assert.ok(optionValues(selectOf(fieldRow(tree, 'llm.extract'), 'llm.extract')).includes('deepseek/chat'),
+      '第一个实例拿到了共享结果')
+
+    // 关组再开:不再拉清单(真实 React 会卸载重挂,靠成功结果缓存兜住)。
+    tree = await clickNode(ctx, nodeBy(tree, 'data-group', 'llm'))
+    assert.equal(nodeBy(tree, 'data-group-wrap', 'llm').props['data-group-open'], 'false')
+    tree = await clickNode(ctx, nodeBy(tree, 'data-group', 'llm'))
+    assert.equal(calls(), 1, '关组再开不重复拉清单')
+
+    // 破坏点 2:去掉成功结果缓存。测试渲染器关组时保留 hooks 槽位、effect 不会重跑,
+    // 所以这里重新挂载整张配置卡(= 真实 React 重开分组后的全新实例)逼出第二次请求。
+    ctx.harness.mount(() => ctx.harness.react.createElement(ConfigCard, {
+      t: ctx.t, form: ctx.form, refreshKey: 0,
+    }))
+    await ctx.harness.tick()
+    tree = await ctx.harness.settle(4)
+    assert.equal(calls(), 1, '重新挂载后 60s 内的成功结果仍复用')
+    assert.equal(selectOf(fieldRow(tree, 'llm.overview'), 'llm.overview').type, 'select', '重挂后仍渲染下拉')
+  } finally {
+    ctx.restore()
+  }
+})
+
+test('提炼/概览模型(F9):只读态的回退区只给文本,不摆一个改了也不生效的输入框', async () => {
+  const t = (key, vars) => (vars === undefined ? key : key + JSON.stringify(vars))
+  const ctx = await renderCard({
+    t,
+    writable: false,
+    value: { llm: { extract: 'stale/model' } },
+    payloads: { llmModels: new Error('llm registry boom') },
+  })
+  try {
+    const row = fieldRow(ctx.tree(), 'llm.extract')
+    assert.ok(collectByProp(row, 'data-select').some((node) => node.type === 'div'),
+      'data-select 沿用同一 key(退化成只读区)')
+    assert.ok(collectText(row).some((text) => text.includes('cfgLlmListFailed')), '失败 hint 仍在')
+    assert.ok(collectText(row).includes('stale/model'), '当前配置值以文本形式可见')
+
+    // 破坏点:只读分支仍渲染 DraftInput → 下面两条立刻红(它是能聚焦、能触发 onBlur 的假控件)。
+    const nativeControls = []
+    const walk = (node) => {
+      if (node === null || node === undefined || typeof node !== 'object') return
+      if (Array.isArray(node)) { for (const child of node) walk(child); return }
+      if (node.type === 'input' || node.type === 'textarea') nativeControls.push(node)
+      if (node.children !== undefined) walk(node.children)
+    }
+    walk(row)
+    assert.deepEqual(nativeControls, [], '只读回退区不得出现 input / textarea')
+    assert.equal(collectByProp(row, 'onBlur').length, 0, '不得渲染 DraftInput')
   } finally {
     ctx.restore()
   }
