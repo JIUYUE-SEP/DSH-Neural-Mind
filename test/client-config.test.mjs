@@ -8,7 +8,7 @@
  *  - 写入一律断言 `[{ op:"set"|"unset", path, value? }]` 的**精确序列**;
  *  - fetch 用 `makeFetchRouter` 按 action 路由,`calls` 记录调用序列。
  *
- * 覆盖:35 字段闭合 / 分组折叠 / 全部展开收起 / 搜索(键名·标签·说明·中文)/
+ * 覆盖:39 字段闭合 / 分组折叠 / 全部展开收起 / 搜索(键名·标签·说明·中文)/
  * 诊断卡(正常·异常·跳转)/ 数字校验 / 已覆盖+重置 / 四类控件写入 ops /
  * 工作区勾选·搜索·全选·手动 / 空列表·接口失败 / 只读态 / 不可用态 / 写入失败 /
  * 密钥管理 + 连接测试 / 模型路由下拉(选中·清单外·写回路径·拉取失败退化·部分失败提示·
@@ -23,7 +23,7 @@ import { labelKeyOf, descKeyOf } from '../lib/client/config-fields.js'
 import { kernelErrorKeyOf } from '../lib/client/model-panel.js'
 import { zh as zhConfig, en as enConfig } from '../lib/client/i18n/config.js'
 
-/** SPEC §8 的 35 个配置键(冻结清单,顺序不敏感)。 */
+/** SPEC §8 的 39 个配置键(冻结清单,顺序不敏感)。 */
 const SPEC_KEYS = [
   'privateWorkspaces',
   'disabledWorkspaces',
@@ -62,6 +62,12 @@ const SPEC_KEYS = [
   'curation.ruleBudgetChars',
   'profileFile',
   'profilePollSeconds',
+  // §17 身份卡:全局一份文件 + 注入上限 + 外部手改探测间隔
+  'identityFile',
+  'identityMaxChars',
+  'identityPollSeconds',
+  // §17 子代理可见性:三选一枚举(rules-only / same-mind / all)
+  'subagentStaticSections',
 ]
 
 /** 每个用例都需要的假响应:密钥状态(向量组默认展开,挂载即拉)。模型路由组也默认展开,
@@ -237,17 +243,17 @@ async function commitField(ctx, key, text) {
 
 // ── ① 契约:35 个键 / 导出形状 / 动态词典齐全 ──────────────────────────────
 
-test('配置键闭合:GROUPS 恰好覆盖 SPEC §8 的 35 个键(含 curation / 模型路由),ConfigCard / GROUPS 照旧导出', () => {
+test('配置键闭合:GROUPS 恰好覆盖 SPEC §8 的 39 个键(含 curation / 模型路由 / 身份卡),ConfigCard / GROUPS 照旧导出', () => {
   assert.equal(typeof ConfigCard, 'function', 'ConfigCard 必须继续导出')
   assert.ok(Array.isArray(GROUPS), 'GROUPS 必须继续导出')
   assert.deepEqual(GROUPS.map((group) => group.id),
-    ['privacy', 'embedding', 'models', 'write', 'llm', 'inject', 'curation', 'profile'],
-    '八个分组:隐私 / 向量 / 本地模型 / 写入 / 模型路由 / 注入 / 整理 / 画像')
+    ['privacy', 'embedding', 'models', 'write', 'llm', 'inject', 'curation', 'profile', 'identity'],
+    '九个分组:隐私 / 向量 / 本地模型 / 写入 / 模型路由 / 注入 / 整理 / 画像 / 身份卡')
 
   const fields = GROUPS.flatMap((group) => group.fields)
-  assert.equal(fields.length, 35, '字段总数必须恰好 35(新增 llm.extract / llm.overview)')
+  assert.equal(fields.length, 39, '字段总数必须恰好 39(新增身份卡 3 项 + 子代理静态层)')
   assert.deepEqual(fields.map((field) => field.key).sort(), [...SPEC_KEYS].sort(), '键名与 SPEC §8 完全一致')
-  assert.deepEqual(GROUPS.map((group) => group.fields.length), [4, 9, 6, 6, 2, 5, 1, 2], '各组字段数')
+  assert.deepEqual(GROUPS.map((group) => group.fields.length), [4, 9, 6, 6, 2, 6, 1, 2, 3], '各组字段数')
 
   // kinds must stay within the mapper check-seams ⑨ understands
   const KINDS = new Set(['toggle', 'text', 'number', 'lines', 'workspaces', 'dict', 'select', 'llmRoute'])
@@ -259,6 +265,24 @@ test('配置键闭合:GROUPS 恰好覆盖 SPEC §8 的 35 个键(含 curation / 
     ['summary', 'head'],
     'select 候选必须与宿主 union 取值一致(否则选中即被校验拒绝)',
   )
+  // §17 子代理静态层:三选一枚举,候选值必须与宿主 union 逐字一致;显示文案走 optionLabels。
+  const subagent = GROUPS.find((group) => group.id === 'inject').fields
+    .find((field) => field.key === 'subagentStaticSections')
+  assert.ok(subagent !== undefined, '注入与召回组必须有子代理静态层')
+  assert.equal(subagent.kind, 'select', 'union 字段必须用下拉,不能落成文本框')
+  assert.deepEqual(subagent.options, ['rules-only', 'same-mind', 'all'], 'select 候选必须与宿主 union 取值一致')
+  assert.deepEqual(Object.keys(subagent.optionLabels ?? {}).sort(), ['all', 'rules-only', 'same-mind'], '每个候选都要有显示文案')
+  for (const key of Object.values(subagent.optionLabels ?? {})) {
+    assert.equal(typeof zhConfig[key], 'string', `zh 缺选项文案 ${key}`)
+    assert.equal(typeof enConfig[key], 'string', `en 缺选项文案 ${key}`)
+  }
+
+  // 身份卡三项自成一組(不与画像组混放:画像 = 用户那一侧,身份卡 = agent 这一侧)。
+  const identityGroup = GROUPS.find((group) => group.id === 'identity')
+  assert.ok(identityGroup !== undefined, '身份卡配置要有独立分组')
+  assert.deepEqual(identityGroup.fields.map((field) => field.key),
+    ['identityFile', 'identityMaxChars', 'identityPollSeconds'], '身份卡组三个键')
+  assert.equal(identityGroup.defaultOpen, false, '只填一次的旋钮,默认收起')
   // 模型路由两项的末段(extract / overview)会拼出与既有 f_extractEnabled 无关的 key,
   // 所以它们靠 def.label / def.desc 显式指到 llm 专属文案;这里锁住覆盖真的生效。
   const llmFields = GROUPS.find((group) => group.id === 'llm').fields
@@ -338,12 +362,12 @@ test('配置卡:订阅 form 快照——宿主推来新值后不手动 rerender 
   }
 })
 
-test('全部展开 / 全部收起:一次渲染 35 个字段行(含高级选项),收起后清空', async () => {
+test('全部展开 / 全部收起:一次渲染 39 个字段行(含高级选项),收起后清空', async () => {
   const ctx = await renderCard()
   try {
     let tree = await clickNode(ctx, nodeBy(ctx.tree(), 'data-action', 'expand'))
     const keys = fieldRows(tree).map((node) => node.props['data-field'])
-    assert.equal(keys.length, 35, '全部展开后 35 个字段行都在')
+    assert.equal(keys.length, 39, '全部展开后 39 个字段行都在')
     assert.deepEqual([...keys].sort(), [...SPEC_KEYS].sort(), '展开的字段集合 = SPEC 清单')
     for (const group of GROUPS) {
       assert.equal(nodeBy(tree, 'data-group-wrap', group.id).props['data-group-open'], 'true', `${group.id} 已展开`)
@@ -632,6 +656,25 @@ test('写入 ops:toggle / select / lines / dict 各自写对 path 与类型', as
       [{ op: 'set', path: ['autoRecall'], value: false }],
       [{ op: 'set', path: ['sensitiveKeywords'], value: ['secret-one', 'secret-two'] }],
     ], '四类控件都走 set + 正确的 path/value 类型')
+  } finally {
+    ctx.restore()
+  }
+})
+
+test('子代理静态层:三选一下拉显示词典文案,选择写 subagentStaticSections', async () => {
+  const ctx = await renderCard({ value: { subagentStaticSections: 'same-mind' } })
+  try {
+    let tree = await openGroup(ctx, 'inject')
+    const select = selectOf(fieldRow(tree, 'subagentStaticSections'), 'subagentStaticSections')
+    // 破坏点:候选值被翻译 / 写错 → 宿主 union 校验拒绝;不接当前值 → 浏览器显示第一项(「只看律法」),
+    // 用户会以为自己处在最省 token 的档位。
+    assert.equal(select.props.value, 'same-mind', '当前值原样选中')
+    assert.deepEqual(optionValues(select), ['rules-only', 'same-mind', 'all'], '候选值与宿主 union 逐字一致')
+    assert.deepEqual(collectText(select), ['cfgSubagentRulesOnly', 'cfgSubagentSameMind', 'cfgSubagentAll'], '候选显示走词典')
+    select.props.onChange({ target: { value: 'all' } })
+    await ctx.settle()
+    assert.deepEqual(ctx.mutations[0], [{ op: 'set', path: ['subagentStaticSections'], value: 'all' }],
+      '写回顶层键,不造嵌套路径')
   } finally {
     ctx.restore()
   }

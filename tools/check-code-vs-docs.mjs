@@ -159,7 +159,7 @@ check('§5 边车靠 stdin EOF 收尸', 'watchdog 脚本用 cat 阻塞在 stdin'
 // ── §4.1 画像单入口 + 轮询 ───────────────────────────────────────────────
 check('§4.1 schema 里已无 profileText', 'Config 不暴露该键', !Object.keys(cfg).includes('profileText'))
 check('§4.1 profilePollSeconds 默认 5', String(cfg.profilePollSeconds), cfg.profilePollSeconds === 5, '', '强')
-check('§4.1 画像段只读内存镜像(装配期零 I/O)', 'sections.js 里 text 是 provider 读 mirror', /text: \(\) => \(mirror\.text/.test(raw['sections.js']))
+check('§4.1 画像段只读内存镜像(装配期零 I/O)', 'sections.js 里 text 是 provider 读 mirror', /text: \((?:context)?\) => \([\s\S]{0,240}mirror\.text/.test(raw['sections.js']))
 check('§4.1 写盘走原子替换(tmp + rename)', 'api/persona.js 经 writeFileAtomic;util.js 里 tmp + rename',
   /await writeFileAtomic\(path, content\)/.test(fileByBase('persona.js')) && /await renameWithRetry\(tmp, path, retries\)/.test(raw['util.js']))
 
@@ -198,9 +198,9 @@ const injectionLogCode = fileByBase('injectionlog.js')
 check('§13 v1.15 注入日志不记注入正文/用户查询原文', 'injectionlog.js 只落白名单元数据(无 content/query 字段)',
   injectionLogCode !== '' && !/\bcontent\s*:/.test(injectionLogCode) && !/\bquery\s*:/.test(injectionLogCode), '', '强')
 const shellCode = fileByBase('shell.js')
-const tabIds = [...shellCode.matchAll(/\bid: "(overview|memories|recall|config|profile|soul|rules|audit)"/g)].map((m) => m[1])
-check('§13 v1.15 记忆页 8 页签 + 懒挂载', 'shell.js 的 TABS 恰为 8 项(§16 新增「律法」),面板由 visited 集合门控',
-  new Set(tabIds).size === 8 && /visited\.has\(tab\.id\)/.test(shellCode), `tabs=${tabIds.join(',')}`)
+const tabIds = [...shellCode.matchAll(/\bid: "(overview|memories|recall|config|profile|identity|soul|rules|audit)"/g)].map((m) => m[1])
+check('§13 v1.15 记忆页 9 页签 + 懒挂载', 'shell.js 的 TABS 恰为 9 项(§16 新增「律法」、§17 新增「身份」),面板由 visited 集合门控',
+  new Set(tabIds).size === 9 && /visited\.has\(tab\.id\)/.test(shellCode), `tabs=${tabIds.join(',')}`)
 
 // ── R15a 整理过程可见(v1.25)─────────────────────────────────────────────
 // 只验"接线确实存在":stats 带 lastExtract/drops、失败写 extract-failed、总览健康检查真的读它。

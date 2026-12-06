@@ -34,6 +34,7 @@
 | §10 | 配置项清单（Schemastery 账本） | [10-config-ledger.md](docs/design/10-config-ledger.md) | `lib/config.js` |
 | §14 | 使用观测与容量统计 | [14-observability.md](docs/design/14-observability.md) | `lib/usage.js`、`lib/api/observe.js`、`lib/logfile.js`、`lib/globalstate.js`、`lib/feedback.js` |
 | §16 | 记忆整理:事件、未决与行为律法 | [16-memory-curation.md](docs/design/16-memory-curation.md) | `lib/curate.js`、`lib/curate-topic.js`、`lib/curate-digest.js`、`lib/curate-rule.js`、`lib/curate-schedule.js`、`lib/hidden-ranges.js` |
+| §17 | 身份卡:称呼与身份事实层 | [17-identity-card.md](docs/design/17-identity-card.md) | `lib/identity.js`、`lib/client/identity-card.js` |
 
 > **索引只列现行设计**：§7（能力降级）并入 §6 的文档（编号保留，代码注释里的 `§7` 仍指能力降级）；§9（不做清单）与 §12（决策记录与差异化定位）的正文在本文，没有独立文件，故不占索引行；§11（实施路线）与 §13（审核溯源）是历史，随 2026-11-19 文档重建移除（git 历史可查）。§15(项目规则与 AGENTS.md 托管块)尚未实现，编号保留、暂无草稿。机制退役时删文档 + 删索引行，编号留空号、永不复用。
 
@@ -98,7 +99,7 @@
 ---
 
 ## 10. 配置项清单
-> 全量账本（65 项）见 **[10-config-ledger.md](docs/design/10-config-ledger.md)**；`check:ledger` 与 `lib/config.js` 的 Schemastery schema 机械对账。常用层 / 高级层划分以账本为准。
+> 全量账本（71 项）见 **[10-config-ledger.md](docs/design/10-config-ledger.md)**；`check:ledger` 与 `lib/config.js` 的 Schemastery schema 机械对账。常用层 / 高级层划分以账本为准。
 
 ## 11. 实施路线
 > 当前执行与待设计池见 [NEXT_STEPS.md](NEXT_STEPS.md)。

@@ -28,7 +28,7 @@ node tools/check-ops.mjs                         # 操作队列：OP 编号 / �
 | 路径 | 职责 |
 |---|---|
 | `lib/index.js` | 插件入口：接线、boot、热重建、健康状态 |
-| `lib/config.js` | 配置 schema（67 项，与 §10 账本双向对账） |
+| `lib/config.js` | 配置 schema（71 项，与 §10 账本双向对账） |
 | `lib/store.js` / `lib/schema.js` | storageDomain 装配（主域 + 三个附属域）/ 域 spec 与记录 schema |
 | `lib/compat.js` / `lib/workspace.js` | DSH 版本与形状兼容 / 工作区解析、隐私与停用判定 |
 | `lib/text.js` / `lib/util.js` / `lib/turns.js` / `lib/provenance.js` | 分词、归一化与检测 / 通用工具 / 回合累积 / 来源判定（叶子层，依赖无环） |
@@ -37,7 +37,7 @@ node tools/check-ops.mjs                         # 操作队列：OP 编号 / �
 | `lib/tools.js` + `lib/tools/**` / `lib/ops.js` + `lib/replay.js` / `lib/soulproposal.js` / `lib/dedupe.js` / `lib/audit.js` | 工具注册表与四个工具、记忆操作与会话回放、SOUL 提议通道、内容去重、审计 |
 | `lib/curate.js` + `lib/curate-*.js` / `lib/hidden-ranges.js` | 整理层：topic 归并、未决判定、行为律法候选、主题概览、水位；硬遗忘的禁止区间加载（fail-closed） |
 | `lib/inject.js` / `lib/verify-anchors.js` / `lib/admission.js` / `lib/sections.js` / `lib/inject-render.js` / `lib/inject-assemble.js` / `lib/injectionlog.js` | 注入路径（编排 + 锚核验 + 准入闸 + 常驻段注册 + 渲染 + 装配）/ 注入日志环形缓冲 |
-| `lib/soul.js` / `lib/soulreview.js` | SOUL 文本、版本与写权判定 / 周回顾融合整篇 |
+| `lib/identity.js` / `lib/soul.js` / `lib/soulreview.js` | 身份卡（§17：文件、内存镜像、渲染、三关、轮询与提交栅栏）/ SOUL 文本、版本与写权判定 / 周回顾融合整篇 |
 | `lib/search.js` / `lib/rank.js` / `lib/embed.js` / `lib/sidecar.js` | 纯向量检索、排序与衰减、向量与本地 embedding 服务 |
 | `lib/api.js` + `lib/api/**` | 记忆页 `/neural-mind/api`：路由壳（同源校验 + `switch` 分发 + webServer 晚到注册）与按页签的动作模块（`shared` / `memories` / `persona` / `observe` / `credentials` / `llm` / `models` / `runtime`） |
 | `lib/usage.js` | 使用观测（§14）：计数 / 明细落盘 / 保留裁剪 / `pool` 只读统计 |

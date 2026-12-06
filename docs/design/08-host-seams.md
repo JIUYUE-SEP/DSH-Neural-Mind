@@ -22,8 +22,10 @@ code: [lib/index.js]
 | 用来干什么 | 用的接口 | 核实证据 |
 |---|---|---|
 | 把用户画像固定放进系统提示词 | `ctx.systemPrompt.section` | docs/subsystems/system-prompt.md:111 |
+| 把身份卡固定放进系统提示词 | `ctx.systemPrompt.section`（**宿主层一段到底**,不按 agent 装）:段名 `memory:identity`、order **405**、`interpolate:false` | docs/subsystems/system-prompt.md:111;§17 |
 | 每轮自动把相关记忆塞进对话 | **`agent/pre-step` 这道按顺序传递的处理链(`waterfall`)**:先 `await next`,再把消息追加进 `decision.messages`;**必须调 next,永远不 reject** | core.md:314,337,1082;packages/core/agent-loop/src/agent.ts:244-254(assembly 先于 pre-step);session.md:657(注入消息进持久日志) |
 | 一轮里只找一次记忆 | 还是上面这道链,用 `step === 1` 判定 | packages/core/agent-loop/src/agent.ts:288,348 |
+| 发现画像 / SOUL / 身份卡文件被外部手改 | 同一处 `agent/pre-step`:异步刷新、按各自最小间隔与内容逐字比对(身份卡 `identityPollSeconds`,默认 5 秒);装配先于 pre-step,手改下一轮生效 | packages/core/agent-loop/src/agent.ts:244-254;§4.1/§4.4/§17 |
 | 量上下文压力(已移除) | **2026-11-17 删掉压力控制**:不再用 `ctx.tokenMeter.measure(session)`;这个 API 在认证宿主上没有容量字段、占比恒为 `undefined`,收益有限。注入只保留 `injectMaxChars` + `sessionInjectMaxChars` 字符预算 | token-meter.md:5,92;compaction.md:69,86 |
 | 知道一个回合什么时候结束 | `ctx.on('session/event')` 观察 `turn/end`,**再按 reason 过滤** | session.md:43,629-651 |
 | 会话被压缩时(V1.1 已接线),把被折叠的注入消息收回来、放开 id | `session/event` 观察 `compaction/*`:被折叠的注入消息字符回冲(占用的字符额度退回来)+ id 解禁(经 `sessionQuery` 比对插件来源消息,重新允许这些 id 再注入);被折叠消息的序号(`shadowedSeqs`)记进查找侧的集合,本会话 L0(刚进池子、还没提炼的原文)解禁(§4.2) | compaction.md;session-query.md:461 |
@@ -52,6 +54,8 @@ code: [lib/index.js]
 > **v1.11(0.2.1-rc.3)补记**:Session 格式 V4(消息来源生产者归属、tool/result 提升为 tool 角色消息)是唯一真正会破坏兼容的接口;全表其余条目这一轮逐条复验,没有变化。
 >
 > **2026-12-05(0.2.3-alpha.2,build `ffe65ce6c62e`)补记**:浏览器半改成压缩产物(字符串值多用反引号、逗号/冒号后不留空格),9 条 `ui-*` 断言按新写法重写;这 9 条涉及的服务与槽位都还在,`check:host` 从 42/51 回到 51/51。逐条对照见 §8.2。
+>
+> **2026-12-06 补记**:§8.1 表补身份卡的静态段(`memory:identity`、order 405、宿主层一段到底)与「画像 / SOUL / 身份卡外部手改轮询」两行。复用既有 `ctx.systemPrompt.section` 与 `agent/pre-step` 接缝,没有新增宿主接口;机制见 §17。
 
 > **路径口径(v1.9 复核;v2.0 换源)**:v1 表的路径一律相对 **GitHub 仓库根**(基线 commit `c291e796` = 0.1.5-rc.2);`docs/*.md` 是 `docs/subsystems/*.md` 的简写。复核时把 `core/…`/`preset/…` 补全为 `packages/core/…`(原文漏了前缀,按原路径在那个 commit 上查不到文件);补全后行号逐条对齐。**v2.0 起基线换成发行版**:`@deepseek-ai/*` 包的 `lib/index.js`(压缩成单文件)与 `README.zh.md`(官方包级的权威来源,**复核宿主接口约定优先读它**)。`app.asar` 不是目录,普通 `fs.readdir` 会报 `ENOTDIR`;抽取可用 `tools/lib/host-asar.mjs` 的 `extractHostPackages`。
 

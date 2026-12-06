@@ -1,6 +1,6 @@
 # neural-mind
 
-给 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 的**心智插件**：一个自动记住、自动想起、可显式管理的**长期记忆池**，外加一层可以自我提议、但由你采纳才落笔的 **SOUL 人格设定**，以及 **L1 用户画像**。（版本号已于 2026-12-05 重置为 0.1.0，当前 0.1.1；正文里带旧版本号的说明保留，只用于追溯当时的改动。当前存储按 §16.14 清库，不迁移旧域，见下文「隐私与数据边界」。）
+给 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 的**心智插件**：一个自动记住、自动想起、可显式管理的**长期记忆池**，外加一层可以自我提议、但由你采纳才落笔的 **SOUL 人格设定**、**L1 用户画像**，以及每轮固定注入的**身份卡**（名字 / 外号 / 自称）。（版本号已于 2026-12-05 重置为 0.1.0，当前 0.1.1；正文里带旧版本号的说明保留，只用于追溯当时的改动。当前存储按 §16.14 清库，不迁移旧域，见下文「隐私与数据边界」。）
 
 - **不打扰聊天**：耗时操作全在后台；任何环节失败，对话照常；每轮内联注入预算 ≤ 300ms。
 - **有凭有据**：每条记忆带来源（工作区 / 会话 / 时间），可被印证、可被质疑、可被取代；来源按会话原文角色判定，模型自报不算数（0.6.6）。
@@ -41,7 +41,9 @@ dsh plugin --profile <profile> add /path/to/neural-mind   # 或 github: 地址
 
 一句话：回合结束后原文先进 L0 热缓冲（秒级可检索），攒批后由后台 LLM 提炼成事实 / 经验 / 话题摘要；每轮开场检索相关记忆并注入，注入前过相关性闸门；条目走「印证强化 / 质疑衰减」的生命周期，**归档不物理删除**。
 
-**SOUL 自我设定**：`~/.dsh/SOUL.md` 是 agent 自己的「人物设定」（性格、信条、口吻），跨会话跨身份一致；agent **只能提议**，你在记忆页采纳后才落笔。四层分工（规矩 `AGENTS.md` / 角色 preset / 人格 SOUL / 事实记忆）与优先级写死在设计合同里。
+**SOUL 自我设定**：`~/.dsh/SOUL.md` 是 agent 自己的「人物设定」（性格、信条、口吻），跨会话跨身份一致；agent **只能提议**，你在记忆页采纳后才落笔。五层分工（规矩 `AGENTS.md` / 角色 preset / 人格 SOUL / 事实记忆 / 身份卡）与优先级写死在设计合同里。
+
+**身份卡**：`~/.dsh/IDENTITY.md` 放 agent 这一侧的称呼事实（名字 / 外号 / 自称），每轮固定注入；用户手写、agent 只读，空文件即关闭。称呼归身份卡，用户事实归画像，性格归 SOUL，规矩归 `AGENTS.md` / 律法。默认只有主会话看得到，子代理可见性由 `subagentStaticSections` 调（默认 `same-mind` = 律法 + SOUL）。
 
 机制细则、判据与参数见：[03 写入路径](docs/design/03-write-path.md) · [04 读取与注入](docs/design/04-inject.md) · [05 检索](docs/design/05-search.md) · [06 生命周期](docs/design/06-lifecycle-degradation.md)。
 
@@ -63,7 +65,7 @@ dsh plugin --profile <profile> add /path/to/neural-mind   # 或 github: 地址
 
 ## 配置
 
-**入口**：主侧栏「记忆」→ 8 页签控制台——**总览**（健康检查 / KPI / 主题概览 / 最近注入了什么、为什么没注入）、**记忆**（搜索 / 筛选 / 排序 / 详情 / 暂存确认 / 管理操作）、**召回**（按"每轮自动带记忆"的同一套流程跑一次：向量检索挑出了什么、谁被门槛筛掉、最后会带进什么）、**配置**（分组折叠 + 搜索 + 「需要关注」诊断 + 工作区选择器）、**画像**、**SOUL**、**律法**（待确认的候选 / 已生效的规则）、**审计**。
+**入口**：主侧栏「记忆」→ 9 页签控制台——**总览**（健康检查 / KPI / 主题概览 / 最近注入了什么、为什么没注入）、**记忆**（搜索 / 筛选 / 排序 / 详情 / 暂存确认 / 管理操作）、**召回**（按"每轮自动带记忆"的同一套流程跑一次：向量检索挑出了什么、谁被门槛筛掉、最后会带进什么）、**配置**（分组折叠 + 搜索 + 「需要关注」诊断 + 工作区选择器）、**画像**、**身份**（名字 / 外号 / 自称，每轮固定注入）、**SOUL**、**律法**（待确认的候选 / 已生效的规则）、**审计**。
 
 **配置层级**（高 → 低）：命令行 overlay ← home patch（`~/.dsh/cordis.patch.yml`）← profile 的 `cordis.patch.yml`（记忆页写入落这一层）← 组合包层 ← schema 默认值。记忆页只写 profile 这一层。其中一部分字段标了 `.volatile`（保存即生效，插件原地热更新）；其余字段保存后插件要整块重挂载一次。
 
@@ -84,7 +86,7 @@ dsh plugin --profile <profile> add /path/to/neural-mind   # 或 github: 地址
 | `soulEnabled` | `true` | SOUL 层总开关（注入 + 提议通道） |
 | `soulSelfEditEnabled` | `true` | 关掉后 `soul_propose` 拒绝（记忆页仍可改） |
 
-**高级层**：其余 55 项（注入治理 / 写入 / 检索 / 排序系数 / 生命周期 / 注入防御 / 模型路由）全在 Config schema（`lib/config.js`），默认值即全场景起点；其中 `semanticSearch` 下的 4 个内置推理参数（`localModelPath` / `localModelId` / `contextSize` / `localGpu`）也属高级层，见下文「接入本地 embedding」。注意这是两回事**：「常用 / 高级」只是文档分层的说法；"能不能在记忆页直接改"由 `.volatile` 决定（共 37 项 = 配置卡 35 + SOUL 卡 2），两者不是一回事。全量清单与默认值见 [docs/design/10-config-ledger.md](docs/design/10-config-ledger.md)（`check:ledger` 与 schema 机械对账，加配置忘写文档会红）。
+**高级层**：其余 59 项（注入治理 / 写入 / 检索 / 排序系数 / 生命周期 / 注入防御 / 模型路由 / 身份卡）全在 Config schema（`lib/config.js`），默认值即全场景起点；其中 `semanticSearch` 下的 4 个内置推理参数（`localModelPath` / `localModelId` / `contextSize` / `localGpu`）也属高级层，见下文「接入本地 embedding」。注意这是两回事**：「常用 / 高级」只是文档分层的说法；"能不能在记忆页直接改"由 `.volatile` 决定（共 41 项 = 配置卡 39 + SOUL 卡 2），两者不是一回事。全量清单与默认值见 [docs/design/10-config-ledger.md](docs/design/10-config-ledger.md)（`check:ledger` 与 schema 机械对账，加配置忘写文档会红）。
 
 **提炼 / 概览用哪个模型**：默认分别跟随「当前会话的模型」与「DSH 默认模型」。想在记忆页直接指定，去「配置 → 提炼与概览模型」：两个下拉从 **DSH 已配置的 provider / 模型**里选（写进 `llm.extract` / `llm.overview`，值形如 `provider/model`；留空 = 跟随默认；提炼时对话原文会发送给所选模型）。**配了但不可用时不会偷偷换回默认模型**——格式不对、provider 不在、模型名不存在 / 凭据没配这类**配置问题**都算：提炼批次留给你改配置（不标死信、不烧重试额度），概览这批跳过、保留旧版并记审计。
 
@@ -170,7 +172,7 @@ npm test              # bundle 校验 + §10 配置账本 + DSH 接缝对账（1
 npm run verify:release  # 全量发布门禁：host / shapes / conform / 设计 P1 strict / E2E / release-matrix
 ```
 
-改完自己跑一遍：本机 Windows 上**再跑 758 项**（其中 3 项按平台判据跳过；逐次总数与通过数以 [STATUS.md](STATUS.md) 为准）。3 项跳过都带判据：建 symlink 需开发者模式（2 项，探测而非猜平台）、边车看门狗依赖 POSIX shell（Windows 1 项，显式 SKIP），Linux / WSL / macOS 照常跑。
+改完自己跑一遍：本机 Windows 上**再跑 790 项**（其中 3 项按平台判据跳过；逐次总数与通过数以 [STATUS.md](STATUS.md) 为准）。3 项跳过都带判据：建 symlink 需开发者模式（2 项，探测而非猜平台）、边车看门狗依赖 POSIX shell（Windows 1 项，显式 SKIP），Linux / WSL / macOS 照常跑。
 
 **两条收口纪律**（`npm run check:conform` 机械守住）：① 故意吞掉失败必须走 `bestEffort`（可 grep、可数），要留痕的失败走 `fireAndForget` 或审计；② 未接线的配置项必须在 schema 描述里标 `[未实现]`，由 `check:ledger` 双向对账。
 
@@ -216,7 +218,7 @@ ls ~/.dsh/storages/neural_mind/   # hotbuffer/memories/outbox/audit 全链路落
 
 UI 原型（记忆页 SOUL 卡的交互与尺寸，浏览器直接打开）：`prototype/soul-ui.html`（单文件、无依赖）。
 
-`npm test` 覆盖：分词 / 余弦检索与名次衰减 / §5.5 算例排序回归 / 证据与生命周期 / 隐私硬过滤 / 管线 / SOUL（镜像、检查、版本、回滚、栅栏）/ 按 agent 装段 / `/neural-mind/api` / 客户端契约与浏览器 bundle / 八页签面板行为与空错误态 / 词典完整性 / 向量路密钥策略与降级账 / 边车（端口探测、收尸、预热、启动时序）/ 原子写入占用类 rename 重试 / volatile 热重建与登记撤销。
+`npm test` 覆盖：分词 / 余弦检索与名次衰减 / §5.5 算例排序回归 / 证据与生命周期 / 隐私硬过滤 / 管线 / SOUL（镜像、检查、版本、回滚、栅栏）/ 身份卡（镜像、三关、栅栏、轮换）/ 子代理静态层可见性 / 按 agent 装段 / `/neural-mind/api` / 客户端契约与浏览器 bundle / 九页签面板行为与空错误态 / 词典完整性 / 向量路密钥策略与降级账 / 边车（端口探测、收尸、预热、启动时序）/ 原子写入占用类 rename 重试 / volatile 热重建与登记撤销。
 
 排序参数的回归纪律：`test/rank.test.mjs` 锁定 §5.5 算例与两组边界算例；调整任何系数 / 及格线时必须扩充算例并锁定期望排序。
 

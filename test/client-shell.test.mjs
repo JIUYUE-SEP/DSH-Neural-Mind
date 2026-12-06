@@ -1,7 +1,7 @@
 /**
  * 记忆控制台外壳(v1.15)契约:
  *  - 模块 id / 注入服务 / 两个槽位成对注册不变(宿主 0.2.1 主侧栏契约);
- *  - 8 个页签(含 §16.10.2 的「律法」)、默认总览、首次切到才挂载(之后保持挂载);
+ *  - 9 个页签(含 §16.10.2 的「律法」与 §17 的「身份」)、默认总览、首次切到才挂载(之后保持挂载);
  *  - 页头状态条由 overview 数据驱动;「刷新」重新拉取 overview;
  *  - overview 失败时显示错误横幅 + 重试。
  */
@@ -60,18 +60,18 @@ test('外壳:模块 id 等于包名;主侧栏入口 + main 面板成对注册,id
   assert.equal(main.descriptor.inject().form, form, 'main 注入的就是 ctx.configForms 给的表单 controller')
 })
 
-test('外壳:8 个页签、默认总览、首次切到才挂载(之后保持挂载)', async () => {
+test('外壳:9 个页签、默认总览、首次切到才挂载(之后保持挂载)', async () => {
   const mounted = await mountMemoryPage({ payloads: { overview: overviewPayload } })
   try {
     const { harness, tree } = mounted
     const tabs = collectByProp(tree, 'data-tab')
-    assert.deepEqual(tabs.map((node) => node.props['data-tab']), ['overview', 'memories', 'recall', 'config', 'profile', 'soul', 'rules', 'audit'], '8 个页签按顺序')
+    assert.deepEqual(tabs.map((node) => node.props['data-tab']), ['overview', 'memories', 'recall', 'config', 'profile', 'identity', 'soul', 'rules', 'audit'], '9 个页签按顺序')
     const active = tabs.filter((node) => node.props['aria-selected'] === true)
     assert.equal(active.length, 1, '同时只有一个选中页签')
     assert.equal(active[0].props['data-tab'], 'overview', '默认在总览')
 
     // 首屏只挂总览:其余面板的 children 必须是 [null](未访问过;h(div,...,null) 会包一层)
-    for (const id of ['memories', 'recall', 'config', 'profile', 'soul', 'rules', 'audit']) {
+    for (const id of ['memories', 'recall', 'config', 'profile', 'identity', 'soul', 'rules', 'audit']) {
       const panel = findPanel(tree, id)
       assert.ok(panel !== undefined, `面板 ${id} 存在`)
       assert.ok(Array.isArray(panel.children) && panel.children.every((child) => child === null), `面板 ${id} 未访问前不挂载`)
@@ -91,6 +91,42 @@ test('外壳:8 个页签、默认总览、首次切到才挂载(之后保持挂�
     next = await clickTab(harness, next, 'overview')
     assert.ok(Array.isArray(findPanel(next, 'config').children) && findPanel(next, 'config').children.some((child) => child !== null), '切走后配置面板仍挂载(状态不丢)')
     assert.ok(Array.isArray(findPanel(next, 'overview').children) && findPanel(next, 'overview').children.some((child) => child !== null), '总览仍在挂载')
+  } finally {
+    mounted.restore()
+  }
+})
+
+test('外壳:身份页签夹在画像与 SOUL 之间,点开即挂载并拉取 identity', async () => {
+  const identityPayload = {
+    ok: true,
+    path: 'C:/x/IDENTITY.md',
+    content: '',
+    chars: 0,
+    maxChars: 2000,
+    pollSeconds: 5,
+    injectionChars: 0,
+    exists: false,
+    configured: false,
+    truncated: false,
+  }
+  const mounted = await mountMemoryPage({ payloads: { overview: overviewPayload, identity: identityPayload } })
+  try {
+    const ids = collectByProp(mounted.tree, 'data-tab').map((node) => node.props['data-tab'])
+    const at = ids.indexOf('identity')
+    assert.ok(at > 0, '有身份页签')
+    assert.equal(ids[at - 1], 'profile', '排在画像之后')
+    assert.equal(ids[at + 1], 'soul', '排在 SOUL 之前')
+    assert.ok(Array.isArray(findPanel(mounted.tree, 'identity').children)
+      && findPanel(mounted.tree, 'identity').children.every((child) => child === null), '首屏不挂载身份面板')
+    assert.equal(mounted.calls.some((call) => call.action === 'identity'), false, '首屏不拉身份卡')
+
+    const next = await clickTab(mounted.harness, mounted.tree, 'identity')
+    const panel = findPanel(next, 'identity')
+    assert.ok(Array.isArray(panel.children) && panel.children.some((child) => child !== null), '访问后挂载身份面板')
+    assert.ok(mounted.calls.some((call) => call.action === 'identity'), '挂载即拉 identity')
+    const texts = collectText(next)
+    assert.ok(texts.includes('identityTitle'), '身份卡标题渲染')
+    assert.ok(texts.includes('identityEmptyTitle'), '默认路径没有文件时走空态(不警告路径写错)')
   } finally {
     mounted.restore()
   }
@@ -224,7 +260,7 @@ test('外壳:页签文本走词典,总览卡拿到 overview 数据', async () =>
   const mounted = await mountMemoryPage({ payloads: { overview: overviewPayload } })
   try {
     const texts = collectText(mounted.tree)
-    for (const label of ['navOverview', 'navMemories', 'navRecall', 'navConfig', 'navProfile', 'navSoul', 'navRules', 'navAudit']) {
+    for (const label of ['navOverview', 'navMemories', 'navRecall', 'navConfig', 'navProfile', 'navIdentity', 'navSoul', 'navRules', 'navAudit']) {
       assert.ok(texts.includes(label), `页签文本 ${label} 在`)
     }
     // 暂存条数徽章:stats.staged = 2 → 记忆页签上带 2。必须找徽章节点本身:

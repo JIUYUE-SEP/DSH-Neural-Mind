@@ -4,6 +4,14 @@
 
 > 版本号于 2026-12-05 重置：先前公开的 0.6.6–0.7.1 已从 GitHub 撤下，版本从 **0.1.0** 重新开始。旧号仅保留在 git 历史与备份里，不再作为发布版本。
 
+## 未发布（2026-12-06，工作树）/ 身份卡与子代理可见性
+
+- 新增「身份卡」层（§17）：`$DSH_HOME/IDENTITY.md`（`identityFile` 可改）放 agent 这一侧的称呼事实（名字 / 外号 / 自称），作为宿主层 `memory:identity` 段（order 405，SOUL 之前）每轮固定注入。用户手写、agent 只读；空文件即关闭；不做版本历史，也没有写入工具。
+- 保存过密钥 / 注入特征 / 长度三关，原子写 + 内存镜像 + 提交栅栏（读盘跨保存不覆盖新内容）；超长注入截断并标记；直接手改文件是受支持入口、绕过三关（与 SOUL / 画像同一边界）。新增配置 `identityFile` / `identityMaxChars`（默认 2000）/ `identityPollSeconds`（默认 5）。
+- 新增子代理静态层可见性（§4.6）：`subagentStaticSections` 三选一 `rules-only` / `same-mind`（默认）/ `all`，按 `session.header.origin === 'subagent'` 过滤四层静态段。**行为变更**：默认 `same-mind` 下子代理看行为律法与 SOUL，不再看用户画像；身份卡也只给主会话。`all` 会把画像与身份卡一并给子代理，是明示的隐私取舍；`complete: true` 人设照旧压掉所有插件段。
+- 记忆页新增「身份」页签（画像与 SOUL 之间）；配置页新增 identity 组与注入组的子代理可见性下拉；`lib/client.js` 重建（510,343 字节）。
+- 文档与门禁：新增 §17 并更新 §4.6 / §10（顶层 71 项、volatile 41 项）/ §8 / DESIGN 索引；`check-code-vs-docs` 的页签检查补到 9 项、§4.1 画像 provider 正则适配带 `context` 的函数；README / AGENTS / STATUS 同步。
+
 ## 0.1.1（2026-12-06）/ 模型可配与失败语义收口
 
 - 新增 `llm.extract` / `llm.overview` 两项配置（值形如 `provider/model`），在记忆页「配置 → 提炼与概览模型」组里用下拉选，候选来自 DSH 已注册的 provider 与模型（新接口 `llm.listProviders()` + `listModels()`，经 `/neural-mind/api` 的 `llmModels` 只读动作透出）。留空 = 维持原行为：提炼跟随当前会话的模型，概览跟随 DSH 默认模型。

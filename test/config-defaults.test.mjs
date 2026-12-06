@@ -124,3 +124,38 @@ test('默认值:relationCandidateTopK 保留且默认 8(§16.5.3 候选集只用
   assert.equal(Object.hasOwn(cfg, 'relationCandidateTopK'), true, '候选集大小仍是配置项')
   assert.equal(cfg.relationCandidateTopK, 8, '默认 8(§16.5.3)')
 })
+
+// ── §17 身份卡 + §4.6 子代理可见性:新增 4 项 ─────────────────────────────────
+
+test('默认值:身份卡三项(identityFile 空 = $DSH_HOME/IDENTITY.md / identityMaxChars 2000 / identityPollSeconds 5)', () => {
+  const cfg = defaults()
+  // identityFile 空串不是"没配"的含糊状态:它明确表示"用默认位置",所以默认值必须是空串,
+  // 不能预填一个绝对路径(那样换 DSH_HOME 的用户会被钉死在旧机器路径上)。
+  assert.equal(cfg.identityFile, '', '默认走 $DSH_HOME/IDENTITY.md')
+  assert.equal(cfg.identityMaxChars, 2000, '写入与注入上限默认 2000(与 SOUL 同量级)')
+  assert.equal(cfg.identityPollSeconds, 5, '外部手改探测默认 5 秒')
+  // 破坏点:把默认值改成别的数字/预填路径 → 上面三条红
+  const custom = resolveConfig(Config['~standard'].validate({
+    identityFile: '~/IDENTITY.md',
+    identityMaxChars: 500,
+    identityPollSeconds: 0,
+  }).value)
+  assert.equal(custom.identityFile, '~/IDENTITY.md', '显式配置原样保留(展开在代码侧做)')
+  assert.equal(custom.identityMaxChars, 500)
+  assert.equal(custom.identityPollSeconds, 0, '0 是合法取值(代码侧夹到 1 秒),不在 schema 层拒绝')
+})
+
+test('默认值:subagentStaticSections 默认 same-mind,且只接受三档枚举(写错即校验失败)', () => {
+  const cfg = defaults()
+  assert.equal(cfg.subagentStaticSections, 'same-mind', '默认"同一颗心":子代理看律法 + SOUL,不看画像与身份卡')
+  // 三档都收(页面下拉的候选就是这三个)
+  for (const mode of ['rules-only', 'same-mind', 'all']) {
+    const picked = resolveConfig(Config['~standard'].validate({ subagentStaticSections: mode }).value)
+    assert.equal(picked.subagentStaticSections, mode, `${mode} 是合法取值`)
+  }
+  // 四层段的过滤按这个枚举走,拼错就是"隐私面说不清":
+  // 保存一个错值时宿主配置校验必须当场拒绝,而不是静默落到某个档。
+  const bad = Config['~standard'].validate({ subagentStaticSections: 'same_mind' })
+  assert.ok(Array.isArray(bad.issues) && bad.issues.length > 0, '非法取值必须被 schema 拒绝')
+  assert.match(JSON.stringify(bad.issues), /rules-only/, '错误信息要列出合法取值')
+})

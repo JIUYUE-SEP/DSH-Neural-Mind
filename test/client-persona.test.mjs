@@ -1,10 +1,12 @@
 /**
- * 画像 & SOUL 面板(v1.15 ui-persona)契约测试。
+ * 画像 / 身份卡 & SOUL 面板(v1.15 ui-persona)契约测试。
  *
  * 覆盖面从归档的旧客户端测试(`.scratch/ui-redesign/legacy-client-tests.mjs`)移植:
  *  - SOUL 回滚二次确认(卡片内 + 覆盖层内两条路径)、编辑覆盖层、diff、提议采纳/忽略;
  *  - 总开关关闭时「允许自改」置灰且点击无效、总开关关闭时「编辑」仍可用;
- *  - 画像加载/保存/放弃修改/脏标记/重新加载互斥、空态与错误态。
+ *  - 画像加载/保存/放弃修改/脏标记/重新加载互斥、空态与错误态;
+ *  - 身份卡(§17):挂载即拉 / 脏标记与重新加载互斥 / 保存后重拉 / 空态引导 /
+ *    缺文件警告(仅显式配置 identityFile)/ truncated 禁存 / 错误重试 / 英文无 CJK。
  * 断言一律用 `t` 返回 key 的方式,不对中文文案做断言。
  */
 import assert from 'node:assert/strict'
@@ -953,6 +955,229 @@ test('SOUL:整篇提议「查看」要先算 diff,不能崩(漏传 diff 的回�
     assert.ok(classes.some((name) => name.includes('add')), '字符级新增高亮')
     assert.ok(classes.some((name) => name.includes('del')), '字符级删除高亮')
     assert.deepEqual(actionsOf(panel.calls), ['soul'], '查看全程不调后端')
+  } finally {
+    panel.restore()
+  }
+})
+
+// ══ 身份卡 IdentityCard(§17)═══════════════════════════════════════════════
+// 与画像对称:唯一真相源是文件,挂载拉 identity;保存走 identitySave 后重新拉取;
+// 空卡给引导空态;显式配置的文件不存在才警告路径;truncated 时禁用保存(防截断写回)。
+
+const IDENTITY_CONTENT = '我叫 Vector;朋友喊我「小V」。\n'
+
+/** 身份卡响应夹具(字段形状见 lib/api/persona.js 的 identitySnapshot)。 */
+const identityFixture = (over = {}) => ({
+  ok: true,
+  path: 'C:/Users/x/IDENTITY.md',
+  content: IDENTITY_CONTENT,
+  chars: IDENTITY_CONTENT.length,
+  maxChars: 2000,
+  pollSeconds: 5,
+  injectionChars: 64,
+  exists: true,
+  configured: true,
+  truncated: false,
+  ...over,
+})
+
+test('身份卡:挂载即拉 identity,头部元信息与等宽编辑器就位', async () => {
+  const panel = await mountPanel('identity-card', 'IdentityCard', { payloads: { identity: identityFixture() } })
+  try {
+    const tree = panel.render()
+    assert.deepEqual(actionsOf(panel.calls), ['identity'], '挂载即拉一次身份卡文件')
+    const texts = collectText(tree)
+    for (const key of [
+      'identityTitle', 'identityHint', 'identitySave', 'identityReload',
+      'identityLimit', 'identityFootHint', 'perPoll', 'perInjected',
+    ]) {
+      assert.ok(texts.includes(key), `缺少文案 ${key}`)
+    }
+    for (const key of ['identityChars', 'C:/Users/x/IDENTITY.md']) {
+      assert.ok(hasText(texts, key), `缺少元信息 ${key}`)
+    }
+    assert.ok(hasText(texts, `${IDENTITY_CONTENT.length} / 2000 identityChars`), '文件字符数 / 上限')
+    const area = collectByProp(tree, 'spellCheck')[0]
+    assert.equal(area.props.value, IDENTITY_CONTENT, '文本框内容 = 文件内容')
+    assert.ok(String(area.props.className).includes('per-editor'), '复用画像的 per-* 编辑器类')
+    assert.equal(texts.includes('identityDirty'), false, '未改 → 无脏标记')
+    assert.equal(buttonByText(tree, 'identitySave').props.disabled, true, '未改 → 保存禁用')
+    assert.notEqual(buttonByText(tree, 'identityReload').props.disabled, true, '未改 → 可重新加载')
+    assert.equal(findByText(tree, 'identityUndo').length, 0, '未改 → 不显示放弃按钮')
+  } finally {
+    panel.restore()
+  }
+})
+
+test('身份卡:改动出现脏标记,重新加载被禁用,放弃修改回到文件内容', async () => {
+  const panel = await mountPanel('identity-card', 'IdentityCard', { payloads: { identity: identityFixture() } })
+  try {
+    let tree = panel.render()
+    collectByProp(tree, 'spellCheck')[0].props.onChange({ target: { value: '我叫 Vector。\n' } })
+    tree = panel.render()
+    let texts = collectText(tree)
+    assert.ok(texts.includes('identityDirty'), '改过 → 脏标记')
+    assert.equal(buttonByText(tree, 'identityReload').props.disabled, true, '有未保存修改时禁止重载')
+    assert.equal(buttonByText(tree, 'identityReload').props.title, 'identityReloadBlocked', '给出禁止重载的原因')
+    assert.notEqual(buttonByText(tree, 'identitySave').props.disabled, true, '有修改 → 可保存')
+    assert.ok(findByText(tree, 'identityUndo').length > 0, '提供放弃修改入口')
+
+    buttonByText(tree, 'identityUndo').props.onClick()
+    tree = panel.render()
+    texts = collectText(tree)
+    assert.equal(texts.includes('identityDirty'), false, '放弃修改后回到未脏状态')
+    assert.equal(collectByProp(tree, 'spellCheck')[0].props.value, IDENTITY_CONTENT, '文本框恢复文件内容')
+    assert.deepEqual(actionsOf(panel.calls), ['identity'], '放弃修改只改本地草稿,不调后端')
+  } finally {
+    panel.restore()
+  }
+})
+
+test('身份卡:保存调 identitySave 并带草稿内容,成功后重新拉取文件', async () => {
+  const payloads = {
+    identity: identityFixture(),
+    identitySave: { ok: true, chars: 9 },
+  }
+  const panel = await mountPanel('identity-card', 'IdentityCard', { payloads })
+  try {
+    let tree = panel.render()
+    const nextContent = '我叫 Vector。\n'
+    collectByProp(tree, 'spellCheck')[0].props.onChange({ target: { value: nextContent } })
+    tree = panel.render()
+    buttonByText(tree, 'identitySave').props.onClick()
+    await panel.harness.settle(4)
+    tree = panel.render()
+    const saveCall = panel.calls.find((call) => call.action === 'identitySave')
+    assert.ok(saveCall !== undefined, '保存走 identitySave')
+    assert.equal(saveCall.body.content, nextContent, '保存把编辑器内容发到后端')
+    assert.deepEqual(actionsOf(panel.calls), ['identity', 'identitySave', 'identity'], '保存后重新拉取文件(以宿主镜像为准)')
+    assert.ok(collectText(tree).includes('identitySaved'), '显示已保存')
+    assert.equal(collectText(tree).includes('identityDirty'), false, '保存后不再脏')
+    assert.equal(buttonByText(tree, 'identitySave').props.disabled, true, '无改动 → 保存又禁用')
+  } finally {
+    panel.restore()
+  }
+})
+
+test('身份卡:空卡给引导空态,点「开始填写」才打开编辑器', async () => {
+  const panel = await mountPanel('identity-card', 'IdentityCard', {
+    payloads: { identity: identityFixture({ content: '', chars: 0, injectionChars: 0 }) },
+  })
+  try {
+    let tree = panel.render()
+    const texts = collectText(tree)
+    for (const key of ['identityEmptyTitle', 'identityEmptyBody', 'identityCreate']) {
+      assert.ok(texts.includes(key), `空态缺少 ${key}`)
+    }
+    assert.equal(collectByProp(tree, 'spellCheck').length, 0, '空态不先摆一个空文本框')
+    buttonByText(tree, 'identityCreate').props.onClick()
+    tree = panel.render()
+    const area = collectByProp(tree, 'spellCheck')[0]
+    assert.ok(area !== undefined, '点「开始填写」打开编辑器')
+    assert.equal(area.props.value, '', '编辑器为空')
+    assert.deepEqual(actionsOf(panel.calls), ['identity'], '打开编辑器不调后端')
+  } finally {
+    panel.restore()
+  }
+})
+
+test('身份卡:显式配置的文件不存在时警告路径可能写错;默认路径缺失只给空态', async () => {
+  // 把插值参数原样带出:默认 t 只返回 key,告警里的路径就看不见,断言会退化成
+  // 「树里某处有这段路径」(元信息行也有),抓不到告警文案丢参数。
+  const configured = await mountPanel('identity-card', 'IdentityCard', {
+    payloads: { identity: identityFixture({ exists: false, content: '', chars: 0, injectionChars: 0 }) },
+    t: (key, vars) => (vars?.path === undefined ? key : `${key}:${vars.path}`),
+  })
+  try {
+    const texts = collectText(configured.render())
+    assert.ok(texts.includes('identityMissingTitle'), '配了路径却没有文件 → 警告路径可能写错')
+    assert.ok(hasText(texts, 'identityMissing:C:/Users/x/IDENTITY.md'), '告警文案里带具体路径')
+    assert.ok(texts.includes('identityEmptyTitle'), '同时给空态(保存一次即可创建)')
+  } finally {
+    configured.restore()
+  }
+
+  const defaulted = await mountPanel('identity-card', 'IdentityCard', {
+    payloads: {
+      identity: identityFixture({ exists: false, content: '', chars: 0, injectionChars: 0, configured: false }),
+    },
+  })
+  try {
+    const texts = collectText(defaulted.render())
+    assert.equal(texts.includes('identityMissingTitle'), false, '默认路径没有文件是正常的,不警告')
+    assert.ok(texts.includes('identityEmptyTitle'), '默认路径缺失只给空态')
+  } finally {
+    defaulted.restore()
+  }
+})
+
+test('身份卡:文件被截断时保存禁用(防截断写回),草稿超上限仍提示', async () => {
+  const panel = await mountPanel('identity-card', 'IdentityCard', {
+    payloads: { identity: identityFixture({ truncated: true }) },
+  })
+  try {
+    let tree = panel.render()
+    assert.ok(collectText(tree).includes('identityTruncatedTitle'), '载入被截断时给警告')
+    collectByProp(tree, 'spellCheck')[0].props.onChange({ target: { value: '精简后的草稿' } })
+    tree = panel.render()
+    assert.equal(buttonByText(tree, 'identitySave').props.disabled, true,
+      '源文件被截断 → 即使有改动也禁用保存(后端同样拒绝截断写回)')
+
+    collectByProp(tree, 'spellCheck')[0].props.onChange({ target: { value: 'x'.repeat(2001) } })
+    tree = panel.render()
+    const texts = collectText(tree)
+    assert.ok(texts.includes('identityOverLimit'), '超上限提示')
+    const charcount = collectByProp(tree, 'data-over')
+      .find((node) => String(node.props.className ?? '').includes('per-charcount'))
+    assert.ok(charcount !== undefined, '字符计数带 data-over')
+    assert.equal(charcount.props['data-over'], 'true', '超限时标记超限')
+    assert.equal(buttonByText(tree, 'identitySave').props.disabled, true, '截断 / 超长时保存始终禁用')
+  } finally {
+    panel.restore()
+  }
+})
+
+test('身份卡:读取失败显示错误横幅,首屏失败给重试且重试后恢复', async () => {
+  let calls = 0
+  const panel = await mountPanel('identity-card', 'IdentityCard', {
+    payloads: {
+      identity: () => {
+        calls += 1
+        return calls === 1 ? new Error('身份卡运行时缺席(插件未启用该层)。') : identityFixture()
+      },
+    },
+  })
+  try {
+    let tree = panel.render()
+    const texts = collectText(tree)
+    assert.ok(texts.includes('commonError'), '错误横幅标题')
+    assert.ok(hasText(texts, '身份卡运行时缺席'), '错误原因如实展示')
+    assert.equal(nodesByClass(tree, 'mem-skeleton').length, 0, '失败时不渲染骨架屏,避免用户以为还在加载')
+    const retry = collectByProp(tree, 'data-action')
+      .find((node) => node.props['data-action'] === 'identity-retry')
+    assert.ok(retry !== undefined, '首屏失败给重试入口')
+    retry.props.onClick()
+    await panel.harness.settle(4)
+    tree = panel.render()
+    assert.ok(collectText(tree).includes('identityTitle'), '重试成功后回到卡片')
+    assert.equal(collectText(tree).includes('commonError'), false, '恢复后错误横幅消失')
+    assert.deepEqual(actionsOf(panel.calls), ['identity', 'identity'], '重试只重拉身份卡')
+  } finally {
+    panel.restore()
+  }
+})
+
+test('身份卡:英文界面不出现中文(文案全部走词典)', async () => {
+  const panel = await mountPanel('identity-card', 'IdentityCard', {
+    t: enT,
+    payloads: { identity: identityFixture({ content: '', chars: 0, injectionChars: 0 }) },
+  })
+  try {
+    const texts = collectText(panel.render()).map((text) => String(text))
+    const cjk = texts.filter((text) => /[\u4e00-\u9fff]/.test(text))
+    assert.deepEqual(cjk, [], `英文界面的可见文本出现了中文:${JSON.stringify(cjk.slice(0, 5))}`)
+    assert.ok(texts.includes(enPersona.identityEmptyTitle), '空态文案来自英文词典')
+    assert.ok(texts.includes(enPersona.identityFootHint), '底部提示来自英文词典')
   } finally {
     panel.restore()
   }

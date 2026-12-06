@@ -50,7 +50,7 @@ code: [lib/usage.js, lib/api/observe.js, lib/logfile.js, lib/globalstate.js, lib
 
 | 统计项 | 记的是什么、为什么记 | 记在哪一步 |
 |---|---|---|
-| `inject.inject` / `inject.digest` | 两种自动带入模式各成功了多少次（整段注入 / 只带开场摘要）。用来看自动注入到底发生了没有、哪条通道在用。常驻段（画像 / SOUL / 行为律法）每轮都在，不单独计入"这次带进去了什么"——行为律法另有 `inject.ruleChars`。 | `createInjectionLog.record` 的 sink |
+| `inject.inject` / `inject.digest` | 两种自动带入模式各成功了多少次（整段注入 / 只带开场摘要）。用来看自动注入到底发生了没有、哪条通道在用。常驻段（画像 / 身份卡 / SOUL / 行为律法）每轮都在，不单独计入"这次带进去了什么"——行为律法另有 `inject.ruleChars`。 | `createInjectionLog.record` 的 sink |
 | `inject.records` / `inject.chars` | 注入的条数和字符数合计。用来看注入量有没有失控。 | 同上 |
 | `inject.relevanceSum` / `inject.relevanceCount` | 注入条目的相关度合计 / 条数。两者相除就是日均相关度，用来看注入的东西相不相关。 | 成功注入时按 `items[].r` 累加 |
 | `inject.confSum` / `inject.confCount` | 可信度（`confidence`）合计 / 条数。用来看注入内容整体可不可信。 | 同上（按 `items[].c`） |

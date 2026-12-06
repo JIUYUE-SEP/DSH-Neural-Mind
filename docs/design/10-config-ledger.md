@@ -9,13 +9,13 @@ code: [lib/config.js]
 
 **这份文档管什么**：全部可调配置项、默认值、以及哪些是"常用层"。
 
-**说人话**：67 个顶层配置项（其中 `semanticSearch` 一块展开 16 个子项、`llm` 一块展开 2 个）的全量清单。代码里的 schema 和这份表必须一一对上，门禁会机械核对；没接线的项要标 `[未实现]`。
+**说人话**：71 个顶层配置项（其中 `semanticSearch` 一块展开 16 个子项、`llm` 一块展开 2 个）的全量清单。代码里的 schema 和这份表必须一一对上，门禁会机械核对；没接线的项要标 `[未实现]`。
 
 **动代码前必须知道**：加 / 删 / 改配置必须同提交改这份表；常用层是给新用户看的 12 项，别随手往里塞。
 
-**暴露分层（v1.8；v1.9 增 SOUL 两项；固定 global 后删 `scope`）**：schema **顶层 67 项**（2026-11-24 删 `bm25` 整块后由 71 项变 70 项；2026-12-03 §16 删 `lessonResidentItems` / `residentLineChars` / `pastStateDays` / `pastEpisodeDays` / `extractMaxFacts`、新增 `curation` 块后实测 66 项；2026-12-05 增 `llm` 块后实测 67 项），但给用户看的只分两层。**常用层 12 项**——第一次用时的引导与 README 只讲这些:`disabledWorkspaces`、`autoRecall`、`privateWorkspaces`、`sensitiveNoCross`、`semanticSearch`（开关+模型）、`extractEnabled`、`injectMaxChars`、`toolOutputOverrides`、`openingDigest`、`profileFile`、`soulEnabled`、`soulSelfEditEnabled`（v1.14 增前两项);其余全部标"高级"。只给新用户看这 12 项，是因为它们直接回答"记不记、带不带、放哪、要不要藏"，一句一行就够；一上来摆 67 个开关，人只会挑错那几个。高级层的默认值是按"大多数场景都能直接用"定的起点，不读文档、原样用也不会出事，真要改再查对应那一行。`llm` 两项虽属高级层（不进新用户引导），但它们在记忆页「提炼与概览模型」组里是最显眼的两个下拉——"用哪个模型跑记忆"不该逼人去翻 YAML。
+**暴露分层（v1.8；v1.9 增 SOUL 两项；固定 global 后删 `scope`）**：schema **顶层 71 项**（2026-11-24 删 `bm25` 整块后由 71 项变 70 项；2026-12-03 §16 删 `lessonResidentItems` / `residentLineChars` / `pastStateDays` / `pastEpisodeDays` / `extractMaxFacts`、新增 `curation` 块后实测 66 项；2026-12-05 增 `llm` 块后实测 67 项；2026-12-06 增身份卡与子代理可见性 4 项后实测 71 项），但给用户看的只分两层。**常用层 12 项**——第一次用时的引导与 README 只讲这些:`disabledWorkspaces`、`autoRecall`、`privateWorkspaces`、`sensitiveNoCross`、`semanticSearch`（开关+模型）、`extractEnabled`、`injectMaxChars`、`toolOutputOverrides`、`openingDigest`、`profileFile`、`soulEnabled`、`soulSelfEditEnabled`（v1.14 增前两项);其余全部标"高级"。只给新用户看这 12 项，是因为它们直接回答"记不记、带不带、放哪、要不要藏"，一句一行就够；一上来摆 71 个开关，人只会挑错那几个。高级层的默认值是按"大多数场景都能直接用"定的起点，不读文档、原样用也不会出事，真要改再查对应那一行。`llm` 两项虽属高级层（不进新用户引导），但它们在记忆页「提炼与概览模型」组里是最显眼的两个下拉——"用哪个模型跑记忆"不该逼人去翻 YAML。
 
-> **v1.10 补：两套划分别混**。「常用 / 高级」是**文档和引导里"讲不讲"**的分层（第一次用时的引导与 README 只讲常用层）；另一套是"哪些能直接在记忆页的设置卡里改"，由 `.volatile` 决定，0.7.0 起共 **37 项**（配置卡 35 + SOUL 卡 2；2026-11-25 「本地模型」组一次带进 6 项；2026-12-03 增 `curation.ruleBudgetChars`；2026-12-05 「提炼与概览模型」组带进 `llm.extract` / `llm.overview` 两项）。两套不重合，双向都有差集：`injectMaxItems` / `excerptChars` / `profilePollSeconds` 等标了 volatile，但属高级层（设置页能改，文档不展开）；`openingDigest` 是**常用层里唯一没标 volatile 的一项**。
+> **v1.10 补：两套划分别混**。「常用 / 高级」是**文档和引导里"讲不讲"**的分层（第一次用时的引导与 README 只讲常用层）；另一套是"哪些能直接在记忆页的设置卡里改"，由 `.volatile` 决定，0.7.0 起共 **41 项**（配置卡 39 + SOUL 卡 2；2026-11-25 「本地模型」组一次带进 6 项；2026-12-03 增 `curation.ruleBudgetChars`；2026-12-05 「提炼与概览模型」组带进 `llm.extract` / `llm.overview` 两项；2026-12-06 身份卡三项 + `subagentStaticSections` 进配置卡）。两套不重合，双向都有差集：`injectMaxItems` / `excerptChars` / `profilePollSeconds` 等标了 volatile，但属高级层（设置页能改，文档不展开）；`openingDigest` 是**常用层里唯一没标 volatile 的一项**。
 
 `openingDigest` 只能改 profile 的 `cordis.patch.yml`，一改整个插件要重挂载——它没进设置页，是当初排设置页分组时就定下的取舍，不是这一轮适配引入的。要把它收进设置页，得同时补设置页分组、界面文案与 README 表，属功能改动，记在这里待定。机械对账这边：`check-seams` ③ 守"设置页要改的字段宿主认不认"，⑦ 守"宿主认改的字段设置页给不给改"。
 
@@ -39,7 +39,10 @@ code: [lib/config.js]
   injectMaxChars: number               // 默认 1500:每轮带进来的内容总长上限;一条塞不下就整条不带
   sessionInjectMaxChars: number        // 默认 6000:一次会话总共能带多少字符(开场动态也算);用完后只放行"暂存"和证据很足的新记忆;上下文压缩后额度会补回来
   autoRecall: boolean                  // 默认 true(v1.14):自动带记忆进上下文的总开关;false = 不自动带,
-                                       // 但照常写记忆;手动 memory_recall 工具不受影响(画像/SOUL 这类每轮必带的固定内容不属"自动带")
+                                       // 但照常写记忆;手动 memory_recall 工具不受影响(画像/身份卡/SOUL 这类每轮必带的固定内容不属"自动带")
+  subagentStaticSections: 'rules-only' | 'same-mind' | 'all'  // 高级:默认 'same-mind':子代理继承哪些静态层——
+                                       // rules-only=只看行为律法;same-mind=律法+SOUL;all=四层全给(含用户画像与身份卡,属明示的隐私取舍)。
+                                       // 按 session.header.origin==='subagent' 过滤,主会话四层全给(§4.6、§17.6)
   inlineBudgetMs: number               // 默认 300:每轮为了找记忆最多多等 300 毫秒,超了这轮就不等了
   openingDigest: boolean               // 默认 false(v1.13 改;旧默认 true):一条有用的都没搜到时,也会把近期动态带进来——这属于不该带的;默认关,想要"主动记挂"再打开
   openingDigestDays: number            // 默认 7:往前看几天;这个项目本地至少 3 条才启用
@@ -98,7 +101,7 @@ code: [lib/config.js]
     modelDir: string                   // 默认空:模型文件目录(GGUF 下到哪);留空 = `DSH_HOME/neural-mind-models`(支持 `~/` 展开;只写 `~` 属非法取值,退回默认);在记忆页「本地模型」组的高级选项里可改
     modelMirror: string                // 默认空:HuggingFace 镜像 origin(如 `https://hf-mirror.com`);留空 = 官方源;**只替换域名、仓库路径不变**;写法不是合法 URL 时静默回退官方源
   }
-  // providerId 未采用(实现以 baseUrl 直连);上表与 lib/config.js 顶层 67 项机械对账一致
+  // providerId 未采用(实现以 baseUrl 直连);上表与 lib/config.js 顶层 71 项机械对账一致
   chunkPlainMaxChars: number           // 默认 8192:短于 8192 字符的记忆整条算一个向量,不再切段
   chunkSize: number                    // 默认 1000:长记忆按 1000 字符一段切开
   chunkOverlap: number                 // 默认 100:相邻两段重叠 100 字符,免得一句话被切在段边界
@@ -154,6 +157,15 @@ code: [lib/config.js]
                                          //   配置了但文件不存在 → 按空画像处理并留一次 profile-file-missing 审计);
                                          //   只有这一个入口;设置页的路径与轮询间隔就是它(§4.1 v1.9 收口)
 
+  // ── 身份卡(§17;用户手写,agent 只读,每轮固定注入)──
+  identityFile: string                   // 高级:默认 '':身份卡文件路径;空 = $DSH_HOME/IDENTITY.md;
+                                         //   支持 ~/… 展开;**光写 "~" 非法**(指家目录):启动时拒绝该取值、
+                                         //   退回默认并留 stderr + 审计 identity-path-rejected(§17)
+  identityMaxChars: number               // 高级:默认 2000:身份卡写入与注入上限
+                                         //   (写入超限拒绝;注入超长截断并留"(已截断:超过 identityMaxChars=N)"标记;§17)
+  identityPollSeconds: number            // 高级:默认 5:多久查一次身份卡文件有没有被外部手改
+                                         //   (按内容逐字比对,不看修改时间;§17)
+
   // ── SOUL 自我设定(§4.4;人格层,agent 只能提议、不能直接落笔)──
   soulEnabled: boolean                   // 常用:默认 true,SOUL 层总开关(每轮必带的 SOUL 文本 + agent 提议通道);
                                          //   关掉=整层停用,soul_propose 不注册
@@ -182,7 +194,7 @@ code: [lib/config.js]
 }
 ```
 
-(配置分组同时是 V2 设置页的分组依据;设置页当前已呈现其中 7 组——隐私与作用域 / 向量检索(embedding)/ 本地模型(清单与下载)/ 写入与提炼 / 注入 / L1 用户画像 / SOUL 自我设定,其余组待 V2 卡片化。)
+(配置分组同时是 V2 设置页的分组依据;设置页当前已呈现其中 9 组——隐私与作用域 / 向量检索(embedding)/ 本地模型(清单与下载)/ 写入与提炼 / 提炼与概览模型 / 注入 / 记忆整理 / L1 用户画像 / 身份卡,其余组待 V2 卡片化;SOUL 的编辑与提议在「SOUL」页签,不占配置分组。)
 
 ---
 **两条描述的口径（0.7.0 复审）**：`timeoutMs` 现在同时约束 HTTP 与内置推理两路（内置路另有 `2 × inlineBudgetMs` 的下限，避免 150ms 把 CPU 机器判死）；`reembedBatchSize` 的批间不再固定"让路 1 秒"，改为按上一批耗时自适应让出 0–50ms。

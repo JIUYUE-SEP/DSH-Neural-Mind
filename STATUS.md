@@ -1,7 +1,7 @@
 # neural-mind 当前状态
 
 > **本文是当前状态的唯一事实来源**（覆写式：发布 / 验证 / 里程碑后重写）。
-> 最后更新：2026-12-06（0.1.1 发布：提炼 / 概览可配 DSH 模型、配置类错误不烧重试、清单并行与下拉体验；底层仍是 §16 事件模型与整理层）
+> 最后更新：2026-12-06（工作树：身份卡层 + 子代理静态层可见性，未发布；0.1.1 已发布）
 > 现行文档：[README](README.md) · [DESIGN](DESIGN.md) · [NEXT_STEPS](NEXT_STEPS.md) · [CHANGELOG](CHANGELOG.md)
 > 历史发布物与校验和：`bench-results/artifacts/SHA256SUMS`；原始门禁日志已随 2026-11-19 文档重建移除（git 历史可查）。
 
@@ -10,34 +10,36 @@
 | 项 | 值 |
 |---|---|
 | 仓库 | `JIUYUE-SEP/DSH-Neural-Mind`（public，MIT License；2026-11-10 由 `neural-mind` 改名，旧名自动重定向） |
-| 工作树版本 | **0.1.1**——0.1.0 的全部内容 + 提炼 / 概览可配 DSH 模型、配置类错误不烧重试、清单并行与下拉体验 |
+| 工作树版本 | **0.1.1 + 身份卡（未发布）**——0.1.1 的全部内容 + 身份卡层（§17）与子代理静态层可见性（§4.6） |
 | 最新已发布 | **0.1.1**（2026-12-06，Release [v0.1.1](https://github.com/JIUYUE-SEP/DSH-Neural-Mind/releases/tag/v0.1.1)） |
 | 发布方式 | git tag + GitHub Release，**不发 npm**；asset = 候选 tarball |
-| 当前主线 | 0.1.1 已发布（2026-12-06）；后续版本发布前跑 `verify:release` |
+| 当前主线 | 0.1.1 已发布（2026-12-06）；工作树含未发布改动，发布前跑 `verify:release` |
 
 ## 一句话
 
-给 DSH 加一个**长期记忆池**：自动记住、自动想起、可显式记住 / 回忆 / 忘掉，并带 SOUL 人格层与用户画像。
+给 DSH 加一个**长期记忆池**：自动记住、自动想起、可显式记住 / 回忆 / 忘掉，并带 SOUL 人格层、用户画像与身份卡。
 
 ## 现在能做什么
 
 - 回合结束后原文进 L0 热缓冲（秒级可检索），后台两轮提炼成事件（`event` / `pending` / `rule`），细节留在原文、按 `sessionId + sourceRange` 回溯；
 - 每轮 step 1 检索并注入相关记忆；**检索是纯向量单路，需要可用的 embedding 端点，没有向量路就不召回**（写记忆、管理、按 id 的 recall 照常）；
 - 工具 `memory_remember` / `memory_recall` / `memory_forget` / `soul_propose`；
-- 主侧栏「记忆」→ 8 页签记忆控制台（总览 / 记忆 / 召回 / 配置 / 画像 / SOUL / 律法 / 审计），总览含主题概览卡；
+- 身份卡：`$DSH_HOME/IDENTITY.md` 放名字 / 外号 / 自称，每轮固定注入；用户手写、agent 只读；记忆页「身份」页签；
+- 子代理静态层可见性 `subagentStaticSections`（默认 `same-mind`：律法 + SOUL；画像与身份卡 root-only）；
+- 主侧栏「记忆」→ 9 页签记忆控制台（总览 / 记忆 / 召回 / 配置 / 画像 / 身份 / SOUL / 律法 / 审计），总览含主题概览卡；
 - 隐私：`privateWorkspaces` 只进不出；sensitive 标记默认不自动产生，打开 `sensitiveNoCross` 后才做跨域拦截；密钥形态拒收；
 - 使用观测：注入 / 跳过 / 提炼 / 召回计数与注入质量元数据按天落盘（独立域 `neural_mind_usage`），只记录、不改变注入结果。
 
 ## 质量现状（全仓数字唯一来源）
 
-2026-12-06 实测（单测、四道门禁、conform / host / shapes / E2E / release-matrix）：
+2026-12-06 工作树实测（单测、四道门禁、conform / host / shapes）；E2E 与 release-matrix 沿用 2026-12-05 结果，本次未重跑：
 
 | 项目 | 结果 |
 |---|---|
-| 单测（`node --test test/*.test.mjs`，按文件隔离） | **758 测试 / 755 通过 / 0 失败 / 3 跳过**（62 个测试文件） |
-| `check:ledger` | §10 配置账本 **顶层 67/67**，零差异（`semanticSearch` 子项 16、`curation` 子项 4、`llm` 子项 2） |
-| `check:seams` | **12 项**（volatile 37 双侧闭合；bundle 496,530 B） |
-| `check:design` | **10 份设计文档 / 索引 11 行 / 代码归属 69 条**：front-matter 与索引双向一致；漂移检查（P1）走 `verify:release --strict` |
+| 单测（逐文件 `node --test --test-isolation=none`，沙箱不能按文件 spawn） | **790 测试 / 787 通过 / 0 失败 / 3 跳过**（64 个测试文件） |
+| `check:ledger` | §10 配置账本 **顶层 71/71**，零差异（`semanticSearch` 子项 16、`curation` 子项 4、`llm` 子项 2） |
+| `check:seams` | **12 项**（volatile 41 双侧闭合；bundle 510,343 B） |
+| `check:design` | **11 份设计文档 / 索引 12 行 / 代码归属 71 条**：front-matter 与索引双向一致；漂移检查（P1）走 `verify:release --strict` |
 | `check:ops` | **0 份定稿计划 / 当前操作 0（上限 1）/ 排队 0 / 完成登记 0**（2026-11-19 文档重建后队列清空） |
 | `check:conform` | **39 条 / 0 不符**（强 17 · 弱 22） |
 | `check:host` | **51/51**（本机 DSH Desktop 0.2.3-alpha.2；9 条 `ui-*` 已按压缩产物重写，§8.2） |
@@ -53,10 +55,10 @@ node tools/check-config-ledger.mjs    # 单独跑某一项（其余换成对应 
 node tools/check-design.mjs --history # 只查"代码改了、对应设计文档没改"的漂移（不带 --strict 只告警）
 ```
 
-- **沙箱里跑单文件**用 `node --test --test-isolation=none test/<file>.test.mjs`（不加会 `spawn EPERM`）；全量单测用 `node --test test/*.test.mjs`。
+- **沙箱里跑单文件**用 `node --test --test-isolation=none test/<file>.test.mjs`（不加会 `spawn EPERM`）；全量单测在当前 Windows 沙箱里**逐文件**跑（一次性传 `test/*.test.mjs` 会在 spawn 阶段 EPERM；全部塞进 `--test-isolation=none` 又会串味）。
 - `check:host` 自动探测本机 DSH 安装位置；探测不到时用 `$env:DSH_ASAR` 指向 `app.asar`。
 - 3 项 skip 都有判据：建 symlink 需开发者模式（2 项，探测而非猜平台）、sidecar 看门狗依赖 POSIX shell（Windows 1 项，显式 SKIP）。
-- **本机验证边界（2026-12-05 复核）**：沙箱里 `npm test`、`node --test test/*.test.mjs`、E2E、升级 smoke 与 `release-matrix` 都能真跑（2026-11-19 记的"禁止管道 spawn"已不再成立）；`check:host` 需 `$env:DSH_ASAR` 指向本机 `app.asar`，在 0.2.3-alpha.2 上已回到 **51/51**。`check:seams` 12 项、`check:shapes` 10/10 同轮全绿。
+- **本机验证边界（2026-12-06 复核）**：逐文件单测 64/64、四道门禁、conform / host（51/51）/ shapes（10/10）全绿；`npm test` 的一次性 spawn 形态在当前 Windows 沙箱被 EPERM 挡住，改用逐文件跑。E2E、升级 smoke 与 `release-matrix` 本次未重跑（2026-12-05 的通过记录见上表）。
 
 ## 安装与启用
 
@@ -74,10 +76,11 @@ node tools/check-design.mjs --history # 只查"代码改了、对应设计文档
 7. **没有 embedding 端点就不召回**（2026-11-24 裁决）：自动注入与 `memory_recall` / `memory_forget` 的检索都不可用，注入侧每会话提示一次；写记忆、提炼主流程、记忆页列表不受影响（提炼时的关系判断候选集会为空）。README 的配置段给出 Ollama / 自建 ONNX 两条接入路。
 8. **纯向量单路的三条代价**（2026-11-24）：① `privateWorkspaces` 里的记录**从不嵌入**（`remember` 带 `skip`），纯向量后任何检索入口都找不到它们——包括你自己的记忆页查询，只能靠记忆页列表浏览；② 思考块（`thinking`）没有向量，`memory_recall` 按 id 仍能展开，**按 query 不再命中思考正文**；③ 注入门槛 `soloCos`（默认 0.55）是唯一的准入线，它的等效严格度随 embedding 模型漂移，换模型必须重扫（`tools/gate-sweep.mjs` 扫 `soloCos` × `vectorMinScore`）。
 9. **离线评估量不了语义**：`tools/eval-frozen.mjs` 的"向量"是词袋哈希替身，只回归管线。当前实测 frozen-v2：检索口径 R@1 0.973 / R@5 1.0，注入口径 R@1 0.486（37 条正例里 19 条没有任何候选过 `soloCos`）——这组数字反映的是替身余弦刻度与真实模型的差异，**不能当作召回质量**；质量必须用真端点重测。
+10. **身份卡没有自动学习**：v1 只在页面手写（或手改文件），对话里说的外号不会自动进卡；也不做版本历史 / 回滚，没有 agent 写入工具。手改文件可绕过密钥 / 注入 / 长度三关（与 SOUL / 画像同一边界）。
 
 ## 下一个里程碑
 
-**0.1.x**：功能面已收口（周回顾整篇提议 + 确定性工程七项），代码重构与文档重建已于 2026-11-19 完成；下一步跑 `verify:release` 决定是否发版。之后的数据积累是被动等待项。
+**0.1.x**：工作树新增未发布的身份卡层（§17）与子代理静态层可见性（§4.6）；先跑 `verify:release` 决定是否发版。之后的数据积累是被动等待项。
 
 ## 文档体系（2026-11-19 重建）
 

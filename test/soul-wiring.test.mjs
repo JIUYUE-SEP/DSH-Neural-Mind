@@ -186,7 +186,7 @@ test('注入时机:新会话创建时对一次盘,首轮即拿到最新内容(�
   }
 })
 
-test('提示词段:三段都关掉变量插值,且序位落在官方未占用的 0–500 空档(F1/F5)', async () => {
+test('提示词段:四段都关掉变量插值,且序位落在官方未占用的 0–500 空档(F1/F5)', async () => {
   const dir = await makeDir()
   await writeFile(join(dir, 'profile.md'), '用户喜欢 {{中文}} 这种字面花括号\n')
   const hostSections = []
@@ -199,28 +199,39 @@ test('提示词段:三段都关掉变量插值,且序位落在官方未占用的
     config: {
       soulFile: join(dir, 'SOUL.md'),
       profileFile: join(dir, 'profile.md'),
+      // §17 身份卡:显式指到临时目录,免得读这台机器上真实存在的 $DSH_HOME/IDENTITY.md
+      identityFile: join(dir, 'IDENTITY.md'),
       extractEnabled: false,
     },
   })
   try {
     const agent = makeAgent('a8', { sections: agentSections, disposed: [] })
     assert.ok(await waitFor(() => { fake.emit('agent/created', { agent }); return agentSections.length === 1 }), 'SOUL 段')
-    // §16.10.3:行为律法与 L1 画像都注册在宿主层 —— 所以宿主段现在有两条(画像 + 律法)。
-    assert.ok(await waitFor(() => hostSections.length === 2), 'L1 画像段 + 行为律法段')
+    // §16.10.3 + §17:行为律法、L1 画像与身份卡都注册在宿主层 —— 宿主段现在有三条。
+    assert.ok(await waitFor(() => hostSections.length === 3), 'L1 画像段 + 行为律法段 + 身份卡段')
     const profile = hostSections.find((def) => def.name === 'memory:profile')
     const rules = hostSections.find((def) => def.name === 'memory:rules')
+    const identity = hostSections.find((def) => def.name === 'memory:identity')
     assert.ok(profile !== undefined, 'L1 画像段已注册')
     assert.ok(rules !== undefined, '行为律法段已注册(B6=b:走 systemPrompt 常驻段)')
+    assert.ok(identity !== undefined, '身份卡段已注册(§17:宿主层一段到底)')
     assert.equal(agentSections[0].interpolate, false, 'SOUL 段关插值(否则 {{…}} 会让装配抛错)')
     assert.equal(profile.interpolate, false, 'L1 段关插值')
     assert.equal(rules.interpolate, false, '律法段关插值(规则正文里的 {{…}} 必须原样保留)')
+    assert.equal(identity.interpolate, false, '身份卡段关插值(用户手写的 {{…}} 原样保留)')
     // L1 段现在恒为 provider(读内存镜像,支持手改热更新):求值一次再断言
     const hostText = typeof profile.text === 'function' ? profile.text() : profile.text
     assert.equal(hostText.includes('{{中文}}'), true, '花括号原样保留')
     assert.equal(typeof rules.text, 'function', '律法段也是 provider:每轮读内存镜像,零文件 I/O')
     assert.equal(rules.text(), '', '没有 active 律法时返回空串(宿主丢掉空段,不留空标题)')
-    assert.ok(agentSections[0].order < 500 && profile.order < 500 && rules.order < 500, '序位在 persona(0)与 plan:policy(500)之间')
-    // 破坏点:把任一序位改成 500+(或让 SOUL 与画像同序位)→ 这里红。
+    assert.equal(typeof identity.text, 'function', '身份卡段也是 provider:每轮读内存镜像')
+    assert.equal(identity.text(), '', '身份卡为空 → 空串(不留空标题)')
+    assert.ok(
+      agentSections[0].order < 500 && profile.order < 500 && rules.order < 500 && identity.order < 500,
+      '序位在 persona(0)与 plan:policy(500)之间',
+    )
+    // 破坏点:把任一序位改成 500+(或让两段同序位)→ 这里红。
+    assert.ok(identity.order < agentSections[0].order, '身份卡(405)先于 SOUL(410)')
     assert.ok(agentSections[0].order < profile.order, 'SOUL(410)先于用户画像(420)')
     assert.ok(profile.order < rules.order, '画像(420)先于行为律法(430)')
   } finally {
