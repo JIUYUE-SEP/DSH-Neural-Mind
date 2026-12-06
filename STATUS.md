@@ -1,7 +1,7 @@
 # neural-mind 当前状态
 
 > **本文是当前状态的唯一事实来源**（覆写式：发布 / 验证 / 里程碑后重写）。
-> 最后更新：2026-12-05（§16 事件模型与整理层落地：记忆单位改成事件、两轮提炼、纯向量单路、行为律法页签、整理层与禁止区间、主题概览；同日 review 收口：配置类模型错误不再烧重试、provider 清单并行/共享请求、隐私披露与下拉体验）
+> 最后更新：2026-12-06（0.1.1 发布：提炼 / 概览可配 DSH 模型、配置类错误不烧重试、清单并行与下拉体验；底层仍是 §16 事件模型与整理层）
 > 现行文档：[README](README.md) · [DESIGN](DESIGN.md) · [NEXT_STEPS](NEXT_STEPS.md) · [CHANGELOG](CHANGELOG.md)
 > 历史发布物与校验和：`bench-results/artifacts/SHA256SUMS`；原始门禁日志已随 2026-11-19 文档重建移除（git 历史可查）。
 
@@ -10,10 +10,10 @@
 | 项 | 值 |
 |---|---|
 | 仓库 | `JIUYUE-SEP/DSH-Neural-Mind`（public，MIT License；2026-11-10 由 `neural-mind` 改名，旧名自动重定向） |
-| 工作树版本 | **0.1.0**——SOUL 写权收缩 + 周回顾融合整篇 + 删除压力门 + OP-0007 七项 + 纯向量单路 + 向量按模型存（存储域 v5：事件模型 + 整理结果域）+ 内置推理与模型下载 + 内核一键安装 + 字面检索 + 注入标注 + 隐私工作区/双后端路由 + 行为律法与整理层 |
-| 最新已发布 | **0.1.0**（2026-12-05，Release [v0.1.0](https://github.com/JIUYUE-SEP/DSH-Neural-Mind/releases/tag/v0.1.0)） |
+| 工作树版本 | **0.1.1**——0.1.0 的全部内容 + 提炼 / 概览可配 DSH 模型、配置类错误不烧重试、清单并行与下拉体验 |
+| 最新已发布 | **0.1.1**（2026-12-06，Release [v0.1.1](https://github.com/JIUYUE-SEP/DSH-Neural-Mind/releases/tag/v0.1.1)） |
 | 发布方式 | git tag + GitHub Release，**不发 npm**；asset = 候选 tarball |
-| 当前主线 | 0.1.0 已发布（2026-12-05）；后续版本发布前跑 `verify:release` |
+| 当前主线 | 0.1.1 已发布（2026-12-06）；后续版本发布前跑 `verify:release` |
 
 ## 一句话
 
@@ -30,7 +30,7 @@
 
 ## 质量现状（全仓数字唯一来源）
 
-2026-12-05 实测（单测、四道门禁、conform / host / shapes / E2E / release-matrix）：
+2026-12-06 实测（单测、四道门禁、conform / host / shapes / E2E / release-matrix）：
 
 | 项目 | 结果 |
 |---|---|
@@ -116,15 +116,15 @@ node tools/check-design.mjs --history # 只查"代码改了、对应设计文档
 
 **为什么回填要 118.9 s**：CPU 上 bge-m3 Q8 约 136 ms/条，743 条即约 101 s，其余是排队与写盘。GPU 上同模型约 13 ms/条（约 10 s 跑完），但本机未启用 GPU（面板「当前推理」显示 CPU）。
 
-## 发布验证（2026-12-05 复测，0.1.0）
+## 发布验证（2026-12-06 复测，0.1.1）
 
 | 步骤 | 结果 | 命令 |
 |---|---|---|
-| 单测 + 四道门禁 | **748/745/3** 全绿 | `npm test` |
+| 单测 + 四道门禁 | **758/755/3** 全绿 | `npm test` |
 | 宿主接缝 | **51/51**（`ui-*` 已按 0.2.3-alpha.2 压缩产物重写，§8.2） | `check-host-compat.mjs`（`DSH_ASAR=A:\deepseek-harness\resources\app.asar`） |
 | 会话形状 | **10/10** | `check-session-shapes.mjs` |
 | 代码与文档一致 | **39 条 / 0 不符** | `check-code-vs-docs.mjs` |
-| 设计同提交纪律 | **漂移 0**（26 个提交，豁免 3） | `check-design.mjs --history --strict` |
+| 设计同提交纪律 | **漂移 0**（3 个提交，豁免 0） | `check-design.mjs --history --strict` |
 | 对话 E2E（隔离 profile） | **26/26**；默认配置冒烟 **28/28** | `e2e-conversation.mjs`（`DSH_E2E_ASAR=…`） |
 | 发布矩阵（tarball → E2E → 升级 smoke → 默认抽取 smoke） | **PASS** | `release-matrix.mjs`（`DSH_ASAR` + `DSH_E2E_ASAR`） |
 

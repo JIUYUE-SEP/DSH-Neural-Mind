@@ -4,14 +4,14 @@
 
 > 版本号于 2026-12-05 重置：先前公开的 0.6.6–0.7.1 已从 GitHub 撤下，版本从 **0.1.0** 重新开始。旧号仅保留在 git 历史与备份里，不再作为发布版本。
 
-## 未发布 / 记忆的模型可配（2026-12-05）
+## 0.1.1（2026-12-06）/ 模型可配与失败语义收口
 
 - 新增 `llm.extract` / `llm.overview` 两项配置（值形如 `provider/model`），在记忆页「配置 → 提炼与概览模型」组里用下拉选，候选来自 DSH 已注册的 provider 与模型（新接口 `llm.listProviders()` + `listModels()`，经 `/neural-mind/api` 的 `llmModels` 只读动作透出）。留空 = 维持原行为：提炼跟随当前会话的模型，概览跟随 DSH 默认模型。
 - **配置优先且独占**：配了就不再走会话请求头 / `agentDefaultModel`。配了但不可用时**直接失败、不回退**——格式不对、provider 不在，以及调用时发现的模型名不存在 / 凭据没配等配置类错误都算：提炼批次留在 pending（不标死信、不烧重试额度，审计 `extract-llm-route-unavailable`），主题概览这批跳过并保留旧版（审计 `curation-overview-skipped` 写明原因）。
 - 解析与判定收在 `lib/llmroute.js`（纯函数）；两轮提炼复用批次开始时解析出的同一路由，第二轮不重新解析。
 - 门禁同步：`check-seams ⑨` 允许宿主 string 字段使用新的 `llmRoute` 编辑器（写回值仍是 `provider/model` 字符串），并进一步要求它只出现在 `llm.*`；§10 账本 66 → 67 项、volatile 35 → 37 项。
 
-### 收口（同日 review 后）
+### 收口（review 后）
 
 - **配置类错误不再烧重试**：`llm.stream` 的 `finish.failure.code` 保留到抛出的错误上；`UNKNOWN_MODEL` / `MISSING_CREDENTIAL` / `MODEL_METADATA_UNAVAILABLE` 由 `outbox.markDeferred` 把批次退回 pending——只改状态、不涨 `retries`、不打死亡证明（死信会连 L0 一起清掉）。超时 / 限流 / 5xx 才走重试额度。
 - **解析不切错 provider**：`parseLlmRoute` 接已注册 provider 列表、按最长前缀消歧，provider id 自带 `/` 也能解析；拿不到清单时退回第一个 `/`。
