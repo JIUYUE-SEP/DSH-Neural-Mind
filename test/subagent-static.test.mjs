@@ -196,12 +196,21 @@ test('四层段的 provider 真的吃到过滤:root 有文本、subagent 空串(
   }
 })
 
-test('律法在三档里都对子代理可见(安全约束);可见才计数,没有律法时不刷 0', () => {
-  // 为什么这条同时锁"计数":registerRules 的计数写在渲染里,而渲染被
-  // `staticSectionVisible(cfg,'rules',context) ? renderText() : ''` 包着(§2.3 要求过滤在计数之前)。
-  // 当前三档的集合**都**含 rules,所以"子代理被过滤 ⇒ 不计数"这一条在枚举口径下走不到;
-  // 能走到的破坏点是"把 rules 从某一档里删掉"——那时子代理拿不到律法,下面的断言先红。
-  // 计数本身仍要盯:空律法段不许刷 `inject.ruleChars=0`。
+test('律法可见性矩阵:三档 + 缺省 + 非法值下都对子代理可见(过滤分支在这套枚举下不可达)', () => {
+  // 复核结论(不要再造场景了):`registerRules` 的 provider 里确实包着
+  // `staticSectionVisible(cfg,'rules',context) ? renderText() : ''`,但三档集合**都**含 rules,
+  // 所以"子代理被过滤 ⇒ 不计数"这条路径在当前 schema 取值下**走不到**。这里只把真正成立的东西钉死:
+  //   · 每一档(含缺省与非法值兜底)子代理都能拿到律法——安全约束不许漏;
+  //   · 有律法才写 `inject.ruleChars`,空律法不刷 0。
+  // 破坏点:把 rules 从任一份集合里删掉 → 下面的"子代理必须拿到律法"先红。
+  for (const value of [undefined, 'rules-only', 'same-mind', 'all', 'unknown-mode', 'constructor']) {
+    assert.equal(
+      staticSectionVisible({ subagentStaticSections: value }, 'rules', SUBAGENT),
+      true,
+      `${String(value)}:子代理必须拿到律法(安全约束)`,
+    )
+  }
+
   const cfg = { subagentStaticSections: 'same-mind', curation: { ruleBudgetChars: 600 } }
   const host = captureCtx()
   const store = { memories: memoryTable() }
@@ -234,6 +243,70 @@ test('律法在三档里都对子代理可见(安全约束);可见才计数,没�
   assert.equal(emptyDef.text(ROOT), '', '没有律法 → 空段')
   assert.deepEqual(emptyCounters, [], '空律法不写计数')
   emptyRules.dispose()
+})
+
+test('非法取值(原型链键)不炸:constructor / __proto__ 等一律按 same-mind 兜底', () => {
+  // 复核缺陷:`SUBAGENT_SECTIONS` 曾是普通对象字面量,配置写 'constructor' / '__proto__'
+  // 会顺原型链取到函数,`set.has` 直接抛 TypeError —— 注入路径每轮崩。
+  for (const value of ['constructor', 'toString', '__proto__', 'hasOwnProperty', 'valueOf', 'same_mind']) {
+    for (const layer of LAYERS) {
+      let visible
+      assert.doesNotThrow(
+        () => { visible = staticSectionVisible({ subagentStaticSections: value }, layer, SUBAGENT) },
+        `${value}/${layer}:不得抛`,
+      )
+      assert.equal(visible, EXPECTED['same-mind'][layer], `${value}/${layer}:按 same-mind 兜底(画像/身份卡不放给子代理)`)
+    }
+  }
+})
+
+test('子代理判据:origin 缺失时用 delegationDepth > 0 兜底;{header:{}} 与深度 0 仍按 root 放行', () => {
+  const cfg = { subagentStaticSections: 'same-mind' }
+  // 宿主明确写了 origin 就以它为准:root 即使带委派深度也按 root 处理
+  assert.equal(
+    staticSectionVisible(cfg, 'profile', { session: { header: { origin: 'root', delegationDepth: 2 } } }),
+    true,
+    'origin=root 优先,不被 delegationDepth 干扰',
+  )
+  // origin 缺失(老派发路径/别的宿主版本)+ 深度 >0:二级判据按子代理过滤
+  const depthOnly = { session: { header: { delegationDepth: 1 } } }
+  assert.equal(staticSectionVisible(cfg, 'profile', depthOnly), false, '没有 origin 但深度 >0 → 按子代理过滤')
+  assert.equal(staticSectionVisible(cfg, 'identity', depthOnly), false, '身份卡同样过滤')
+  assert.equal(staticSectionVisible(cfg, 'soul', depthOnly), true, 'same-mind 下 SOUL 仍可见')
+  assert.equal(staticSectionVisible(cfg, 'rules', depthOnly), true, '律法永远可见')
+  // origin 为 null/空串同样视为"缺失",深度照常生效
+  assert.equal(staticSectionVisible(cfg, 'profile', { session: { header: { origin: null, delegationDepth: 1 } } }), false)
+  assert.equal(staticSectionVisible(cfg, 'profile', { session: { header: { origin: '', delegationDepth: 1 } } }), false)
+  // 深度 0 / 缺失 / 空 header / 连上下文都没有:一律放行(默认可见是安全方向)
+  for (const header of [{}, { delegationDepth: 0 }, { origin: '', delegationDepth: 0 }, { origin: null }]) {
+    assert.equal(
+      staticSectionVisible(cfg, 'profile', { session: { header } }),
+      true,
+      `header=${JSON.stringify(header)} → 放行`,
+    )
+  }
+  assert.equal(staticSectionVisible(cfg, 'identity', undefined), true, '拿不到装配上下文 → 放行')
+})
+
+test('registerIdentity 的 dispose 返回 Promise 并等 fiber 卸完(热重建不会新旧段并存)', async () => {
+  // 任务板复核项:dispose 若 fire-and-forget,`await dispose()` 返回时 fiber 可能还没卸干净,
+  // 热重建装新段时同一作用域会短暂出现两段同名段。
+  let fiberGone = false
+  const ctx = {
+    get: () => undefined,
+    inject: () => ({
+      dispose: async () => {
+        await new Promise((resolve) => { setTimeout(resolve, 20) })
+        fiberGone = true
+      },
+    }),
+    on: () => () => {},
+  }
+  const identity = registerIdentity({ ctx, identity: { renderText: () => 'x' }, cfg: { subagentStaticSections: 'same-mind' } })
+  const pending = identity.dispose()
+  assert.equal(typeof pending?.then, 'function', 'dispose 返回可等待的 Promise')
+  await pending
+  assert.equal(fiberGone, true, 'await 之后 fiber 已卸完(fire-and-forget 时这里还是 false)')
 })
 
 test('rules-only 档:子代理只看律法(SOUL 也停);四层序位 405 < 410 < 420 < 430,都关插值', async () => {

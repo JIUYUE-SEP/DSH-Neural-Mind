@@ -1,7 +1,7 @@
 ---
 id: 14
 title: "使用观测与容量统计"
-verified: 2026-11-24
+verified: 2026-12-06
 code: [lib/usage.js, lib/api/observe.js, lib/logfile.js, lib/globalstate.js, lib/feedback.js]
 ---
 

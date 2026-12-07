@@ -1,6 +1,6 @@
 /**
  * 浏览器半**产物**的宿主契约:把 `lib/client.js` 当字节读出来执行,验证它真的能注册模块、
- * 装配起来、并渲染出记忆控制台(v1.15:8 个页签,默认总览;§16.10.2 新增「律法」)。
+ * 装配起来、并渲染出记忆控制台(v1.15:9 个页签,默认总览;§16.10.2 新增「律法」、§17 新增「身份」)。
  *
  * 这是本轮修掉的那条静默通道的守门用例:宿主 `@deepseek-ai/dsh-client-modules` 用
  * `readFileSync(exports["./client"])` 取件、**不做编译**,所以那个文件必须是自包含
@@ -97,15 +97,17 @@ test('浏览器半产物:lib/client.js 是自包含 bundle,能被宿主原样执
   assert.equal(panelOptions.order, 20, '排在「自动化任务」(10)之后')
   assert.equal(typeof mainComponent, 'function', '记忆控制台组件必须是函数')
 
-  // 渲染:8 个页签都在,默认总览;首屏只挂总览(其余面板懒挂载)
+  // 渲染:9 个页签都在,默认总览;首屏只挂总览(其余面板懒挂载)
   const tree = mainComponent({ t: (key) => key, form })
   const text = JSON.stringify(expand(tree))
-  for (const label of ['navOverview', 'navMemories', 'navRecall', 'navConfig', 'navProfile', 'navSoul', 'navRules', 'navAudit']) {
+  for (const label of ['navOverview', 'navMemories', 'navRecall', 'navConfig', 'navProfile', 'navIdentity', 'navSoul', 'navRules', 'navAudit']) {
     assert.ok(text.includes(label), `渲染树应包含页签 ${label}`)
   }
-  for (const id of ['overview', 'memories', 'recall', 'config', 'profile', 'soul', 'rules', 'audit']) {
+  for (const id of ['overview', 'memories', 'recall', 'config', 'profile', 'identity', 'soul', 'rules', 'audit']) {
     assert.ok(text.includes(`"data-tab":"${id}"`), `页签 ${id} 有 data-tab 标记`)
   }
+  // 只加 label 不加 TABS 时上面两循环也能全绿;页签总数钉死,少一个 / 多一个当场红。
+  assert.equal((text.match(/"data-tab":"/g) ?? []).length, 9, 'TABS 恰好 9 个页签(§17 身份卡)')
   assert.ok(text.includes('mem-page'), '页面外壳类名在')
   assert.ok(text.includes('settings.section') === false, '渲染树里不该混入 slot 名')
 })

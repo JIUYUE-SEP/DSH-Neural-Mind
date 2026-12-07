@@ -13,6 +13,8 @@ import { after, beforeEach, test } from 'node:test'
 import { apply, Config } from '../lib/index.js'
 import { createMemoriesHandlers } from '../lib/api/memories.js'
 import { createObserveHandlers } from '../lib/api/observe.js'
+import { createPersonaHandlers } from '../lib/api/persona.js'
+import { createIdentity } from '../lib/identity.js'
 import { createEmbedRouter } from '../lib/embed-route.js'
 import { createInjectionLog } from '../lib/injectionlog.js'
 import { createSearch } from '../lib/search.js'
@@ -1186,6 +1188,111 @@ test('身份卡段随插件卸载一起卸掉:disposers 里必须是可调用函
     await new Promise((resolve) => setImmediate(resolve)) // dispose 走的是 bestEffort(不阻塞卸载)
     assert.equal(failure, null, '卸载路径不许抛')
     assert.ok(disposed.includes('memory:identity'), '卸载时身份卡段的 fiber.dispose 必须被调到')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('/neural-mind/api identitySave:缺 content / null / 非字符串一律拒绝(漏传字段不得清空整张卡)', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'identity-api-content-'))
+  const file = join(dir, 'IDENTITY.md')
+  await writeFile(file, '原内容\n', 'utf8')
+  try {
+    const booted = await bootConsole({ patch: { identityFile: file } })
+    try {
+      for (const payload of [{}, { content: null }, { content: 42 }, { content: { text: 'x' } }]) {
+        const res = await booted.call({ action: 'identitySave', ...payload })
+        assert.equal(res.ok, false, `${JSON.stringify(payload)} 必须拒绝`)
+        assert.match(res.error, /content 必须是字符串/, '给可行动文案')
+        assert.equal(await readFile(file, 'utf8'), '原内容\n', '文件不变(页面漏传字段不能变成"删除身份卡")')
+      }
+      // 显式空串才是"清空这一层"
+      const cleared = await booted.call({ action: 'identitySave', content: '' })
+      assert.equal(cleared.ok, true)
+      assert.equal(await readFile(file, 'utf8'), '')
+    } finally {
+      await booted.fake.dispose()
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('/neural-mind/api identitySave:identityFile 非法("~")时拒绝,不写回退的默认路径', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'identity-api-badpath-'))
+  const previousHome = process.env.DSH_HOME
+  // 默认路径落进临时目录:即便防线失守,也不会碰这台机器真实的 $DSH_HOME/IDENTITY.md。
+  process.env.DSH_HOME = dir
+  try {
+    const booted = await bootConsole({ patch: { identityFile: '~' } })
+    try {
+      const snap = await booted.call({ action: 'identity' })
+      assert.equal(snap.ok, false, '快照明确报路径非法')
+      const saved = await booted.call({ action: 'identitySave', content: '不该写进默认路径' })
+      assert.equal(saved.ok, false, '非法路径必须拒绝保存(否则用户不知道内容写到了哪)')
+      assert.match(saved.error, /路径非法/)
+      const defaultFileExists = await readFile(join(dir, 'IDENTITY.md'), 'utf8')
+        .then(() => true, (error) => (error?.code === 'ENOENT' ? false : true))
+      assert.equal(defaultFileExists, false, '没有写进回退的默认路径')
+    } finally {
+      await booted.fake.dispose()
+    }
+  } finally {
+    if (previousHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previousHome
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('/neural-mind/api identity:源文件 25k → 快照截断到 20k 并标 truncated;保存被拒(防截断写回丢尾部)', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'identity-api-25k-'))
+  const file = join(dir, 'IDENTITY.md')
+  await writeFile(file, 'x'.repeat(25_000), 'utf8')
+  try {
+    const booted = await bootConsole({ patch: { identityFile: file } })
+    try {
+      const snap = await booted.call({ action: 'identity' })
+      assert.equal(snap.ok, true, JSON.stringify(snap))
+      assert.equal(snap.truncated, true, '超过预览上限要标记(页面据此禁用保存)')
+      assert.equal(snap.content.length, 20_000, '只下发前 20000 字符')
+      assert.equal(snap.chars, 25_000, 'chars 仍是源文件全长(页面显示"还有多少没显示")')
+
+      const saved = await booted.call({ action: 'identitySave', content: '短内容' })
+      assert.equal(saved.ok, false, '源文件超预览上限时必须拒绝保存')
+      assert.match(saved.error, /超过预览上限/, '文案说清为什么拒绝')
+      assert.match(saved.error, /精简|直接编辑文件/, '给出可行动的下一步')
+      assert.equal((await readFile(file, 'utf8')).length, 25_000, '源文件未被改写(尾部内容不会永久丢失)')
+    } finally {
+      await booted.fake.dispose()
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('identity 快照:maxChars / pollSeconds 回显运行时归一化值(不是配置原样)', async () => {
+  // 直接装配处理器(不 boot 插件):插件 schema 会拒绝越界值,这里用直接调用方模拟
+  // "旧配置/直接装配"传进来的越界值,页面显示的数必须与真正生效的数一致。
+  const dir = await mkdtemp(join(tmpdir(), 'identity-api-normalize-'))
+  const file = join(dir, 'IDENTITY.md')
+  const cfg = { identityFile: file, identityMaxChars: 50_000, identityPollSeconds: 0 }
+  try {
+    const identity = createIdentity({ cfg, logger: { info: () => {} }, env: {} })
+    assert.equal(identity.maxChars, 20_000, '运行时上限夹到硬顶')
+    assert.equal(identity.pollSeconds, 1, '运行时轮询夹到 1 秒')
+    const handlers = createPersonaHandlers({
+      cfg,
+      store: null,
+      search: null,
+      audit: { write: async () => {} },
+      soul: undefined,
+      profile: undefined,
+      identity,
+    })
+    const snap = await handlers.identitySnapshot()
+    assert.equal(snap.ok, true, JSON.stringify(snap))
+    assert.equal(snap.maxChars, 20_000, '页面看到的上限 = 真正生效的上限')
+    assert.equal(snap.pollSeconds, 1, '页面看到的轮询间隔 = 真正生效的间隔')
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

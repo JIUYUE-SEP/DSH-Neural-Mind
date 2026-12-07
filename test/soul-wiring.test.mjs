@@ -240,8 +240,148 @@ test('提示词段:四段都关掉变量插值,且序位落在官方未占用的
   }
 })
 
-test('行为律法段:只有 active 常驻;staged 不注入;超预算时标未常驻条数(§16.10.3)', async () => {
+/**
+ * 真实接线的子代理可见性(§4.6):用 apply 装配出的**真实** hostSections / agentSections 求值,
+ * 而不是直接调 register*。这样 `lib/index.js` 里少传 `cfg` 时(复核变异 M2/M21 都曾是全绿)
+ * 这里会红:段拿不到 cfg 就退回"全部可见",subagent 断言立刻失效。
+ */
+function activeRule(id, content) {
+  return {
+    id, content, kind: 'rule', source: 'assistant', stagedBy: 'model', importance: 6, confidence: 0.7,
+    eventTime: '2026-12-01T00:00:00.000Z', workspaceId: '(unknown)', sessionId: 's-rule', evidence: [],
+    status: 'active', createdAt: '2026-12-01T00:00:00.000Z',
+  }
+}
+
+const ROOT_CTX = { session: { header: { origin: 'root' } } }
+const SUBAGENT_CTX = { session: { header: { origin: 'subagent' } } }
+
+/** 启动一个带"有内容的三层 + 一条律法"的真实插件,返回可求值的段与清理函数。 */
+async function bootFourSections(config) {
   const dir = await makeDir()
+  await writeFile(join(dir, 'SOUL.md'), '我谨慎,先验证再下结论。\n', 'utf8')
+  await writeFile(join(dir, 'profile.md'), '用户偏好:先给结论。\n', 'utf8')
+  await writeFile(join(dir, 'IDENTITY.md'), '我叫小北,外号北北。\n', 'utf8')
+  const hostSections = []
+  const agentSections = []
+  const fake = bootPlugin({
+    services: {
+      agents: { list: () => [] },
+      systemPrompt: { section: (def) => { hostSections.push(def); return () => {} } },
+    },
+    config: {
+      soulFile: join(dir, 'SOUL.md'),
+      profileFile: join(dir, 'profile.md'),
+      identityFile: join(dir, 'IDENTITY.md'),
+      extractEnabled: false,
+      ...config,
+    },
+  })
+  const agent = makeAgent('a-real', { sections: agentSections, disposed: [] })
+  const ready = await waitFor(async () => {
+    fake.emit('agent/created', { agent })
+    return hostSections.length === 3 && agentSections.length === 1
+  })
+  const cleanup = async () => {
+    await fake.dispose()
+    await rm(dir, { recursive: true, force: true })
+  }
+  if (!ready) {
+    await cleanup()
+    throw new Error(`真实接线未就绪:hostSections=${hostSections.length} agentSections=${agentSections.length}`)
+  }
+  await fake.tables.memories.put('m_rule_real', activeRule('m_rule_real', '提交前先跑全量测试'))
+  const byName = (name) => hostSections.find((def) => def.name === name)
+  return {
+    cleanup,
+    profile: byName('memory:profile'),
+    identity: byName('memory:identity'),
+    rules: byName('memory:rules'),
+    soul: agentSections[0],
+  }
+}
+
+test('真实接线:默认 same-mind 下 root 四层全见、子代理只剩律法 + SOUL(画像与身份卡为空)', async () => {
+  const s = await bootFourSections({})
+  try {
+    // root:四层都有真实内容(否则"子代理为空"可能只是两层都空,断言恒真)
+    assert.match(s.profile.text(ROOT_CTX), /用户偏好:先给结论/, 'root 画像')
+    assert.match(s.identity.text(ROOT_CTX), /我叫小北/, 'root 身份卡')
+    assert.match(s.soul.text(ROOT_CTX), /我谨慎/, 'root SOUL')
+    assert.match(s.rules.text(ROOT_CTX), /提交前先跑全量测试/, 'root 律法')
+
+    // 子代理:默认 same-mind —— 律法(安全约束)与 SOUL(同一颗心)照常,用户画像与身份卡不给
+    assert.equal(s.profile.text(SUBAGENT_CTX), '', '子代理不拿用户画像(隐私面默认不进)')
+    assert.equal(s.identity.text(SUBAGENT_CTX), '', '子代理不拿身份卡')
+    assert.match(s.soul.text(SUBAGENT_CTX), /我谨慎/, 'same-mind:子代理仍拿 SOUL')
+    assert.match(s.rules.text(SUBAGENT_CTX), /提交前先跑全量测试/, '子代理必须拿律法')
+  } finally {
+    await s.cleanup()
+  }
+})
+
+test('真实接线:rules-only 档子代理不拿 SOUL;all 档画像与身份卡对子代理放行(接线漏传 cfg 即红)', async () => {
+  // rules-only:index.js 的 registerSoul 少传 cfg 时,soul 会退回"全部可见",这里红。
+  const strict = await bootFourSections({ subagentStaticSections: 'rules-only' })
+  try {
+    assert.match(strict.soul.text(ROOT_CTX), /我谨慎/, 'root 照常拿 SOUL')
+    assert.equal(strict.soul.text(SUBAGENT_CTX), '', 'rules-only:子代理连 SOUL 都不拿')
+    assert.equal(strict.profile.text(SUBAGENT_CTX), '')
+    assert.equal(strict.identity.text(SUBAGENT_CTX), '')
+    assert.match(strict.rules.text(SUBAGENT_CTX), /提交前先跑全量测试/)
+  } finally {
+    await strict.cleanup()
+  }
+
+  // all:index.js 的 registerProfile / registerIdentity 少传 cfg 时,它们会退回 same-mind,这里红。
+  const everything = await bootFourSections({ subagentStaticSections: 'all' })
+  try {
+    assert.match(everything.profile.text(SUBAGENT_CTX), /用户偏好:先给结论/, 'all:画像进子代理(明示的隐私取舍)')
+    assert.match(everything.identity.text(SUBAGENT_CTX), /我叫小北/, 'all:身份卡进子代理')
+    assert.match(everything.soul.text(SUBAGENT_CTX), /我谨慎/)
+    assert.match(everything.rules.text(SUBAGENT_CTX), /提交前先跑全量测试/)
+  } finally {
+    await everything.cleanup()
+  }
+})
+
+test('pre-step 轮询接线:外部手改身份卡 → 下一轮装配拿到新内容(删掉 inject.js 的轮询即红)', async () => {
+  const dir = await makeDir()
+  const identityFile = join(dir, 'IDENTITY.md')
+  await writeFile(identityFile, '旧名字\n', 'utf8')
+  const hostSections = []
+  const fake = bootPlugin({
+    services: {
+      agents: { list: () => [] },
+      systemPrompt: { section: (def) => { hostSections.push(def); return () => {} } },
+    },
+    config: { soulFile: join(dir, 'SOUL.md'), identityFile, extractEnabled: false },
+  })
+  try {
+    assert.ok(await waitFor(() => hostSections.some((def) => def.name === 'memory:identity')), '身份卡段已注册')
+    const identityDef = hostSections.find((def) => def.name === 'memory:identity')
+    assert.match(identityDef.text(ROOT_CTX), /旧名字/, '启动读到第一版')
+
+    await writeFile(identityFile, '外号:北北\n', 'utf8')
+    // 装配只读内存镜像:不跑 pre-step 之前,手改不进段
+    assert.match(identityDef.text(ROOT_CTX), /旧名字/, '装配期零 I/O:未轮询前镜像不动')
+
+    await fake.runPreStep({
+      agent: { session: fakeSession('s-ident-poll') },
+      messages: [{ source: { kind: 'user' }, content: [{ type: 'text', text: '在吗' }] }],
+      step: 1,
+    })
+    assert.ok(
+      await waitFor(() => identityDef.text(ROOT_CTX).includes('北北')),
+      'pre-step 的身份卡轮询把外部手改捞进镜像(装配先于 pre-step,下一轮生效)',
+    )
+  } finally {
+    await fake.dispose()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('行为律法段:只有 active 常驻;staged 不注入;超预算时标未常驻条数(§16.10.3)', async () => {  const dir = await makeDir()
   const hostSections = []
   const fake = bootPlugin({
     services: {

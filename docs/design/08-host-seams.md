@@ -1,7 +1,7 @@
 ---
 id: 8
 title: "DSH 接缝映射 v2.0(已对照宿主发行版源码逐条核实;v2.0 基线 0.2.0-rc.1,现行认证基线 0.2.3-alpha.2 / build ffe65ce6c62e)"
-verified: 2026-12-05
+verified: 2026-12-06
 code: [lib/index.js]
 ---
 

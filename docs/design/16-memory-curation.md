@@ -1,7 +1,7 @@
 ---
 id: 16
 title: "记忆整理:事件、未决与行为律法"
-verified: 2026-11-29
+verified: 2026-12-06
 code: [lib/curate.js, lib/curate-topic.js, lib/curate-digest.js, lib/curate-rule.js, lib/curate-schedule.js, lib/hidden-ranges.js]
 ---
 

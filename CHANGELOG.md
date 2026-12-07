@@ -8,8 +8,9 @@
 
 - 新增「身份卡」层（§17）：`$DSH_HOME/IDENTITY.md`（`identityFile` 可改）放 agent 这一侧的称呼事实（名字 / 外号 / 自称），作为宿主层 `memory:identity` 段（order 405，SOUL 之前）每轮固定注入。用户手写、agent 只读；空文件即关闭；不做版本历史，也没有写入工具。
 - 保存过密钥 / 注入特征 / 长度三关，原子写 + 内存镜像 + 提交栅栏（读盘跨保存不覆盖新内容）；超长注入截断并标记；直接手改文件是受支持入口、绕过三关（与 SOUL / 画像同一边界）。新增配置 `identityFile` / `identityMaxChars`（默认 2000）/ `identityPollSeconds`（默认 5）。
-- 新增子代理静态层可见性（§4.6）：`subagentStaticSections` 三选一 `rules-only` / `same-mind`（默认）/ `all`，按 `session.header.origin === 'subagent'` 过滤四层静态段。**行为变更**：默认 `same-mind` 下子代理看行为律法与 SOUL，不再看用户画像；身份卡也只给主会话。`all` 会把画像与身份卡一并给子代理，是明示的隐私取舍；`complete: true` 人设照旧压掉所有插件段。
-- 记忆页新增「身份」页签（画像与 SOUL 之间）；配置页新增 identity 组与注入组的子代理可见性下拉；`lib/client.js` 重建（510,343 字节）。
+- 新增子代理静态层可见性（§4.6）：`subagentStaticSections` 三选一 `rules-only` / `same-mind`（默认）/ `all`，按会话来源过滤四个静态层段。**行为变更**：默认 `same-mind` 下，子代理的**新装配段**只含行为律法与 SOUL，画像与身份卡不自动注入。**边界**：这是默认可见性、不是访问控制；fork seed / 已有会话 / 已提交的 `system` / `message` 不追溯（fork seed 是 DSH 上游问题），子代理有文件 / 网络能力时仍可自行读 `$DSH_HOME/IDENTITY.md`、调本机 API（无 `Origin` 的非浏览器调用放行）。`all` 会把画像与身份卡也给子代理，是明示的隐私取舍；`complete: true` 人设照旧压掉所有插件段（含行为律法）。
+- 复核收口（2026-12-07）：身份卡读写跟随符号链接（不把链接替换成普通文件）；外部手改的变更判定按归一化文本（只换行尾不算变更）；`identitySave` 拒绝非法 `identityFile`、非字符串 `content` 与源文件超过 20,000 字符；`identityMaxChars` 限定 1–20000；配置了非空路径却缺文件时留 `identity-file-missing`；子代理判据在 `origin` 缺失时补 `delegationDepth > 0`，判断不了时 fail-open。
+- 记忆页新增「身份」页签（画像与 SOUL 之间）；配置页新增 identity 组与注入组的子代理可见性下拉；`lib/client.js` 重建（514,236 字节）。
 - 文档与门禁：新增 §17 并更新 §4.6 / §10（顶层 71 项、volatile 41 项）/ §8 / DESIGN 索引；`check-code-vs-docs` 的页签检查补到 9 项、§4.1 画像 provider 正则适配带 `context` 的函数；README / AGENTS / STATUS 同步。
 
 ## 0.1.1（2026-12-06）/ 模型可配与失败语义收口

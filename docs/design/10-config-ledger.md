@@ -1,7 +1,7 @@
 ---
 id: 10
 title: "配置项清单(Schemastery schema,可调不许硬编码)"
-verified: 2026-11-25
+verified: 2026-12-06
 code: [lib/config.js]
 ---
 
@@ -15,7 +15,7 @@ code: [lib/config.js]
 
 **暴露分层（v1.8；v1.9 增 SOUL 两项；固定 global 后删 `scope`）**：schema **顶层 71 项**（2026-11-24 删 `bm25` 整块后由 71 项变 70 项；2026-12-03 §16 删 `lessonResidentItems` / `residentLineChars` / `pastStateDays` / `pastEpisodeDays` / `extractMaxFacts`、新增 `curation` 块后实测 66 项；2026-12-05 增 `llm` 块后实测 67 项；2026-12-06 增身份卡与子代理可见性 4 项后实测 71 项），但给用户看的只分两层。**常用层 12 项**——第一次用时的引导与 README 只讲这些:`disabledWorkspaces`、`autoRecall`、`privateWorkspaces`、`sensitiveNoCross`、`semanticSearch`（开关+模型）、`extractEnabled`、`injectMaxChars`、`toolOutputOverrides`、`openingDigest`、`profileFile`、`soulEnabled`、`soulSelfEditEnabled`（v1.14 增前两项);其余全部标"高级"。只给新用户看这 12 项，是因为它们直接回答"记不记、带不带、放哪、要不要藏"，一句一行就够；一上来摆 71 个开关，人只会挑错那几个。高级层的默认值是按"大多数场景都能直接用"定的起点，不读文档、原样用也不会出事，真要改再查对应那一行。`llm` 两项虽属高级层（不进新用户引导），但它们在记忆页「提炼与概览模型」组里是最显眼的两个下拉——"用哪个模型跑记忆"不该逼人去翻 YAML。
 
-> **v1.10 补：两套划分别混**。「常用 / 高级」是**文档和引导里"讲不讲"**的分层（第一次用时的引导与 README 只讲常用层）；另一套是"哪些能直接在记忆页的设置卡里改"，由 `.volatile` 决定，0.7.0 起共 **41 项**（配置卡 39 + SOUL 卡 2；2026-11-25 「本地模型」组一次带进 6 项；2026-12-03 增 `curation.ruleBudgetChars`；2026-12-05 「提炼与概览模型」组带进 `llm.extract` / `llm.overview` 两项；2026-12-06 身份卡三项 + `subagentStaticSections` 进配置卡）。两套不重合，双向都有差集：`injectMaxItems` / `excerptChars` / `profilePollSeconds` 等标了 volatile，但属高级层（设置页能改，文档不展开）；`openingDigest` 是**常用层里唯一没标 volatile 的一项**。
+> **v1.10 补：两套划分别混**。「常用 / 高级」是**文档和引导里"讲不讲"**的分层（第一次用时的引导与 README 只讲常用层）；另一套是"哪些能直接在记忆页的设置卡里改"，由 `.volatile` 决定；0.7.0 起沿用这个机制，**2026-12-06 起共 41 项**（配置卡 39 + SOUL 卡 2；2026-11-25 「本地模型」组一次带进 6 项；2026-12-03 增 `curation.ruleBudgetChars`；2026-12-05 「提炼与概览模型」组带进 `llm.extract` / `llm.overview` 两项；2026-12-06 身份卡三项 + `subagentStaticSections` 进配置卡）。两套不重合，双向都有差集：`injectMaxItems` / `excerptChars` / `profilePollSeconds` 等标了 volatile，但属高级层（设置页能改，文档不展开）；`openingDigest` 是**常用层里唯一没标 volatile 的一项**。
 
 `openingDigest` 只能改 profile 的 `cordis.patch.yml`，一改整个插件要重挂载——它没进设置页，是当初排设置页分组时就定下的取舍，不是这一轮适配引入的。要把它收进设置页，得同时补设置页分组、界面文案与 README 表，属功能改动，记在这里待定。机械对账这边：`check-seams` ③ 守"设置页要改的字段宿主认不认"，⑦ 守"宿主认改的字段设置页给不给改"。
 
@@ -41,8 +41,9 @@ code: [lib/config.js]
   autoRecall: boolean                  // 默认 true(v1.14):自动带记忆进上下文的总开关;false = 不自动带,
                                        // 但照常写记忆;手动 memory_recall 工具不受影响(画像/身份卡/SOUL 这类每轮必带的固定内容不属"自动带")
   subagentStaticSections: 'rules-only' | 'same-mind' | 'all'  // 高级:默认 'same-mind':子代理继承哪些静态层——
-                                       // rules-only=只看行为律法;same-mind=律法+SOUL;all=四层全给(含用户画像与身份卡,属明示的隐私取舍)。
-                                       // 按 session.header.origin==='subagent' 过滤,主会话四层全给(§4.6、§17.6)
+                                       // rules-only=只看行为律法;same-mind=律法+SOUL;all=四个静态层全给(含用户画像与身份卡,属明示的隐私取舍)。
+                                       // 按 session.header.origin==='subagent' 过滤;origin 缺失时用 delegationDepth>0 兜底,
+                                       // 会话上下文缺失则 fail-open 按主会话放行;只影响新装配段,不是访问控制(§4.6、§17.6)
   inlineBudgetMs: number               // 默认 300:每轮为了找记忆最多多等 300 毫秒,超了这轮就不等了
   openingDigest: boolean               // 默认 false(v1.13 改;旧默认 true):一条有用的都没搜到时,也会把近期动态带进来——这属于不该带的;默认关,想要"主动记挂"再打开
   openingDigestDays: number            // 默认 7:往前看几天;这个项目本地至少 3 条才启用
@@ -160,11 +161,12 @@ code: [lib/config.js]
   // ── 身份卡(§17;用户手写,agent 只读,每轮固定注入)──
   identityFile: string                   // 高级:默认 '':身份卡文件路径;空 = $DSH_HOME/IDENTITY.md;
                                          //   支持 ~/… 展开;**光写 "~" 非法**(指家目录):启动时拒绝该取值、
-                                         //   退回默认并留 stderr + 审计 identity-path-rejected(§17)
-  identityMaxChars: number               // 高级:默认 2000:身份卡写入与注入上限
-                                         //   (写入超限拒绝;注入超长截断并留"(已截断:超过 identityMaxChars=N)"标记;§17)
+                                         //   退回默认并留 stderr + 审计 identity-path-rejected;
+                                         //   配了非空路径却找不到文件 → 首次留 stderr + 审计 identity-file-missing(§17)
+  identityMaxChars: number               // 高级:默认 2000:身份卡写入与注入上限,范围 1–20000;
+                                         //   (写入超限拒绝;注入超长截断并留"(已截断:超过 identityMaxChars=N)"标记;与页面预览上限同一个数;§17)
   identityPollSeconds: number            // 高级:默认 5:多久查一次身份卡文件有没有被外部手改
-                                         //   (按内容逐字比对,不看修改时间;§17)
+                                         //   (按归一化内容逐字比对,不看修改时间;§17)
 
   // ── SOUL 自我设定(§4.4;人格层,agent 只能提议、不能直接落笔)──
   soulEnabled: boolean                   // 常用:默认 true,SOUL 层总开关(每轮必带的 SOUL 文本 + agent 提议通道);

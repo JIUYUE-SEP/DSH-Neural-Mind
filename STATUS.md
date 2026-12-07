@@ -1,7 +1,7 @@
 # neural-mind 当前状态
 
 > **本文是当前状态的唯一事实来源**（覆写式：发布 / 验证 / 里程碑后重写）。
-> 最后更新：2026-12-06（工作树：身份卡层 + 子代理静态层可见性，未发布；0.1.1 已发布）
+> 最后更新：2026-12-07（工作树：身份卡层 + 子代理静态层可见性；复核收口后，未发布；0.1.1 已发布）
 > 现行文档：[README](README.md) · [DESIGN](DESIGN.md) · [NEXT_STEPS](NEXT_STEPS.md) · [CHANGELOG](CHANGELOG.md)
 > 历史发布物与校验和：`bench-results/artifacts/SHA256SUMS`；原始门禁日志已随 2026-11-19 文档重建移除（git 历史可查）。
 
@@ -25,25 +25,25 @@
 - 每轮 step 1 检索并注入相关记忆；**检索是纯向量单路，需要可用的 embedding 端点，没有向量路就不召回**（写记忆、管理、按 id 的 recall 照常）；
 - 工具 `memory_remember` / `memory_recall` / `memory_forget` / `soul_propose`；
 - 身份卡：`$DSH_HOME/IDENTITY.md` 放名字 / 外号 / 自称，每轮固定注入；用户手写、agent 只读；记忆页「身份」页签；
-- 子代理静态层可见性 `subagentStaticSections`（默认 `same-mind`：律法 + SOUL；画像与身份卡 root-only）；
+- 子代理静态层可见性 `subagentStaticSections`（默认 `same-mind`：律法 + SOUL；画像与身份卡默认不自动注入子代理的**新装配段**）。这是默认可见性、**不是访问控制**：fork seed / 已有会话 / 已提交的 system/message 不追溯，子代理有文件 / 网络能力时仍可读 `$DSH_HOME/IDENTITY.md`、调本机 API（API 无 `Origin` 也放行）；
 - 主侧栏「记忆」→ 9 页签记忆控制台（总览 / 记忆 / 召回 / 配置 / 画像 / 身份 / SOUL / 律法 / 审计），总览含主题概览卡；
 - 隐私：`privateWorkspaces` 只进不出；sensitive 标记默认不自动产生，打开 `sensitiveNoCross` 后才做跨域拦截；密钥形态拒收；
 - 使用观测：注入 / 跳过 / 提炼 / 召回计数与注入质量元数据按天落盘（独立域 `neural_mind_usage`），只记录、不改变注入结果。
 
 ## 质量现状（全仓数字唯一来源）
 
-2026-12-06 工作树实测（单测、四道门禁、conform / host / shapes）；E2E 与 release-matrix 沿用 2026-12-05 结果，本次未重跑：
+2026-12-07 工作树实测（单测、四道门禁、conform / host / shapes）；E2E 与 release-matrix 沿用 2026-12-05 结果，本次未重跑：
 
 | 项目 | 结果 |
 |---|---|
-| 单测（逐文件 `node --test --test-isolation=none`，沙箱不能按文件 spawn） | **790 测试 / 787 通过 / 0 失败 / 3 跳过**（64 个测试文件） |
+| 单测（逐文件 `node --test --test-isolation=none`，沙箱不能按文件 spawn） | **817 测试 / 813 通过 / 0 失败 / 4 跳过**（64 个测试文件） |
 | `check:ledger` | §10 配置账本 **顶层 71/71**，零差异（`semanticSearch` 子项 16、`curation` 子项 4、`llm` 子项 2） |
-| `check:seams` | **12 项**（volatile 41 双侧闭合；bundle 510,343 B） |
+| `check:seams` | **12 项**（volatile 41 双侧闭合；bundle 514,236 B） |
 | `check:design` | **11 份设计文档 / 索引 12 行 / 代码归属 71 条**：front-matter 与索引双向一致；漂移检查（P1）走 `verify:release --strict` |
 | `check:ops` | **0 份定稿计划 / 当前操作 0（上限 1）/ 排队 0 / 完成登记 0**（2026-11-19 文档重建后队列清空） |
 | `check:conform` | **39 条 / 0 不符**（强 17 · 弱 22） |
 | `check:host` | **51/51**（本机 DSH Desktop 0.2.3-alpha.2；9 条 `ui-*` 已按压缩产物重写，§8.2） |
-| `check:shapes` | **10/10**（本机 0.2.3-alpha.2 的 `app.asar.unpacked` 布局，2026-12-05 实测） |
+| `check:shapes` | **10/10**（本机 0.2.3-alpha.2 的 `app.asar.unpacked` 布局，2026-12-07 实测） |
 | E2E / 发版矩阵 | **E2E 26/26 + default-smoke 28/28 + N1 长驻提炼 PASS + 升级 smoke PASS（§16.14 清库契约）+ `release-matrix` PASS**（2026-12-05） |
 
 ## 验证与复现
@@ -57,8 +57,8 @@ node tools/check-design.mjs --history # 只查"代码改了、对应设计文档
 
 - **沙箱里跑单文件**用 `node --test --test-isolation=none test/<file>.test.mjs`（不加会 `spawn EPERM`）；全量单测在当前 Windows 沙箱里**逐文件**跑（一次性传 `test/*.test.mjs` 会在 spawn 阶段 EPERM；全部塞进 `--test-isolation=none` 又会串味）。
 - `check:host` 自动探测本机 DSH 安装位置；探测不到时用 `$env:DSH_ASAR` 指向 `app.asar`。
-- 3 项 skip 都有判据：建 symlink 需开发者模式（2 项，探测而非猜平台）、sidecar 看门狗依赖 POSIX shell（Windows 1 项，显式 SKIP）。
-- **本机验证边界（2026-12-06 复核）**：逐文件单测 64/64、四道门禁、conform / host（51/51）/ shapes（10/10）全绿；`npm test` 的一次性 spawn 形态在当前 Windows 沙箱被 EPERM 挡住，改用逐文件跑。E2E、升级 smoke 与 `release-matrix` 本次未重跑（2026-12-05 的通过记录见上表）。
+- 4 项 skip 都有判据：建 symlink 需开发者模式（3 项，探测而非猜平台）、sidecar 看门狗依赖 POSIX shell（Windows 1 项，显式 SKIP）。
+- **本机验证边界（2026-12-07 复核）**：逐文件单测 64/64、四道门禁、conform / host（51/51）/ shapes（10/10）全绿；`npm test` 的一次性 spawn 形态在当前 Windows 沙箱被 EPERM 挡住，改用逐文件跑。E2E、升级 smoke 与 `release-matrix` 本次未重跑（2026-12-05 的通过记录见上表）。
 
 ## 安装与启用
 
@@ -123,8 +123,8 @@ node tools/check-design.mjs --history # 只查"代码改了、对应设计文档
 
 | 步骤 | 结果 | 命令 |
 |---|---|---|
-| 单测 + 四道门禁 | **758/755/3** 全绿 | `npm test` |
-| 宿主接缝 | **51/51**（`ui-*` 已按 0.2.3-alpha.2 压缩产物重写，§8.2） | `check-host-compat.mjs`（`DSH_ASAR=A:\deepseek-harness\resources\app.asar`） |
+| 单测 + 四道门禁 | **758/755/3** 全绿（**0.1.1 发布时历史快照**；当前工作树数字见上表） | `npm test` |
+| 宿主接缝 | **51/51**（`ui-*` 已按 0.2.3-alpha.2 压缩产物重写，§8.2） | `check-host-compat.mjs`（`DSH_ASAR=<本机 app.asar 路径>`） |
 | 会话形状 | **10/10** | `check-session-shapes.mjs` |
 | 代码与文档一致 | **39 条 / 0 不符** | `check-code-vs-docs.mjs` |
 | 设计同提交纪律 | **漂移 0**（3 个提交，豁免 0） | `check-design.mjs --history --strict` |

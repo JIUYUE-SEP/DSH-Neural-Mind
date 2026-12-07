@@ -1019,6 +1019,11 @@ test('身份卡:改动出现脏标记,重新加载被禁用,放弃修改回到�
     assert.ok(texts.includes('identityDirty'), '改过 → 脏标记')
     assert.equal(buttonByText(tree, 'identityReload').props.disabled, true, '有未保存修改时禁止重载')
     assert.equal(buttonByText(tree, 'identityReload').props.title, 'identityReloadBlocked', '给出禁止重载的原因')
+    // 禁用原因不能只藏在 title 里:键盘 / 读屏 / 触屏用户看不到悬停提示。
+    const visibleWhy = collectByProp(tree, 'data-hint')
+      .find((node) => node.props['data-hint'] === 'reload-blocked')
+    assert.ok(visibleWhy !== undefined, '禁用原因有可见文本')
+    assert.ok(collectText(visibleWhy).includes('identityReloadBlocked'), '可见文本就是禁止重载的原因')
     assert.notEqual(buttonByText(tree, 'identitySave').props.disabled, true, '有修改 → 可保存')
     assert.ok(findByText(tree, 'identityUndo').length > 0, '提供放弃修改入口')
 
@@ -1121,7 +1126,7 @@ test('身份卡:文件被截断时保存禁用(防截断写回),草稿超上限�
     collectByProp(tree, 'spellCheck')[0].props.onChange({ target: { value: '精简后的草稿' } })
     tree = panel.render()
     assert.equal(buttonByText(tree, 'identitySave').props.disabled, true,
-      '源文件被截断 → 即使有改动也禁用保存(后端同样拒绝截断写回)')
+      '源文件被截断 → 即使有改动也禁用保存(防把截断预览写回、丢掉文件尾部)')
 
     collectByProp(tree, 'spellCheck')[0].props.onChange({ target: { value: 'x'.repeat(2001) } })
     tree = panel.render()
@@ -1180,5 +1185,255 @@ test('身份卡:英文界面不出现中文(文案全部走词典)', async () =>
     assert.ok(texts.includes(enPersona.identityFootHint), '底部提示来自英文词典')
   } finally {
     panel.restore()
+  }
+})
+
+/**
+ * identity 请求的可控闸门:前 after 次正常返回,之后挂起,由测试 `gates[i](响应体)` 放行。
+ * makeFetchRouter 会把 Promise 原样交给 api() 的 `res.json()`,所以放行的值就是响应体。
+ */
+function gateIdentity(after = 1) {
+  const gates = []
+  let n = 0
+  return {
+    gates,
+    payload: () => {
+      n += 1
+      if (n <= after) return identityFixture()
+      return new Promise((resolve) => gates.push(resolve))
+    },
+  }
+}
+
+test('身份卡:保存后自动刷新挂起期间继续输入,不被 reload 结果覆盖', async () => {
+  // 复核 R2:save 成功 → reload 未回时用户继续输入;旧实现 reload 回填草稿直接丢字。
+  const g = gateIdentity(1)
+  const NEXT = '保存后的内容\n'
+  const panel = await mountPanel('identity-card', 'IdentityCard', {
+    payloads: { identity: g.payload, identitySave: { ok: true, chars: NEXT.length } },
+  })
+  try {
+    let tree = panel.render()
+    collectByProp(tree, 'spellCheck')[0].props.onChange({ target: { value: NEXT } })
+    tree = panel.render()
+    buttonByText(tree, 'identitySave').props.onClick()
+    await panel.harness.settle(2)
+    assert.equal(g.gates.length, 1, '保存后的自动刷新还挂在盘上')
+
+    // reload 仍在飞:用户继续输入(真实界面此时编辑器 disabled,程序化路径同样不能被覆盖)。
+    tree = panel.render()
+    collectByProp(tree, 'spellCheck')[0].props.onChange({ target: { value: NEXT + '追加' } })
+    g.gates[0](identityFixture({ content: NEXT, chars: NEXT.length }))
+    await panel.harness.settle(4)
+    tree = panel.render()
+    assert.equal(collectByProp(tree, 'spellCheck')[0].props.value, NEXT + '追加',
+      '刷新结果不得覆盖挂起期间的新输入')
+    assert.ok(collectText(tree).includes('identityDirty'), '新输入仍算未保存')
+    assert.notEqual(buttonByText(tree, 'identitySave').props.disabled, true, '新输入可以继续保存')
+  } finally {
+    panel.restore()
+  }
+})
+
+test('身份卡:两次 reload 乱序返回,只认最新一次(旧响应不回退)', async () => {
+  // 复核 R3/ooo:先发的 reload 后到,旧快照不能把新快照顶回去。
+  const gates = []
+  let n = 0
+  const identity = () => {
+    n += 1
+    return n === 1 ? identityFixture() : new Promise((resolve) => gates.push(resolve))
+  }
+  const panel = await mountPanel('identity-card', 'IdentityCard', { payloads: { identity } })
+  try {
+    let tree = panel.render()
+    buttonByText(tree, 'identityReload').props.onClick()
+    buttonByText(tree, 'identityReload').props.onClick()
+    assert.equal(gates.length, 2, '两次 reload 都在飞')
+
+    gates[1](identityFixture({ content: '较新的快照\n', chars: 6 }))
+    await panel.harness.settle(4)
+    gates[0](identityFixture({ content: '过期的旧快照\n', chars: 8 }))
+    await panel.harness.settle(4)
+    tree = panel.render()
+    assert.equal(collectByProp(tree, 'spellCheck')[0].props.value, '较新的快照\n',
+      '先发后至的旧响应被丢弃,草稿不回退')
+    assert.equal(collectText(tree).includes('identityDirty'), false, '展示的是最新快照,不是脏状态')
+  } finally {
+    panel.restore()
+  }
+})
+
+test('身份卡:保存成功但自动刷新失败——保留已保存的干净状态、文案自洽、仍可重试', async () => {
+  // 复核 P2:旧实现 save 成功 + reload 失败会同时出现「已保存」和错误、且无重试。
+  let n = 0
+  const NEXT = '已保存的内容\n'
+  const t = (key, vars) => (vars === undefined ? key : key + JSON.stringify(vars))
+  const panel = await mountPanel('identity-card', 'IdentityCard', {
+    t,
+    payloads: {
+      identity: () => {
+        n += 1
+        return n === 1 ? identityFixture() : new Error('刷新挂了')
+      },
+      identitySave: { ok: true, chars: NEXT.length },
+    },
+  })
+  try {
+    let tree = panel.render()
+    collectByProp(tree, 'spellCheck')[0].props.onChange({ target: { value: NEXT } })
+    tree = panel.render()
+    buttonByText(tree, 'identitySave').props.onClick()
+    await panel.harness.settle(6)
+    tree = panel.render()
+    const texts = collectText(tree)
+    assert.equal(texts.includes('identitySaved'), false,
+      '成功提示让位给「已保存、重读失败」的错误说明,同屏不并存')
+    assert.ok(hasText(texts, 'identityReloadFailedAfterSave'), '失败文案说明是「已保存、重读失败」')
+    assert.ok(hasText(texts, '刷新挂了'), '失败原因如实展示')
+    assert.equal(texts.includes('identityDirty'), false, '已保存 → 不再显示未保存')
+    assert.equal(collectByProp(tree, 'spellCheck')[0].props.value, NEXT, '编辑器保留刚保存的内容')
+    assert.equal(buttonByText(tree, 'identitySave').props.disabled, true, '干净状态保存禁用')
+    const retry = collectByProp(tree, 'data-action')
+      .find((node) => node.props['data-action'] === 'identity-retry')
+    assert.ok(retry !== undefined, '有旧数据时刷新失败也要有重试入口')
+  } finally {
+    panel.restore()
+  }
+})
+
+test('身份卡:busy 窗口内重复点击只写一次盘,编辑器与保存按钮同步禁用', async () => {
+  // 复核 P1/P3:save 已回、reload 挂起期间 busy 必须覆盖,旧实现保存按钮已可再点。
+  const g = gateIdentity(1)
+  const NEXT = '第一次保存\n'
+  const panel = await mountPanel('identity-card', 'IdentityCard', {
+    payloads: { identity: g.payload, identitySave: { ok: true, chars: NEXT.length } },
+  })
+  try {
+    let tree = panel.render()
+    collectByProp(tree, 'spellCheck')[0].props.onChange({ target: { value: NEXT } })
+    tree = panel.render()
+    const saveNode = buttonByText(tree, 'identitySave')
+    saveNode.props.onClick()
+    await panel.harness.settle(2)
+
+    tree = panel.render()
+    assert.equal(collectByProp(tree, 'spellCheck')[0].props.disabled, true, 'busy 期间编辑器禁用')
+    assert.ok(collectText(tree).includes('identitySaving'), '保存按钮显示进行中')
+    assert.equal(buttonByText(tree, 'identityReload').props.disabled, true, 'busy 期间不能重新加载')
+
+    // 旧渲染树上的节点(闭包里 busy 还是 false)再点一次:入口互斥必须挡住第二次写盘。
+    saveNode.props.onClick()
+    await panel.harness.settle(2)
+    assert.equal(panel.calls.filter((call) => call.action === 'identitySave').length, 1,
+      '同一轮 busy 里重复点击只发一次 identitySave')
+
+    g.gates[0](identityFixture({ content: NEXT, chars: NEXT.length }))
+    await panel.harness.settle(4)
+    tree = panel.render()
+    assert.equal(collectByProp(tree, 'spellCheck')[0].props.disabled, false, '重读完成后编辑器恢复')
+    assert.equal(buttonByText(tree, 'identitySave').props.disabled, true, '干净状态保存仍禁用')
+  } finally {
+    panel.restore()
+  }
+})
+
+test('身份卡:英文分支(missing / truncated / 超限 / 占位)不出现中文', async () => {
+  const assertNoCjk = (tree, label) => {
+    const texts = collectText(tree).map((text) => String(text))
+    const cjk = texts.filter((text) => /[\u4e00-\u9fff]/.test(text))
+    assert.deepEqual(cjk, [], `${label}: 英文界面出现中文 ${JSON.stringify(cjk.slice(0, 5))}`)
+  }
+
+  // 缺文件(显式配置却不存在的路径)
+  const missing = await mountPanel('identity-card', 'IdentityCard', {
+    t: enT,
+    payloads: {
+      identity: identityFixture({ exists: false, content: '', chars: 0, configured: true }),
+    },
+  })
+  try {
+    const tree = missing.render()
+    assertNoCjk(tree, 'missing')
+    assert.ok(collectText(tree).includes(enPersona.identityMissingTitle), '缺文件告警走英文词典')
+  } finally {
+    missing.restore()
+  }
+
+  // 截断 / 超限 / 编辑器占位
+  const truncated = await mountPanel('identity-card', 'IdentityCard', {
+    t: enT,
+    payloads: { identity: identityFixture({ truncated: true }) },
+  })
+  try {
+    let tree = truncated.render()
+    assertNoCjk(tree, 'truncated')
+    assert.ok(collectText(tree).includes(enPersona.identityTruncatedTitle), '截断告警走英文词典')
+    const area = collectByProp(tree, 'spellCheck')[0]
+    assert.equal(area.props.placeholder, enPersona.identityEditorPlaceholder, '占位文案来自英文词典')
+    area.props.onChange({ target: { value: 'x'.repeat(2001) } })
+    tree = truncated.render()
+    assertNoCjk(tree, 'overLimit')
+    assert.ok(collectText(tree).includes(enT('identityOverLimit', { n: 2000 })), '超限提示走英文词典')
+  } finally {
+    truncated.restore()
+  }
+})
+
+test('身份卡:maxChars 为 0 / 缺失时不崩、不把 undefined / NaN 送上屏', async () => {
+  for (const [label, maxChars] of [['0', 0], ['undefined', undefined]]) {
+    const panel = await mountPanel('identity-card', 'IdentityCard', {
+      payloads: { identity: identityFixture({ content: 'a', chars: 1, maxChars }) },
+    })
+    try {
+      let tree = panel.render()
+      const area = collectByProp(tree, 'spellCheck')[0]
+      assert.equal(area.props.value, 'a', `${label}: 有内容时编辑器正常渲染`)
+      const texts = collectText(tree).map((text) => String(text))
+      assert.equal(texts.some((text) => text.includes('undefined') || text.includes('NaN')), false,
+        `${label}: 不把 JS 值漏到界面上`)
+
+      area.props.onChange({ target: { value: 'abc' } })
+      tree = panel.render()
+      assert.equal(collectByProp(tree, 'spellCheck')[0].props.value, 'abc', `${label}: 仍可继续编辑`)
+      // 0 是合法上限 → 超限判断生效;缺失上限不做超限判断(不能拿 undefined 比较)。
+      assert.equal(collectText(tree).includes('identityOverLimit'), label === '0',
+        `${label}: 只有合法数字上限才做超限判断`)
+    } finally {
+      panel.restore()
+    }
+  }
+})
+
+test('身份卡:开始填写后聚焦编辑器;textarea 有无障碍名称并关联计数 / 上限', async () => {
+  const empty = await mountPanel('identity-card', 'IdentityCard', {
+    payloads: { identity: identityFixture({ content: '', chars: 0, injectionChars: 0 }) },
+  })
+  try {
+    let tree = empty.render()
+    assert.equal(collectByProp(tree, 'spellCheck').length, 0, '空态不摆空文本框')
+    buttonByText(tree, 'identityCreate').props.onClick()
+    tree = empty.render()
+    const area = collectByProp(tree, 'spellCheck')[0]
+    assert.equal(area.props.autoFocus, true, '点「开始填写」后焦点进入编辑器')
+    assert.equal(area.props['aria-label'], 'identityEditorLabel', '编辑器用「身份卡内容」作无障碍名称')
+
+    const ids = String(area.props['aria-describedby'] ?? '').split(' ').filter((id) => id !== '')
+    assert.equal(ids.length, 2, 'aria-describedby 指向字符数与上限两段说明')
+    const described = collectByProp(tree, 'id').filter((node) => ids.includes(node.props.id))
+    assert.equal(described.length, 2, '两段说明元素真的存在')
+    const describedText = described.map((node) => collectText(node).join('')).join('|')
+    assert.ok(describedText.includes('identityChars'), '关联到字符数')
+    assert.ok(describedText.includes('identityLimit'), '关联到上限提示')
+  } finally {
+    empty.restore()
+  }
+
+  // 加载已有内容时不得抢焦点(autofocus 只属于用户主动「开始填写」)。
+  const full = await mountPanel('identity-card', 'IdentityCard', { payloads: { identity: identityFixture() } })
+  try {
+    const area = collectByProp(full.render(), 'spellCheck')[0]
+    assert.notEqual(area.props.autoFocus, true, '已有内容时挂载不抢焦点')
+  } finally {
+    full.restore()
   }
 })

@@ -241,7 +241,7 @@ async function commitField(ctx, key, text) {
   return ctx.settle()
 }
 
-// ── ① 契约:35 个键 / 导出形状 / 动态词典齐全 ──────────────────────────────
+// ── ① 契约:39 个键 / 导出形状 / 动态词典齐全 ──────────────────────────────
 
 test('配置键闭合:GROUPS 恰好覆盖 SPEC §8 的 39 个键(含 curation / 模型路由 / 身份卡),ConfigCard / GROUPS 照旧导出', () => {
   assert.equal(typeof ConfigCard, 'function', 'ConfigCard 必须继续导出')
@@ -675,6 +675,39 @@ test('子代理静态层:三选一下拉显示词典文案,选择写 subagentSta
     await ctx.settle()
     assert.deepEqual(ctx.mutations[0], [{ op: 'set', path: ['subagentStaticSections'], value: 'all' }],
       '写回顶层键,不造嵌套路径')
+  } finally {
+    ctx.restore()
+  }
+})
+
+test('身份卡配置组:三个字段各自渲染当前值并按类型写入(字符串 / 数字)', async () => {
+  // §17:身份卡组默认收起;这里锁住"三项真的渲染、值来自快照、写回顶层键且类型正确"。
+  const ctx = await renderCard({
+    value: { identityFile: '~/IDENTITY.md', identityMaxChars: 2000, identityPollSeconds: 5 },
+  })
+  try {
+    let tree = await openGroup(ctx, 'identity')
+    const keys = fieldRows(tree).map((node) => node.props['data-field'])
+      .filter((key) => key.startsWith('identity'))
+    assert.deepEqual(keys, ['identityFile', 'identityMaxChars', 'identityPollSeconds'], '身份卡组恰好三项')
+
+    // 不是空壳行:三项都渲染出当前值。
+    assert.equal(draftOf(fieldRow(tree, 'identityFile')).props.value, '~/IDENTITY.md', '路径字段带当前值')
+    assert.equal(draftOf(fieldRow(tree, 'identityMaxChars')).props.value, '2000', '字数上限带当前值')
+    assert.equal(draftOf(fieldRow(tree, 'identityPollSeconds')).props.value, '5', '探测间隔带当前值')
+    assert.equal(draftOf(fieldRow(tree, 'identityMaxChars')).props.type, 'number', '数字字段用 number 输入')
+
+    tree = await commitField(ctx, 'identityFile', 'D:/dsh/IDENTITY.md')
+    tree = await commitField(ctx, 'identityMaxChars', '4000')
+    tree = await commitField(ctx, 'identityPollSeconds', '15')
+
+    assert.deepEqual(ctx.mutations, [
+      [{ op: 'set', path: ['identityFile'], value: 'D:/dsh/IDENTITY.md' }],
+      [{ op: 'set', path: ['identityMaxChars'], value: 4000 }],
+      [{ op: 'set', path: ['identityPollSeconds'], value: 15 }],
+    ], '三个字段写回顶层键,数字字段写 number')
+    assert.equal(typeof ctx.state.value.identityMaxChars, 'number', '写入类型是数字,不是字符串')
+    assert.equal(ctx.state.value.identityPollSeconds, 15)
   } finally {
     ctx.restore()
   }

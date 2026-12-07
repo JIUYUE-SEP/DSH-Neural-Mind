@@ -21,16 +21,15 @@
 | 7 | v1 不做对话自动学习：对话里说的外号不会自动进卡，需用户在页面填一次 | 写入权已定为“用户手写”；自动学习要么改写入权，要么另加一条从记忆捞候选的查询，留到下一版 |
 | 8 | 冲突优先级：称呼以身份卡为准，性格/信条以 SOUL 为准，两者都服从用户当场要求 | 每层各管一段，冲突规则一句话写死在注入文本里，不留给模型猜 |
 | 9 | 决策记录留在本文件（用户明确要求） | 过程可回溯；设计合同仍以 `docs/design/` 为准 |
-| 10 | 静态层的子代理可见性按「同一颗心」：子代理看行为律法与 SOUL，用户画像与身份卡 root-only | 律法是安全约束、必须传；SOUL 是“我自己”而不是用户隐私，留给子代理能减少声音漂移；画像是用户隐私，子代理真需要时由父 agent 在委派 prompt 里带一句 |
+| 10 | 静态层的子代理可见性按「同一颗心」：默认 `same-mind` 下子代理的**新装配段**含行为律法与 SOUL，不含用户画像与身份卡；这是默认可见性，不是访问控制（子代理有文件 / 网络能力仍可读文件、调本机 API；历史与 fork seed 不追溯） | 律法是安全约束、必须传；SOUL 是“我自己”而不是用户隐私，留给子代理能减少声音漂移；画像是用户隐私，默认不自动带进子代理；若子代理确实需要，父 agent 可在委派 prompt 里带一句，但不能把默认注入面当成权限边界 |
 | 11 | 可见性做成一个三选一枚举配置 `subagentStaticSections`：`rules-only` / `same-mind`（默认）/ `all` | 默认按 B；想更省 token 或全继承时不用改代码；`all` 会把画像与身份卡也给子代理，属于明示的隐私取舍 |
 
 ## 方案里打算直接定的实现细节（除非用户反对）
 
 - 新增 §17 设计文档；§4 只新增 **§4.6**「静态段的子代理可见性」（§4.5 已被《准入闸与向量后端的措辞》占用，不能复用），`DESIGN.md` 设计树索引加一行。
-- 配置：`identityFile`（默认空 = `$DSH_HOME/IDENTITY.md`）、`identityMaxChars`（默认 2000）、`identityPollSeconds`（默认 5）。
-- 配置：`subagentStaticSections` 三选一 `rules-only` / `same-mind`（默认）/ `all`；按 `session.header.origin === 'subagent'` 过滤，四层共用。
-- 默认 `same-mind` 意味着**用户画像第一次对子代理不可见**（行为变更，文档与 CHANGELOG 如实写）；SOUL 与律法维持现状。
-- 过滤是一刀切：fork 子代理（继承对话与 preset）也失去画像与身份卡；v1 不做 `isSeeded` 细分。
+- 配置（共四项）：`identityFile`（默认空 = `$DSH_HOME/IDENTITY.md`）、`identityMaxChars`（默认 2000，范围 1–20000）、`identityPollSeconds`（默认 5）；`subagentStaticSections` 三选一 `rules-only` / `same-mind`（默认）/ `all`，按 `session.header.origin === 'subagent'` 过滤四个静态层段，`origin` 缺失时用 `delegationDepth > 0` 兜底。
+- 默认 `same-mind` 意味着**用户画像第一次对子代理默认不自动注入**（行为变更，文档与 CHANGELOG 如实写）；SOUL 与律法维持现状。
+- 只影响新装配段：fork seed、已有会话、已提交的 `system` / `message` 不追溯；fork seed 是否带父会话内容由 DSH 上游 fork 语义决定，v1 不做 `isSeeded` 细分。
 - `complete: true` 人设照旧在装配层压掉所有插件段，与枚举无关。
 - 注入：段名 `memory:identity`，序位 **405**（SOUL 410 之前），宿主层一段到底；空文本由宿主丢弃。
 - 不做版本历史/回滚：小卡片，改错了自己备份或手改回来；SOUL 的版本快照是因为人格变更分量更重。
@@ -44,15 +43,24 @@
 
 ## 落地结果（2026-12-06）
 
-- 宿主：`lib/identity.js`（文件 / 镜像 / 渲染 / 三关 / 轮询 / 提交栅栏 / 保存）、`lib/sections.js` 四层静态可见性、`lib/index.js` 接线、`lib/api/persona.js` 快照与保存。
-- 客户端：`lib/client/identity-card.js`、记忆页第 6 个页签「身份」、配置页 identity 组与注入组的 `subagentStaticSections` 下拉；`lib/client.js` 重建（510,343 字节）。
+- 宿主：`lib/identity.js`（文件 / 镜像 / 渲染 / 三关 / 轮询 / 提交栅栏 / 保存）、`lib/sections.js` 四个静态层段的可见性、`lib/index.js` 接线、`lib/api/persona.js` 快照与保存。
+- 客户端：`lib/client/identity-card.js`、记忆页第 6 个页签「身份」、配置页 identity 组与注入组的 `subagentStaticSections` 下拉；`lib/client.js` 重建（514,236 字节）。
 - 设计：§17 新文档、§4.6 子代理可见性、§10 账本 71 项 / volatile 41、§8 接缝、`DESIGN.md` 索引。
-- 验收：逐文件单测 64/64（790 测试 / 787 通过 / 3 跳过）；`check:ledger` 71/71、`check:seams` 12、`check:design` 11 份 / 71 条、`check:ops`、`check:conform` 39/39、`check:host` 51/51、`check:shapes` 10/10。E2E 与 `release-matrix` 本次未重跑（见 STATUS）。
-- 交付分片：core-host（宿主）、client-page（客户端）、design-docs（文档），lead 统一复核与收尾。
+- 验收：逐文件单测 64/64（817 测试 / 813 通过 / 4 跳过）；`check:ledger` 71/71、`check:seams` 12、`check:design` 11 份 / 71 条、`check:ops`、`check:conform` 39/39、`check:host` 51/51、`check:shapes` 10/10。E2E 与 `release-matrix` 本次未重跑（见 STATUS）。
+- 交付分片（内部过程记录，不是对外承诺）：core-host（宿主）、client-page（客户端）、design-docs（文档），lead 统一复核与收尾。
+
+## 复核后修订（2026-12-07，口径收窄）
+
+- 可见性统一改口径为「默认不向子代理的新装配段自动注入」，不再把默认可见性写成权限边界。
+- 明确边界：只影响新装配段；fork seed、已有会话、已提交的 `system` / `message` 不追溯；fork seed 是 DSH 上游问题，本插件不复制、不清理。
+- 子代理有文件 / 网络能力时仍可读 `$DSH_HOME/IDENTITY.md`、调本机 API；本机 API 的同源校验对没有 `Origin` 的非浏览器调用放行，**不是鉴权**。
+- `origin` 缺失时用 `delegationDepth > 0` 兜底；上下文整块缺失时 fail-open 按主会话放行（有意的可用性取舍）。
+- 身份卡 `identityMaxChars` 限定 1–20000；保存拒绝非法路径、非字符串 content 与源文件超过 20,000 字符；读写跟随符号链接。
+- 配置总数：身份卡三项 + `subagentStaticSections` 一项，共四项。
 
 ## 代价与风险（先摆出来）
 
 - 每轮多一个注入段；内容为空时不注入，只有一行开销。
-- 多三个配置项、一个页签、一份设计文档和一套测试。
+- 多四个配置项、一个页签、一份设计文档和一套测试。
 - 最大风险是“没人去填”：层在，但卡是空的，外号问题仍然没解决。页面空态必须给出模板和一句“填一次，之后每轮生效”。
 - 手改文件可以绕过三关校验，把注入特征带进常驻上下文；这是与 SOUL/画像一致的已知边界，不假装堵死。

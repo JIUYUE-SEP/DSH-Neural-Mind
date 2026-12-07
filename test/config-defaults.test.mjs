@@ -145,6 +145,19 @@ test('默认值:身份卡三项(identityFile 空 = $DSH_HOME/IDENTITY.md / ident
   assert.equal(custom.identityPollSeconds, 0, '0 是合法取值(代码侧夹到 1 秒),不在 schema 层拒绝')
 })
 
+test('边界:identityMaxChars 只收 1–20000(0 / 负数 / 超硬顶在 schema 层拒绝)', () => {
+  // 复核修复:上限与页面预览(20k)是同一个数;0/负数会让"上限"变成"不注入"或"不设防",
+  // 都在 schema 层挡掉,而不是等运行时猜。
+  for (const value of [0, -1, 0.5, 20_001, 100_000]) {
+    const result = Config['~standard'].validate({ identityMaxChars: value })
+    assert.ok(Array.isArray(result.issues) && result.issues.length > 0, `${value} 越界必须被拒绝`)
+  }
+  for (const value of [1, 20_000]) {
+    const cfg = resolveConfig(Config['~standard'].validate({ identityMaxChars: value }).value)
+    assert.equal(cfg.identityMaxChars, value, `${value} 是合法取值`)
+  }
+})
+
 test('默认值:subagentStaticSections 默认 same-mind,且只接受三档枚举(写错即校验失败)', () => {
   const cfg = defaults()
   assert.equal(cfg.subagentStaticSections, 'same-mind', '默认"同一颗心":子代理看律法 + SOUL,不看画像与身份卡')

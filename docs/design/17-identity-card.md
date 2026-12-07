@@ -11,7 +11,7 @@ code: [lib/identity.js, lib/client/identity-card.js]
 
 **说人话**:以前只有「用户是谁」（L1 用户画像）、「我的性格」（SOUL）和「做事的规矩」（行为律法），唯独没有一个地方写「我叫什么、别人给我起的外号是什么」。身份卡补的就是这一格：一份很短的文本，每轮固定挂在系统提示词里，让模型知道自己被怎么称呼。卡由用户手写，agent 只能读、不能改；文件为空就等于这一层关着。
 
-**动代码前必须知道**:① 每轮常驻注入，段名 `memory:identity`、序位 405（SOUL 410 之前），**宿主层一段到底**，不像 SOUL 那样按 agent 装；② 拼系统提示词时只读内存里的副本，装配期零文件 I/O，真正的读盘在启动、`agent/pre-step` 轮询与页面读写；③ 页面保存过密钥 / 注入特征 / 长度三关，直接手改文件绕过这三关（与 SOUL / 画像同一边界，不假装堵死）；④ 默认只有主会话看得到——子代理看行为律法与 SOUL，不看用户画像与身份卡（`subagentStaticSections` 可调）；⑤ 不做版本历史、不加独立总开关、没有写入工具；⑥ 本文件 `code:` 只声明新增的两个文件：宿主段注册在 `lib/sections.js`、接线在 `lib/index.js`、配置在 `lib/config.js`、页面动作在 `lib/api/persona.js`，它们各有归属文档（§4、§8、§10），必须同提交修订。
+**动代码前必须知道**:① 每轮常驻注入，段名 `memory:identity`、序位 405（SOUL 410 之前），**宿主层一段到底**，不像 SOUL 那样按 agent 装；② 拼系统提示词时只读内存里的副本，装配期零文件 I/O，真正的读盘在启动、`agent/pre-step` 轮询与页面读写；③ 页面保存过密钥 / 注入特征 / 长度三关，直接手改文件绕过这三关（与 SOUL / 画像同一边界，不假装堵死）；④ 默认不向子代理的**新装配段**注入用户画像与身份卡（`subagentStaticSections` 可调）；这不是访问控制，fork seed / 已有会话 / 已提交的 system/message 不追溯，子代理仍可自行读文件（§17.6）；⑤ 不做版本历史、不加独立总开关、没有写入工具；⑥ 本文件 `code:` 只声明新增的两个文件：宿主段注册在 `lib/sections.js`、接线在 `lib/index.js`、配置在 `lib/config.js`、页面动作在 `lib/api/persona.js`，它们各有归属文档（§4、§8、§10），必须同提交修订。
 
 ## 17.1 结论先行
 
@@ -23,7 +23,7 @@ code: [lib/identity.js, lib/client/identity-card.js]
 | 怎么生效 | 每轮装配系统提示词时作为静态段带进去（`memory:identity`，order 405）；手改文件在下一轮生效 |
 | 上限 | `identityMaxChars`（默认 2000 字符）：写入超限拒绝；注入超限截断并留标记 |
 | 关闭 | 清空文件即关闭（空文本返回空串，宿主丢掉空段）；没有独立总开关 |
-| 子代理 | 默认不看（`same-mind` 只给律法 + SOUL）；三档枚举可调，`all` 是明示的隐私取舍 |
+| 子代理 | 默认不自动注入（`same-mind` 只给律法 + SOUL）；不是访问控制，历史 / fork seed 不追溯（§17.6） |
 | 历史 | 不做版本历史与回滚；改错了自己备份或手改回来 |
 | 与记忆的关系 | 不是记忆：不进检索、不进整理、不受生命周期处置，也没有自己的存储域 |
 
@@ -42,13 +42,14 @@ code: [lib/identity.js, lib/client/identity-card.js]
 | 光写 `~`、`~/`、`~\` | **非法**：启动时拒绝、stderr 留一行、记审计 `identity-path-rejected`，**回退默认路径**，不阻断插件启动 |
 | 其它写法 | 原样使用（相对路径相对进程工作目录） |
 
-路径在身份卡对象创建时解析一次；改 `identityFile` 属于 `live()` 配置，保存会触发插件热重建，重建后按新路径解析。文件不存在不算错误：按空卡处理——默认路径缺失是「还没填」，配置了别的路径却缺失，页面会提示「路径可能写错」。
+路径在身份卡对象创建时解析一次；改 `identityFile` 属于 `live()` 配置，保存会触发插件热重建，重建后按新路径解析。文件不存在不算错误：按空卡处理——默认路径缺失是「还没填」，不提醒；**配置了非空 `identityFile` 却找不到文件**时，首次留一行 stderr + 一条审计 `identity-file-missing`，页面同时提示「路径可能写错」。
 
 ### 17.2.2 读不到与超长
 
-- `ENOENT`（文件不存在）→ 内存副本置空，等价于「这一层关着」。
+- `ENOENT`（文件不存在）→ 内存副本置空，等价于「这一层关着」；配了非空路径的缺失按上节留一次痕。
 - 其它读错（权限、磁盘）→ **保留旧副本继续注入**，记一行日志和一条审计 `identity-read-failed`；不因为一次抖动把卡抹掉。
 - 文件内容超过 `identityMaxChars` → 读入时记一条 `identity-oversize`（同一个超长长度只记一次），注入时截断，**不拒注**。
+- `identityMaxChars` 的配置范围是 **1–20000**；运行时再夹一次（`0` / 负数按 1、超过 20000 按 20000），页面回显的也是归一化后的值。
 
 ## 17.3 怎么注入:宿主层一段,每轮必带
 
@@ -72,7 +73,7 @@ code: [lib/identity.js, lib/client/identity-card.js]
 | 行为律法 | 430 | 本插件（`memory:rules`，宿主层） |
 | plan 策略 | 500 | 宿主 |
 
-为什么宿主层：身份卡全局只有一份，跟随插件生命周期即可；SOUL 按 agent 装是因为人格段随会话创建 / 销毁。序位只保证「先看到名字」，冲突语义由注入开头的优先级声明承担，不靠顺序——称呼是「被喊到时的第一反应」，性格信条随后补充。
+为什么宿主层：身份卡全局只有一份，跟随插件生命周期即可；SOUL 按 agent 装是因为人格段随会话创建 / 销毁。序位只保证「先看到名字」，冲突语义由注入开头的优先级声明承担，不靠顺序——称呼是「被喊到时的第一反应」，性格信条随后补充。热重建 / 卸载时 `dispose()` 返回 Promise，等宿主段真正卸掉再交接，避免新旧两代在同一作用域出现同名段。
 
 ### 17.3.2 内存镜像:装配期不读盘
 
@@ -86,7 +87,7 @@ code: [lib/identity.js, lib/client/identity-card.js]
 
 ### 17.3.3 外部手改怎么跟上
 
-`agent/pre-step` 里按最小间隔探测文件是否被外部手改：最小间隔为 `max(1, identityPollSeconds)` 秒（默认 5 秒），内容**逐字比对**，不看文件修改时间（修改时间的精度和「同一秒内改两次」都会骗人）；`\r\n` 与 `\r` 先归一成 `\n`，Windows 编辑器只换行尾不算变更。
+`agent/pre-step` 里按最小间隔探测文件是否被外部手改：最小间隔为 `max(1, identityPollSeconds)` 秒（默认 5 秒），内容**逐字比对**，不看文件修改时间（修改时间的精度和「同一秒内改两次」都会骗人）；比对的是归一化后的文本（镜像存原文，供逐字写回），`\r\n` 与 `\r` 先归一成 `\n`，Windows 编辑器只换行尾不算变更。
 
 读盘与保存之间有一道**提交栅栏**：读盘前记下提交版本号，读回后如果版本变了（页面刚好完成一次保存），就丢弃这次读到的旧内容。否则「页面保存 → 慢读盘返回 → 旧内容盖掉新内容」会静默回退。
 
@@ -106,7 +107,7 @@ code: [lib/identity.js, lib/client/identity-card.js]
 
 页面保存走记忆页的 `identitySave` 动作，最终调 `identity.save({ content })`：
 
-1. **串行**：与 SOUL 同一套提交链（一次只处理一个保存），后到的保存不会和先到的交叉写。
+1. **串行**：与 SOUL 同一套**串行提交姿势**（一次只处理一个保存），后到的保存不会和先到的交叉写。
 2. **三关检查**（`checkIdentityContent`）：先归一化（`\r\n` → `\n` + `trim`），空内容允许（= 关闭这一层），然后依次检查：
 
    | 关卡 | 触发 | 结果 | 审计 |
@@ -115,7 +116,7 @@ code: [lib/identity.js, lib/client/identity-card.js]
    | 注入特征 | `injectionGuard.enabled` 打开且命中外部指令特征 | 拒绝，返回原因码 `injection` | `identity-save-refused` |
    | 长度 | 归一化后超过 `identityMaxChars` | 拒绝，返回原因码 `length` | `identity-save-refused` |
 
-3. **原子写**：先确保目录存在（递归 `mkdir`），再走「写临时文件 + 改名」的原子写（权限 `0600`，与 SOUL / 记忆存储同一隐私级别）；文件内容为**空串**或 `正文 + 一个换行`。成功之后更新内存副本、提交版本号 +1，记审计 `identity-saved`。
+3. **原子写**：先解析真实写入目标——**跟随符号链接**（`$DSH_HOME/IDENTITY.md → ~/dotfiles/IDENTITY.md` 时写链接目标；悬挂链接按链接指向创建目标），不会把用户的链接替换成普通文件；然后确保目录存在（递归 `mkdir`），再走「写临时文件 + 改名」的原子写（权限 `0600`，与 SOUL / 记忆存储同一隐私级别）；文件内容为**空串**或 `正文 + 一个换行`。成功之后更新内存副本、提交版本号 +1，记审计 `identity-saved`。
 4. **失败语义**：内容被拒 → 返回 `{ok:false, error}` 并记 `identity-save-refused`；写盘失败 → **内存副本不变**（不出现「页面显示已保存、文件却没变」的假象），记 `identity-write-failed` 并返回可行动的错误。
 
 ### 17.4.2 没有版本历史
@@ -126,7 +127,7 @@ code: [lib/identity.js, lib/client/identity-card.js]
 
 - **agent 没有写入口**：没有类似 `soul_propose` 的工具，页面动作也不暴露给模型。v1 不做「对话里说的外号自动进卡」——自动学习要么改写入权，要么另加一条从记忆捞候选的查询，都留到下一版。
 - **手改文件是受支持的入口**：与 SOUL / 画像相同，直接编辑文件也算数。代价是**绕过三关校验**：带密钥或注入特征的内容能被写进去，并每轮带进上下文；超长内容仍会在注入时被截断。这是已知边界，不假装堵死——治理目标首先是防手滑与防外部内容注入，真正的强制边界归 DSH 的沙箱与审批。
-- **审计事件**：`identity-path-rejected` / `identity-read-failed` / `identity-oversize` / `identity-saved` / `identity-save-refused` / `identity-write-failed`。
+- **审计事件**：`identity-path-rejected` / `identity-file-missing` / `identity-read-failed` / `identity-oversize` / `identity-saved` / `identity-save-refused` / `identity-write-failed`。
 
 ## 17.5 页面:身份页签与配置
 
@@ -139,16 +140,20 @@ code: [lib/identity.js, lib/client/identity-card.js]
 | 编辑器 | 文本框 + 保存 / 放弃修改 / 重新加载；保存成功后重新拉快照 |
 | 脏态 | 有未保存修改时禁用「重新加载」，避免覆盖草稿 |
 | 截断保护 | 快照最多读回 20,000 字符；超出时标 `truncated` 并**禁用保存**，防止把截断版写回、让文件尾部永久丢失 |
-| 文件不存在 | 默认路径缺失只给空态，不警告；`identityFile` 非空但文件缺失 → 提示「路径可能写错」 |
+| 文件不存在 | 默认路径缺失只给空态，不警告；`identityFile` 非空但文件缺失 → 提示「路径可能写错」，并留一次 `identity-file-missing` 审计 |
 | 底部提示 | 「每轮固定注入；默认不进子代理（可在配置页调整）」 |
 
-页面动作两个：`identity`（读快照：路径、原文、字符数、上限、轮询间隔、`injectionChars`、`exists`、`configured`、`truncated`）与 `identitySave`（保存）。身份卡运行时缺席（插件未启用该层）或 `identityFile` 非法时，快照如实返回错误，不乱猜一个路径。这两个动作与其它记忆页动作走同一套同源校验与 `switch` 分发（`lib/api.js`）。
+页面动作两个：`identity`（读快照：路径、原文、字符数、上限、轮询间隔、`injectionChars`、`exists`、`configured`、`truncated`）与 `identitySave`（保存）。
+
+`identitySave` 在调用 `identity.save` 之前还有三道页面侧防线：① `identityFile` 明确配了非法值（光写 `~`）→ 拒绝（否则会静默写进回退的默认路径，用户不知道该改哪）；② `content` 不是字符串（缺字段 / `null` / 数字）→ 拒绝，要清空必须显式传空串（`asText(undefined)` 会变成空串，等于「漏传一个字段就把整张卡删了」）；③ 源文件超过 20,000 字符 → 拒绝（页面只拿到前 20k，写回会把尾部内容永久截掉）。快照会把 `truncated` 标出来，页面据此禁用保存。身份卡运行时缺席（插件未启用该层）或 `identityFile` 非法时，快照如实返回错误，不乱猜一个路径。这两个动作与其它记忆页动作走同一套同源校验与 `switch` 分发（`lib/api.js`）；同源校验只防浏览器跨站，不构成鉴权（§17.6.3）。
 
 配置页提供身份卡的三项配置（`identityFile` / `identityMaxChars` / `identityPollSeconds`，独立「身份」组）与注入组的 `subagentStaticSections`。四项都标 `volatile`（可实时改的标记），保存即触发插件热重建，不需要整插件重挂载。
 
-## 17.6 子代理可见性:默认「同一颗心」
+## 17.6 子代理可见性:默认不自动注入
 
-**行为变更（2026-12-06）**：在这之前，子代理虽然默认拿不到动态记忆（`injectToSubagents=false`，§4.2），但用户画像的静态段是宿主层的，子代理照样看得见。现在起，静态层也按「同一颗心」过滤：**子代理看行为律法（安全约束）与 SOUL（「我自己」），不看用户画像与身份卡（用户隐私 / 只属于主会话）**。注入路径里的简版见 §4.6。
+**行为变更（2026-12-06）**：在这之前，子代理虽然默认拿不到动态记忆（`injectToSubagents=false`，§4.2），但用户画像的静态段是宿主层的，子代理会话照样会带上。现在起，静态层按「同一颗心」过滤：默认 `same-mind` 下，**子代理的新装配段只含行为律法（安全约束）与 SOUL（「我自己」）**，不含用户画像与身份卡。身份卡是这一版新增的层，从落地起就按这个默认口径。
+
+**先把边界说清**：这是**默认可见性**，不是访问控制。它只决定「这一次装配要不要把这几段写进子代理的系统提示词」，**不阻止子代理用别的途径拿到内容，也不追溯已经存在的历史**。注入路径里的简版见 §4.6。
 
 ### 17.6.1 三档枚举与矩阵
 
@@ -157,19 +162,27 @@ code: [lib/identity.js, lib/client/identity-card.js]
 | 取值 | 行为律法 | SOUL | 身份卡 | 用户画像 | 说明 |
 |---|---|---|---|---|---|
 | `rules-only` | ✔ | — | — | — | 最省，只把安全约束传下去 |
-| `same-mind`（默认） | ✔ | ✔ | — | — | 同一颗心：律法 + 人格，不带用户隐私 |
-| `all` | ✔ | ✔ | ✔ | ✔ | 四层全给；**明示的隐私取舍**，用户画像会进子代理上下文 |
+| `same-mind`（默认） | ✔ | ✔ | — | — | 同一颗心：律法 + 人格，不带画像与身份卡 |
+| `all` | ✔ | ✔ | ✔ | ✔ | 四个静态层全给；**明示的隐私取舍**，用户画像会进子代理上下文 |
 
-主会话（`origin !== 'subagent'`）不看这个枚举，四层永远全给。
+主会话（`origin !== 'subagent'`，以及拿不到会话来源信息的装配路径）不看这个枚举，四个静态层全给——后者是有意的 fail-open，见 §17.6.2。
 
-### 17.6.2 过滤怎么发生
+### 17.6.2 判据与 fail-open
 
-- 判据是 `session.header.origin === 'subagent'`（`origin` 是宿主写在会话头里的来源标记；fork 出来的子代理同样标 `subagent`）。
-- 过滤发生在**段的文本函数里**：命中过滤就返回空串，宿主丢掉空段。不靠 pre-step，也不靠「不给子代理装段」——SOUL 段本身就是按 agent 装的，子代理 agent 一样会装，必须在求值时拦。
-- 行为律法的过滤要在**计数之前**：子代理被过滤掉时不写 `inject.ruleChars`，否则观测里会把「没注入的规矩」算成已注入。
-- 未知 / 非法取值按默认 `same-mind` 处理（防御性兜底；schema 本身已经限定三选一）。
+- **一级判据**：`session.header.origin === 'subagent'`（`origin` 是宿主写在会话头里的来源标记）。
+- **二级判据**：`origin` 缺失 / 空串时，看 `session.header.delegationDepth > 0`。宿主在子代理的会话头上记了委派深度；老版本或别的派发路径可能不写 `origin`，但深度会写。深度 > 0 同样按子代理过滤。
+- **拿不到上下文就放行（fail-open）**：`context` / `session` / `header` 整块缺失，或者两个判据都判断不了时，按主会话处理，四个静态层都输出。这是**有意的可用性取舍**：宁可让子代理多看一段，也不因为宿主少给一个字段就把人设 / 身份卡凭空删掉；代价是这类路径下的隐私段可能多注入，已如实写明。
+- 过滤发生在**段的文本函数里**：命中过滤就返回空串，宿主丢掉空段。不靠 pre-step，也不靠「不给子代理装段」——SOUL 段本身就是按 agent 装的，子代理 agent 一样会装，只能在求值时拦。
+- 未知 / 非法取值（包括 `constructor` / `__proto__` 这类原型链键）按默认 `same-mind` 兜底。
+- 行为律法三档都可见；代码里仍保留「先过滤、再写 `inject.ruleChars`」的顺序，但在 schema 允许的取值下这条过滤路径走不到（留给将来加档时防止漏计数）。
 
-### 17.6.3 与 `injectToSubagents` 的区别
+### 17.6.3 不是访问控制
+
+- **只改注入面**：过滤只作用在系统提示词的段文本上，不改文件权限、不删文件、不做鉴权。子代理只要有文件读取能力，就能直接读 `$DSH_HOME/IDENTITY.md`（以及 SOUL / 画像文件）；有网络能力，就能调本机 `/neural-mind/api`。
+- **本机 API 也不是鉴权**：同源校验只防浏览器跨站请求（POST + JSON + `x-neural-mind-client`），**没有 `Origin` 的非浏览器调用会放行**。任何能按这个形状发本机 POST 的进程都能读写身份卡和画像；同源防线不是「只有页面能改」的保证。
+- 因此文档统一写「默认不向子代理的新装配段自动注入」，不把默认可见性写成权限边界。真正的强制边界在 DSH 的沙箱与审批策略，本层只减少「无意中把隐私带进子代理上下文」的概率。
+
+### 17.6.4 与 `injectToSubagents` 的区别
 
 | 开关 | 管什么 | 默认 | 子代理拿不到时 |
 |---|---|---|---|
@@ -178,10 +191,11 @@ code: [lib/identity.js, lib/client/identity-card.js]
 
 两者互不替代：默认组合 = 子代理拿律法 + SOUL，不拿自动召回的记忆，也不拿画像与身份卡。要让子代理继承全部静态层，把它设成 `all`；要让它连律法都少拿，设 `rules-only`。
 
-### 17.6.4 `complete` 人设与 fork
+### 17.6.5 历史、fork 与 `complete`
 
-- **`complete: true` 人设照旧压掉一切插件段**（宿主在装配层的既有行为，与枚举无关）。身份卡、SOUL、画像、律法都不会出现；那是身份定义，不是降级失败，不记审计。
-- **fork 一刀切**：fork 子代理（继承对话与 preset）继承的只是上下文，不是隐私边界，因此同样按 `origin === 'subagent'` 过滤，画像与身份卡一并不可见。v1 不做「继承了多少」的细分（没有 `isSeeded` 分支）。这是有意的保守：漏给的代价是子代理多问一句，错给的代价是用户隐私外流。
+- **只影响新装配段**：已经提交进会话日志的 `system` / `message`、已经装配好的旧提示词不会被追溯修改；已经开启的会话里，之后的新装配按当前枚举处理，之前的历史内容不回溯。
+- **fork seed 是 DSH 上游问题**：fork 子代理是否把父会话的对话 / 系统内容作为种子带进去，由宿主 fork 语义决定；本插件不复制、不改写、也不承诺清理 seed 里的画像或身份卡。子代理若能读到，属于上游 fork 行为，不在本枚举的承诺范围内。v1 不做「继承了多少」的细分（没有 `isSeeded` 分支）。
+- **`complete: true` 人设照旧压掉一切插件段**（宿主在装配层的既有行为，与枚举无关）：身份卡、SOUL、画像、行为律法都不会出现。那是身份定义，不是降级失败，不记审计。
 
 ## 17.7 边界与不做
 
@@ -192,7 +206,7 @@ code: [lib/identity.js, lib/client/identity-card.js]
 5. **不按 agent / 身份分档**：全局一份。与 SOUL 同一条纪律（§9 第 15 条），角色差异归 preset persona。
 6. **不做「模型裁判」**：内容纪律靠三关检查 + 用户看页面，不额外加一次「让模型先判一遍」的往返。
 7. **不假装堵死手改**：手改文件可以绕过三关，这一点如实写明（与 §9 第 20 条的同类边界一致）。
-8. **不承诺强制边界**：agent 只要有文件写入能力就可能绕过页面；真正的强制边界归 DSH 的沙箱与审批。
+8. **不承诺强制边界**：agent（包括子代理）只要有文件 / 网络能力，就能绕过页面直接读 `$DSH_HOME/IDENTITY.md` 或调用本机 API；「子代理默认不自动注入」只是默认可见性，不是 ACL。真正的强制边界归 DSH 的沙箱与审批。
 9. **身份卡不是记忆**：不进检索、不进整理、不受生命周期处置，也不占 `injectMaxChars` / `sessionInjectMaxChars`。
 10. **不抢 DSH 与 `AGENTS.md` 的职责**：称呼归卡，人格归 SOUL，规矩归 `AGENTS.md` / 项目链 / 行为律法；冲突时系统人设、`AGENTS.md`、用户当场要求永远更高。
 
@@ -201,23 +215,23 @@ code: [lib/identity.js, lib/client/identity-card.js]
 | 键 | 默认 | 层 | 作用 |
 |---|---|---|---|
 | `identityFile` | `''` | 高级 · `volatile` | 身份卡文件路径；空 = `$DSH_HOME/IDENTITY.md`；支持 `~/…`；光写 `~` 非法，启动时拒绝并回退默认 |
-| `identityMaxChars` | `2000` | 高级 · `volatile` | 写入与注入上限：写入超限拒绝；注入超长截断并标记 |
+| `identityMaxChars` | `2000` | 高级 · `volatile` | 写入与注入上限，范围 **1–20000**：写入超限拒绝；注入超长截断并标记 |
 | `identityPollSeconds` | `5` | 高级 · `volatile` | 外部手改探测的最小间隔（秒；内容逐字比对，不用 mtime） |
 | `subagentStaticSections` | `'same-mind'` | 高级 · `volatile` | 子代理继承哪些静态层：`rules-only` / `same-mind` / `all` |
 
-这四项都是 `live()`（保存后热重建生效）。账本影响：顶层 67 → 71 项，`volatile` 37 → 41 项（配置卡 35 → 39 + SOUL 卡 2）；常用层仍是 12 项，不新增引流入口。全量清单与默认值以 [§10 配置项清单](10-config-ledger.md) 为准。
+这四项都是 `live()`（保存后热重建生效）。账本影响：顶层 71 项、`volatile` 41 项（配置卡 39 + SOUL 卡 2）；常用层仍是 12 项，不新增引流入口。全量清单与默认值以 [§10 配置项清单](10-config-ledger.md) 为准。
 
 ## 17.9 验收
 
 | 面 | 验收方式 |
 |---|---|
-| 宿主身份卡模块 | `test/identity.test.mjs`：路径解析（默认 / `~/` / `~` 拒绝）、归一化、渲染与截断、三关（密钥 / 注入 / 长度）、空文件、`ENOENT` 清空、非 `ENOENT` 保留旧镜像、`refreshIfDue` 限流、`save` 写盘 + 镜像 + 审计 + 拒绝路径、提交栅栏（读盘跨保存不覆盖新内容） |
-| 子代理静态可见性 | `test/subagent-static.test.mjs`：三档枚举矩阵；四层段在普通会话 / 子代理上下文下的输出（假 ctx 捕获 `systemPrompt.section`；SOUL 用 `registerSoul` 的假 agent） |
-| 页面动作 | `test/api-console.test.mjs`：身份快照、保存、非法路径、超长拒绝 |
+| 宿主身份卡模块 | `test/identity.test.mjs`：路径解析（默认 / `~/` / `~` 拒绝）、归一化、渲染与截断、三关（密钥 / 注入 / 长度）、空文件、`ENOENT` 清空、非 `ENOENT` 保留旧镜像、`refreshIfDue` 限流、CRLF 变更判定、符号链接跟随（平台不支持时 skip）、`save` 写盘 + 镜像 + 审计 + 拒绝路径、提交栅栏（读盘跨保存不覆盖新内容） |
+| 子代理静态可见性 | `test/subagent-static.test.mjs`：三档枚举矩阵；四个静态层在普通会话 / 子代理上下文下的输出；`origin` 缺失 + `delegationDepth` 二级判据；上下文缺失 fail-open；非法枚举按 `same-mind` |
+| 页面动作 | `test/api-console.test.mjs`：身份快照、保存、非法路径、非字符串 content、源文件超过 20k、超长拒绝 |
 | 配置默认值 | `test/config-defaults.test.mjs`：四项默认值 |
 | 客户端 | `test/client-persona.test.mjs`（挂载 / 保存 / 空态 / 缺失 / 截断）、`test/client-shell.test.mjs`（页签顺序）、`test/client-config.test.mjs`（字段与选项）、`test/client-locale.test.mjs`（zh / en 都不缺文案） |
 | 构建与门禁 | `node tools/build-client.mjs --check`（`lib/client.js` 已重建）、`node tools/check-config-ledger.mjs`、`node tools/check-seams.mjs`、`node tools/check-design.mjs`、`node tools/check-ops.mjs` |
 
-手工验收一遍：页面填一句外号 → 下一轮对话里模型能叫对；清空文件 → 段消失、不留空标题；把 `subagentStaticSections` 设成 `all`，子代理能引用画像；设回默认 `same-mind`，子代理引不到画像与身份卡。
+手工验收一遍：页面填一句外号 → 下一轮对话里模型能叫对；清空文件 → 段消失、不留空标题；把 `subagentStaticSections` 设成 `all`，子代理能引用画像；设回默认 `same-mind`，子代理的**新装配段**里不再出现画像与身份卡——这是默认注入面，不是禁止读取文件（§17.6.3）。
 
 > **实现状态（2026-12-06）**：宿主与页面代码随本设计同批落地；`lib/client.js` 是 `npm run build:client` 的生成物，禁止手改。验收命令见上表。
