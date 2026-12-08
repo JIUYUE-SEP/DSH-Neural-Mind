@@ -1,7 +1,7 @@
 # neural-mind 当前状态
 
 > **本文是当前状态的唯一事实来源**（覆写式：发布 / 验证 / 里程碑后重写）。
-> 最后更新：2026-12-07（工作树：身份卡层 + 子代理静态层可见性；复核收口后，未发布；0.1.1 已发布）
+> 最后更新：2026-12-09（0.1.2 发布：身份卡层 + 子代理静态层可见性；tag `v0.1.2`，GitHub Release 未创建）
 > 现行文档：[README](README.md) · [DESIGN](DESIGN.md) · [NEXT_STEPS](NEXT_STEPS.md) · [CHANGELOG](CHANGELOG.md)
 > 历史发布物与校验和：`bench-results/artifacts/SHA256SUMS`；原始门禁日志已随 2026-11-19 文档重建移除（git 历史可查）。
 
@@ -10,10 +10,10 @@
 | 项 | 值 |
 |---|---|
 | 仓库 | `JIUYUE-SEP/DSH-Neural-Mind`（public，MIT License；2026-11-10 由 `neural-mind` 改名，旧名自动重定向） |
-| 工作树版本 | **0.1.1 + 身份卡（未发布）**——0.1.1 的全部内容 + 身份卡层（§17）与子代理静态层可见性（§4.6） |
-| 最新已发布 | **0.1.1**（2026-12-06，Release [v0.1.1](https://github.com/JIUYUE-SEP/DSH-Neural-Mind/releases/tag/v0.1.1)） |
+| 工作树版本 | **0.1.2**——身份卡层（§17）+ 子代理静态层可见性（§4.6） |
+| 最新已发布 | **0.1.2**（2026-12-09，tag `v0.1.2`；GitHub Release 未创建） |
 | 发布方式 | git tag + GitHub Release，**不发 npm**；asset = 候选 tarball |
-| 当前主线 | 0.1.1 已发布（2026-12-06）；工作树含未发布改动，发布前跑 `verify:release` |
+| 当前主线 | 0.1.2 已打 tag（2026-12-09）；`main` 已 push，GitHub Release 待建 |
 
 ## 一句话
 
@@ -32,7 +32,7 @@
 
 ## 质量现状（全仓数字唯一来源）
 
-2026-12-07 工作树实测（单测、四道门禁、conform / host / shapes）；E2E 与 release-matrix 沿用 2026-12-05 结果，本次未重跑：
+2026-12-09 发布验证实测（单测、四道门禁、conform / host / shapes / E2E / 升级 smoke / release-matrix）：
 
 | 项目 | 结果 |
 |---|---|
@@ -42,9 +42,9 @@
 | `check:design` | **11 份设计文档 / 索引 12 行 / 代码归属 71 条**：front-matter 与索引双向一致；漂移检查（P1）走 `verify:release --strict` |
 | `check:ops` | **0 份定稿计划 / 当前操作 0（上限 1）/ 排队 0 / 完成登记 0**（2026-11-19 文档重建后队列清空） |
 | `check:conform` | **39 条 / 0 不符**（强 17 · 弱 22） |
-| `check:host` | **51/51**（本机 DSH Desktop 0.2.3-alpha.2；9 条 `ui-*` 已按压缩产物重写，§8.2） |
-| `check:shapes` | **10/10**（本机 0.2.3-alpha.2 的 `app.asar.unpacked` 布局，2026-12-07 实测） |
-| E2E / 发版矩阵 | **E2E 26/26 + default-smoke 28/28 + N1 长驻提炼 PASS + 升级 smoke PASS（§16.14 清库契约）+ `release-matrix` PASS**（2026-12-05） |
+| `check:host` | **51/51**（本机 DSH Desktop 0.2.3-alpha.4 / build `a5c80d0cbd38`；§8 的逐条对照基线仍记 alpha.2） |
+| `check:shapes` | **10/10**（本机 0.2.3-alpha.4 的 `app.asar.unpacked` 布局，2026-12-09 实测） |
+| E2E / 发版矩阵 | **E2E 26/26 + default-smoke 28/28 + N1 长驻提炼 PASS + 升级 smoke PASS（§16.14 清库契约）+ `release-matrix` PASS**（2026-12-09） |
 
 ## 验证与复现
 
@@ -58,7 +58,7 @@ node tools/check-design.mjs --history # 只查"代码改了、对应设计文档
 - **沙箱里跑单文件**用 `node --test --test-isolation=none test/<file>.test.mjs`（不加会 `spawn EPERM`）；全量单测在当前 Windows 沙箱里**逐文件**跑（一次性传 `test/*.test.mjs` 会在 spawn 阶段 EPERM；全部塞进 `--test-isolation=none` 又会串味）。
 - `check:host` 自动探测本机 DSH 安装位置；探测不到时用 `$env:DSH_ASAR` 指向 `app.asar`。
 - 4 项 skip 都有判据：建 symlink 需开发者模式（3 项，探测而非猜平台）、sidecar 看门狗依赖 POSIX shell（Windows 1 项，显式 SKIP）。
-- **本机验证边界（2026-12-07 复核）**：逐文件单测 64/64、四道门禁、conform / host（51/51）/ shapes（10/10）全绿；`npm test` 的一次性 spawn 形态在当前 Windows 沙箱被 EPERM 挡住，改用逐文件跑。E2E、升级 smoke 与 `release-matrix` 本次未重跑（2026-12-05 的通过记录见上表）。
+- **本机验证边界（2026-12-09 发布验证）**：逐文件单测 64/64、四道门禁、conform / host（51/51）/ shapes（10/10）全绿；E2E、升级 smoke 与 `release-matrix` 同轮重跑通过（见「发布验证」）。`npm test` 在 2026-12-09 的 danger-full-access 会话里也能直接跑通。
 
 ## 安装与启用
 
@@ -72,7 +72,7 @@ node tools/check-design.mjs --history # 只查"代码改了、对应设计文档
 3. **owner 设置页 / API 与热重建**：有单元测试，缺隔离 profile 的集成矩阵，排到 0.8+。
 4. **C / E 暂缓**：20k 检索 p95 ≈ 35 ms（`bench-results/search-bench.json` 是双路时代的历史实测，纯向量单路未重跑），远低于 300 ms 预算；E2（Windows sidecar）等宿主证据与需求。
 5. 记忆池是本机明文存储；hard forget 不能撤回已经发送到外部 embedding 服务的向量。
-6. 认证明细：认证基线为 DSH Desktop **0.2.3-alpha.2**（build `ffe65ce6c62e`）/ Session 格式 V4；本机当前宿主即这一版，`check:host` 51/51（见上表）。
+6. 认证明细：§8 的逐条对照基线仍记 DSH Desktop **0.2.3-alpha.2**（build `ffe65ce6c62e`）/ Session 格式 V4；本机当前宿主已是 **0.2.3-alpha.4**（build `a5c80d0cbd38`），2026-12-09 实测 `check:host` 51/51、`check:shapes` 10/10。
 7. **没有 embedding 端点就不召回**（2026-11-24 裁决）：自动注入与 `memory_recall` / `memory_forget` 的检索都不可用，注入侧每会话提示一次；写记忆、提炼主流程、记忆页列表不受影响（提炼时的关系判断候选集会为空）。README 的配置段给出 Ollama / 自建 ONNX 两条接入路。
 8. **纯向量单路的三条代价**（2026-11-24）：① `privateWorkspaces` 里的记录**从不嵌入**（`remember` 带 `skip`），纯向量后任何检索入口都找不到它们——包括你自己的记忆页查询，只能靠记忆页列表浏览；② 思考块（`thinking`）没有向量，`memory_recall` 按 id 仍能展开，**按 query 不再命中思考正文**；③ 注入门槛 `soloCos`（默认 0.55）是唯一的准入线，它的等效严格度随 embedding 模型漂移，换模型必须重扫（`tools/gate-sweep.mjs` 扫 `soloCos` × `vectorMinScore`）。
 9. **离线评估量不了语义**：`tools/eval-frozen.mjs` 的"向量"是词袋哈希替身，只回归管线。当前实测 frozen-v2：检索口径 R@1 0.973 / R@5 1.0，注入口径 R@1 0.486（37 条正例里 19 条没有任何候选过 `soloCos`）——这组数字反映的是替身余弦刻度与真实模型的差异，**不能当作召回质量**；质量必须用真端点重测。
@@ -80,7 +80,7 @@ node tools/check-design.mjs --history # 只查"代码改了、对应设计文档
 
 ## 下一个里程碑
 
-**0.1.x**：工作树新增未发布的身份卡层（§17）与子代理静态层可见性（§4.6）；先跑 `verify:release` 决定是否发版。之后的数据积累是被动等待项。
+**0.1.x**：0.1.2 已打 tag 并 push（身份卡层 §17 + 子代理静态层可见性 §4.6）；GitHub Release 尚未创建。之后的数据积累是被动等待项。
 
 ## 文档体系（2026-11-19 重建）
 
@@ -119,17 +119,18 @@ node tools/check-design.mjs --history # 只查"代码改了、对应设计文档
 
 **为什么回填要 118.9 s**：CPU 上 bge-m3 Q8 约 136 ms/条，743 条即约 101 s，其余是排队与写盘。GPU 上同模型约 13 ms/条（约 10 s 跑完），但本机未启用 GPU（面板「当前推理」显示 CPU）。
 
-## 发布验证（2026-12-06 复测，0.1.1）
+## 发布验证（2026-12-09，0.1.2）
 
 | 步骤 | 结果 | 命令 |
 |---|---|---|
-| 单测 + 四道门禁 | **758/755/3** 全绿（**0.1.1 发布时历史快照**；当前工作树数字见上表） | `npm test` |
-| 宿主接缝 | **51/51**（`ui-*` 已按 0.2.3-alpha.2 压缩产物重写，§8.2） | `check-host-compat.mjs`（`DSH_ASAR=<本机 app.asar 路径>`） |
+| 单测 + 四道门禁 | **817/813/4** 全绿 | `npm test` |
+| 宿主接缝 | **51/51**（0.2.3-alpha.4 / build `a5c80d0cbd38`；§8 对照基线仍记 alpha.2） | `check-host-compat.mjs`（`DSH_ASAR=<本机 app.asar 路径>`） |
 | 会话形状 | **10/10** | `check-session-shapes.mjs` |
 | 代码与文档一致 | **39 条 / 0 不符** | `check-code-vs-docs.mjs` |
-| 设计同提交纪律 | **漂移 0**（3 个提交，豁免 0） | `check-design.mjs --history --strict` |
+| 设计同提交纪律 | **漂移 0**（发布提交后复跑，豁免 0） | `check-design.mjs --history --strict` |
 | 对话 E2E（隔离 profile） | **26/26**；默认配置冒烟 **28/28** | `e2e-conversation.mjs`（`DSH_E2E_ASAR=…`） |
-| 发布矩阵（tarball → E2E → 升级 smoke → 默认抽取 smoke） | **PASS** | `release-matrix.mjs`（`DSH_ASAR` + `DSH_E2E_ASAR`） |
+| 发布矩阵（tarball → E2E → 升级 smoke → 默认抽取 smoke） | **PASS**（N1 长驻提炼也通过） | `release-matrix.mjs`（`DSH_ASAR` + `DSH_E2E_ASAR`） |
+| 发布物 | **neural-mind-0.1.2.tgz** 666,725 B / 111 文件；sha256 `E6C24E926F6B6176CE2FBF771A32F4185BBFAE6FF3ABD5173738A807D6FE4912`（已登记 `SHA256SUMS`；GitHub Release / asset 未上传） | `npm pack` / `SHA256SUMS` |
 
 > 两处环境变量不是可选项：本机 DSH 装在非标准位置，三个工具都探测不到桌面壳，必须显式给 `app.asar` 路径，否则会在探测阶段就失败（不是插件的错）。
 

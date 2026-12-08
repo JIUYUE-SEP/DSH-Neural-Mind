@@ -1,6 +1,6 @@
 # neural-mind
 
-给 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 的**心智插件**：一个自动记住、自动想起、可显式管理的**长期记忆池**，外加一层可以自我提议、但由你采纳才落笔的 **SOUL 人格设定**、**L1 用户画像**，以及每轮固定注入的**身份卡**（名字 / 外号 / 自称）。（版本号已于 2026-12-05 重置为 0.1.0，当前 0.1.1；正文里带旧版本号的说明保留，只用于追溯当时的改动。当前存储按 §16.14 清库，不迁移旧域，见下文「隐私与数据边界」。）
+给 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 的**心智插件**：一个自动记住、自动想起、可显式管理的**长期记忆池**，外加一层可以自我提议、但由你采纳才落笔的 **SOUL 人格设定**、**L1 用户画像**，以及每轮固定注入的**身份卡**（名字 / 外号 / 自称）。（版本号已于 2026-12-05 重置为 0.1.0，当前 0.1.2；正文里带旧版本号的说明保留，只用于追溯当时的改动。当前存储按 §16.14 清库，不迁移旧域，见下文「隐私与数据边界」。）
 
 - **不打扰聊天**：耗时操作全在后台；任何环节失败，对话照常；每轮内联注入预算 ≤ 300ms。
 - **有凭有据**：每条记忆带来源（工作区 / 会话 / 时间），可被印证、可被质疑、可被取代；来源按会话原文角色判定，模型自报不算数（0.6.6）。
@@ -157,7 +157,7 @@ ollama pull bge-m3                                  # 中文强，1024 维；小
 
 ## 兼容性
 
-认证基线：**DSH Desktop 0.2.3-alpha.2（build ffe65ce6c62e）/ Session 格式 V4**。`check:seams` 12/12、`check:shapes` 10/10、`check:host` 51/51、E2E 26/26、升级 smoke（§16.14 清库契约）与 `release-matrix` 均已通过。支持范围自 0.2.0-rc.1（V4）起，0.1.x（V3 会话格式、旧 settings 通道）不在支持范围。宿主升级后先跑 `check:host`：9 条 `ui-*` 断言已按 0.2.3-alpha.2 的压缩产物重写（对照表见 §8.2），产物排版再变时按同一张表复核。
+认证基线：**DSH Desktop 0.2.3-alpha.2（build ffe65ce6c62e）/ Session 格式 V4**；2026-12-09 在本机 **0.2.3-alpha.4（build a5c80d0cbd38）** 上复测 `check:seams` 12/12、`check:shapes` 10/10、`check:host` 51/51、E2E 26/26、升级 smoke（§16.14 清库契约）与 `release-matrix` 全过（§8 的逐条对照仍以 alpha.2 为基线）。支持范围自 0.2.0-rc.1（V4）起，0.1.x（V3 会话格式、旧 settings 通道）不在支持范围。宿主升级后先跑 `check:host`：9 条 `ui-*` 断言已按 0.2.3-alpha.2 的压缩产物重写（对照表见 §8.2），产物排版再变时按同一张表复核。
 
 `npm run check:host` 自动探测本机桌面壳并逐条断言接缝（只读 `app.asar`；装在非标准位置时用 `DSH_ASAR=<app.asar 路径>` 指定）；`npm run check:shapes` 用 live 宿主编解码器验证消息形状；`npm run test:e2e` 用本地 mock LLM 在隔离 DSH 上跑两轮真实对话，断言注入消息被 Session V4 持久化（零账号、零网络，不碰你的 DSH）。
 
