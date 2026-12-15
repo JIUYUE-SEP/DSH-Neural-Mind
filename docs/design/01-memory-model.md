@@ -1,7 +1,7 @@
 ---
 id: 1
 title: "记忆模型:热缓冲 + 四层 + 暂存区"
-verified: 2026-12-06
+verified: 2026-12-16
 code: [lib/schema.js, lib/hotbuffer.js, lib/text.js]
 ---
 
@@ -189,3 +189,5 @@ L0 写入后的"落盘向量 + 同步内存语料"两步动作改由 `lib/embed-
 
 **`global` 槽的字段必须逐个声明（0.7.0 复审）。** 注入标注落在 `store.global.injectionFeedback`，而 `storageDomain` 打开域时会用 `globalState` 解析这个槽——zod 默认 strip 未声明的键。漏声明的后果不是"字段读不到"，而是每次 open（含每次热重建）把它从内存态剥掉，随后任意一次 global 写（每回合的工作区登记就够）再把剥离后的对象整份写回，盘上那份一起没。已经踩过一次（`seenWorkspaces`），这次是 `injectionFeedback`。新字段一律先加声明再加写入，护栏是 `test/feedback.test.mjs` 里那条走真实 `globalState` 的跨重启用例。
 **按字素截断（0.7.0 复审）**：`truncateChars` / `makeExcerpt` 现在按字素（`Intl.Segmenter`，无 ICU 退回码点）切，不再切出孤立代理对或断开 ZWJ 序列——这些片段会落进 L0 与记忆正文，切坏了是数据层面的损坏，不只是显示问题。`text.js` 的注释长期写 NFC、实现是 NFKC，以实现为准（搜索归一即 NFKC + 小写）。
+
+**写路径收口与检测归一（2026-12-16 复审）。** L0 热缓冲的 `markDigested` 不再用 `bestEffort` 静默吞失败：返回 `{ ok, failed }`，调用方只有拿到 `ok` 才能把 outbox 标完成并删批次答卷；失败时批次退回 `markDeferred`（不涨重试、不进死信、保留答卷与 L0），重试时发现答卷已 `done`，只补标 digested。条数保险丝由调用方在 outbox 登记成功后调 `checkFuse(sessionId)`（`writeTurn` 自身不再触发，否则本次回合还没登记、flush 看不到它）。`findByTurnAll` 按 `(sessionId, turn)` 找出全部副本，重复投递留下的旧副本与 digested 标记都以它为准。`lib/text.js` 的 `normalizeForDetection`（只用于密钥 / 注入 / 模型名检测，不改落盘内容）补齐 bidi 隔离符（U+2066–U+2069）、软连字符 U+00AD 等不可见格式字符与 NFKC 归一；搜索用的 `normalizeForMatch` 仍只做 NFKC + 小写。`lib/schema.js` 给 SOUL 提议新增可选字段 `soulBaseHash`（生成时基于的 SOUL 内容哈希，用于 §4.4 冲突确认），可选字段不升存储版本号，旧提议没有它时按"无基线"口径处理。

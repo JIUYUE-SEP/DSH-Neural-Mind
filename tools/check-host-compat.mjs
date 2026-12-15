@@ -34,6 +34,37 @@ const REF_DIR = (() => {
   const nested = join(REF_ROOT, 'dsh', 'node_modules', '@deepseek-ai')
   return fs.existsSync(nested) ? nested : REF_ROOT
 })()
+const ownPkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+/** 轻量版本比较：只覆盖 package.json engines.node 用到的写法（^ / >= / > / <= / < / = 与 ||），避免为一个提示引入 semver 依赖。 */
+const parseVer = (v) => String(v).replace(/^v/, '').split(/[-+]/)[0].split('.').map((n) => Number(n) || 0)
+function cmpVer(a, b) {
+  for (let i = 0; i < 3; i++) {
+    const d = (a[i] ?? 0) - (b[i] ?? 0)
+    if (d !== 0) return d < 0 ? -1 : 1
+  }
+  return 0
+}
+function satisfiesNode(version, range) {
+  const v = parseVer(version)
+  return String(range).split('||').some((part) => part.trim().split(/\s+/).every((token) => {
+    const m = /^(\^|>=|<=|>|<|=)?\s*v?(\d+(?:\.\d+){0,2})$/.exec(token)
+    if (m === null) return false
+    const op = m[1] ?? '='
+    const t = parseVer(m[2])
+    const c = cmpVer(v, t)
+    if (op === '^') {
+      if (c < 0) return false
+      if (t[0] > 0) return v[0] === t[0]
+      if (t[1] > 0) return v[0] === 0 && v[1] === t[1]
+      return v[0] === 0 && v[1] === 0 && v[2] === t[2]
+    }
+    if (op === '>=') return c >= 0
+    if (op === '>') return c > 0
+    if (op === '<=') return c <= 0
+    if (op === '<') return c < 0
+    return c === 0
+  }))
+}
 if (!fs.existsSync(ASAR)) {
   process.stderr.write(`读不到 asar:${ASAR || '(未自动探测到已安装的桌面壳)'}\n` +
     '用参数或 DSH_ASAR 指定路径,例如 F:/deepseek-harness/resources/app.asar;\n' +
@@ -48,12 +79,13 @@ console.log(`   桌面壳 ${shellPkg.name ?? '?'} = ${shellPkg.version ?? '?'}  
 const rtPath = ASAR.replace(/app\.asar$/, 'runtime/versions.json')
 if (fs.existsSync(rtPath)) {
   const rt = JSON.parse(fs.readFileSync(rtPath, 'utf8'))
-  const need = process.env.DSH_NODE || '24'
-  console.log(`   内置 Node ${rt.node} / pnpm ${rt.pnpm} —— 插件 engines 要求 ^22.19 || >=24:${String(rt.node).startsWith(need) ? '满足' : '⚠ 核对 engines'}`)
+  const nodeRange = ownPkg.engines?.node ?? ''
+  const nodeOk = nodeRange === '' ? null : satisfiesNode(rt.node, nodeRange)
+  console.log(`   内置 Node ${rt.node} / pnpm ${rt.pnpm} —— 插件 engines 要求 ${nodeRange || '(未声明)'}:${nodeOk === null ? '未判定' : nodeOk ? '满足' : '⚠ 不满足 engines'}`)
 }
 const hostSchemastery = JSON.parse(readAsar(ASAR, `${ROOT}/schemastery/package.json`) ?? '{}').version
 const ownSchemastery = JSON.parse(fs.readFileSync(new URL('../node_modules/@deepseek-ai/schemastery/package.json', import.meta.url), 'utf8')).version
-const ownPinned = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).dependencies?.['@deepseek-ai/schemastery']
+const ownPinned = ownPkg.dependencies?.['@deepseek-ai/schemastery']
 console.log(`   Schemastery:宿主内置 ${hostSchemastery} / 插件装的是 ${ownSchemastery}(锁 ${ownPinned})——`
   + `${hostSchemastery === ownSchemastery ? '版本一致' : '不同版本'};`.trim(),
   `\n   (解析走插件自己那份,红线在插件侧:必须支持 .volatile(),见 §8.1 的「打开设置页」行)`)
@@ -203,7 +235,6 @@ if (bad === 0) console.log(`   ✓ ${SEAMS.length} 条全部命中`)
 
 // ── ④ 插件声明校验(dsh.client.inject 的包必须真实存在)────────────────────
 console.log('\n④ 插件声明校验')
-const ownPkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
 let manifestBad = 0
 const inject = ownPkg.dsh?.client?.inject ?? []
 for (const pkgName of inject) {
@@ -229,4 +260,3 @@ const failed = bad + manifestBad
 console.log(`\n结论:${failed === 0 ? '兼容 —— 插件依赖的接缝在 live 宿主上逐条存在,声明也与宿主对得上' : `有 ${failed} 项不通过(${bad} 条接缝 + ${manifestBad} 项声明)—— 按 DESIGN §8.1/§8.2 对应小节复核代码`}`)
 console.log('提示:本工具只证明"API 还在 + 声明对得上";"语义没变"要靠 npm test 与隔离 profile 端到端(HANDOFF 第四轮:Session V4 就是存在但语义变了的坑)。')
 process.exit(failed === 0 ? 0 : 1)
-

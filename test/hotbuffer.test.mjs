@@ -47,7 +47,7 @@ test('A9:sweep 不得删除 hidden L0(hidden 是遗忘区间的唯一元数据)'
   assert.ok(table.get('hb_hidden_dead') !== undefined, 'hidden 死信也不能删')
 })
 
-test('A9:hidden L0 不计入热缓冲保险丝的未消化计数', async () => {
+test('A9:hidden L0 不计入热缓冲保险丝的未消化计数;checkFuse 由调用方在登记后触发', async () => {
   const { buffer, table, fuse } = makeBuffer({ hotBufferMaxEntries: 1 })
   const now = new Date().toISOString()
   const base = {
@@ -62,7 +62,15 @@ test('A9:hidden L0 不计入热缓冲保险丝的未消化计数', async () => {
     userTexts: ['hello'], assistantTexts: ['world'], toolCalls: [], thinkingTexts: [], truncated: false,
   }, { id: '/x', label: 'x' })
 
+  // writeTurn 本身不再触发保险丝(此时本次回合还没登记 outbox,flush 会看不到它);
+  // 调用方在 outbox.register 成功后调 checkFuse。只剩 1 条未消化 → 不触发。
+  assert.equal(fuse(), 0, 'writeTurn 不再直接触发保险丝')
+  buffer.checkFuse('s')
   assert.equal(fuse(), 0, '只有 1 条真正未消化的新 L0,不应触发保险丝')
+  // 正对照:超过上限必须真的触发(否则上面两条只是"恒不调用"的假绿)。
+  await table.put('hb_undigested_2', { ...base, hidden: false, id: 'hb_undigested_2', content: 'more', turn: 4 })
+  buffer.checkFuse('s')
+  assert.equal(fuse(), 1, '未消化 2 条 > 上限 1 → 触发一次')
 })
 
 // ── 长度合同:renderHotContent 截后不越界(原 truncateChars 在截断处另加 16 字符标记)──────

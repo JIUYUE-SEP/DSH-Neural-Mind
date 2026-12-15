@@ -485,3 +485,81 @@ test('主人视角查询:只有外部 + 配了隐私工作区 → 策略挡住,�
   assert.equal(publicQuery.model, 'http-test')
   assert.deepEqual(external.calls.query, ['公开查询'])
 })
+
+// ---------------------------------------------------------------------------
+// semanticSearch.enabled=false:被关闭的 lane 不得进入任何路由决策(§5.12/D5)
+// ---------------------------------------------------------------------------
+
+test('disabled 后端:enabled=false 的 lane 不当 primary、不回落、不写向量;自动 paths 零调用,显式 probe 例外', async () => {
+  const local = Object.assign(fakeBackend('local-test', { vector: [0, 1, 0] }), {
+    enabled: false,
+    load: async () => { throw new Error('已关闭的内置 lane 不得被 load') },
+  })
+  const external = Object.assign(fakeBackend('http-test', { vector: [1, 0, 0] }), {
+    enabled: false,
+    probe: async () => ({ ok: true, marker: 'explicit-probe' }),
+  })
+  const router = createEmbedRouter({ local, external, privateWorkspaces: ['/priv'] })
+
+  assert.equal(await router.available(), false, '两路都关闭 → 向量路不可用')
+  assert.equal(router.modelFor(''), '', '已关闭的外部 lane 不得冒充公开区首选模型')
+  assert.equal(await router.embedQuery('公开区查询'), null)
+  assert.equal(await router.embedQuery('隐私区查询', '/priv'), null)
+  assert.equal(await router.embedQuery('记忆页查询', OWNER_SCOPE), null)
+  assert.equal(await router.embedQueryForOwner('记忆页查询'), null)
+  assert.deepEqual(await router.targets(''), [], '公开区不得写任何向量')
+  assert.deepEqual(await router.targets('/priv'), [], '隐私区不得写任何向量')
+  assert.deepEqual(await router.embedChunksFor('', '公开正文'), [])
+  assert.deepEqual(await router.embedChunksFor('/priv', '隐私正文'), [])
+  await router.load()
+  const d = router.describe()
+  assert.equal(d.activeLanes, 0)
+  assert.equal(d.lanes.local, null, '面板不得把已关闭的内置 lane 报成在跑')
+  assert.equal(d.lanes.external, null)
+  assert.deepEqual(local.calls.query, [], '内置 lane 零查询调用')
+  assert.deepEqual(local.calls.chunks, [], '内置 lane 零写入调用')
+  assert.deepEqual(external.calls.query, [], '外部 lane 零查询调用')
+  assert.deepEqual(external.calls.chunks, [], '外部 lane 零写入调用')
+
+  // 显式探针是唯一例外:直接打到配置的后端,走它自己的 probe。
+  const probed = await router.probe()
+  assert.deepEqual(probed, { ok: true, marker: 'explicit-probe' })
+})
+
+test('disabled 外部 + 启用内置:公开区直接由内置作 primary,已关闭的外部零调用、不参与写入', async () => {
+  const local = fakeBackend('local-test', { vector: [0, 1, 0] })
+  const external = Object.assign(fakeBackend('http-test', { vector: [1, 0, 0] }), { enabled: false })
+  const router = createEmbedRouter({ local, external, privateWorkspaces: [] })
+
+  assert.equal(await router.available(), true)
+  const q = await router.embedQuery('公开查询')
+  assert.ok(q !== null)
+  assert.equal(q.model, 'local-test', '已关闭的外部不得占 primary')
+  assert.equal(q.fellBack, false, '这是正常首选内置,不是外部失败后的回落')
+  assert.deepEqual(q.vector, [0, 1, 0])
+  assert.deepEqual(external.calls.query, [], '外部零查询调用')
+  const written = await router.embedChunksFor('', '公开正文')
+  assert.deepEqual(written.map((w) => w.model), ['local-test'], '公开区也不再写已关闭外部那一路')
+  assert.deepEqual(external.calls.chunks, [], '外部零写入调用')
+  assert.deepEqual(local.calls.chunks, ['公开正文'])
+})
+
+test('disabled 内置 + 启用外部:隐私查询不得回落到关闭的内置;公开区可用外部', async () => {
+  const local = Object.assign(fakeBackend('local-test', { vector: [0, 1, 0] }), { enabled: false })
+  const external = fakeBackend('http-test', { vector: [1, 0, 0] })
+  const router = createEmbedRouter({ local, external, privateWorkspaces: ['/priv'] })
+
+  assert.equal(await router.available(), true)
+  // 隐私工作区只该走内置;内置被关闭时不能拿外部补,也不能悄悄用"假内置"。
+  assert.equal(await router.embedQuery('隐私查询', '/priv'), null)
+  assert.deepEqual(await router.embedChunksFor('/priv', '隐私正文'), [])
+  assert.equal(await router.embedQueryForOwner('记忆页查询'), null, '主人视角只认内置;内置关闭时不回落外部')
+  assert.deepEqual(local.calls.query, [], '已关闭的内置零调用')
+  assert.deepEqual(local.calls.chunks, [])
+  assert.deepEqual(external.calls.query, [], '主人视角在只有(启用的)外部+有隐私区时仍被 ownerQueryBlocked 挡住,外部零调用')
+  assert.deepEqual(external.calls.chunks, [], '隐私正文零外发')
+
+  // 对照:公开查询照常走外部(证明 router 不是整体不可用,只是过滤了 disabled lane)。
+  const pub = await router.embedQuery('公开查询')
+  assert.equal(pub.model, 'http-test')
+})

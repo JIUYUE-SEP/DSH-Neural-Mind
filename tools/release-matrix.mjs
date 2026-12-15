@@ -7,8 +7,10 @@
  * - 升级 smoke 按 §16.14 **清库契约**验收:上一版写在旧域的记录不迁移(旧目录原样保留、新域 0 条),
  *   候选版自己写的新记忆必须落进新域并在下一轮注入;不再断言"旧记忆还在"。
  * - 打包文件名与内容清单、client bundle 新鲜度由 prepack/npm pack 保证。
+ * - 校验和默认**只读比对**：`bench-results/artifacts/SHA256SUMS` 是受控文件，矩阵不覆盖它。
+ *   同名行哈希不一致或缺失即失败；只有在确认发布物要登记时由人显式传 `--update-sums` 才写。
  *
- * 用法:node tools/release-matrix.mjs [--keep] [--skip-default-smoke]
+ * 用法:node tools/release-matrix.mjs [--keep] [--skip-default-smoke] [--update-sums]
  */
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -21,6 +23,7 @@ const REPO = resolve(fileURLToPath(new URL('..', import.meta.url)))
 const argv = process.argv.slice(2)
 const keep = argv.includes('--keep')
 const skipDefaultSmoke = argv.includes('--skip-default-smoke')
+const updateSums = argv.includes('--update-sums')
 const nodeBin = process.execPath
 const nodeDir = dirname(nodeBin)
 const npmBin = process.env.NPM_BIN ?? (process.platform === 'win32' ? join(nodeDir, 'npm.cmd') : join(nodeDir, 'npm'))
@@ -100,19 +103,43 @@ if (!skipDefaultSmoke) {
 }
 
 // 产物校验和必须落盘可查:发布物与校验和只写 bench-results/artifacts/SHA256SUMS。
-// 之前的矩阵手里有 shasum/integrity,却只打进会被删掉的临时报告里。
+// 该文件是受控的已发布事实：默认只读比对同名行，绝不覆盖既有登记；
+// 只有显式 `--update-sums`（登记新发布物或人工确认更新）才写回。
 const tarballBytes = readFileSync(tarballPath)
 const sha256 = createHash('sha256').update(tarballBytes).digest('hex').toUpperCase()
+const sumsRel = 'bench-results/artifacts/SHA256SUMS'
 const sumsPath = join(REPO, 'bench-results', 'artifacts', 'SHA256SUMS')
 const line = `${sha256}  ${entry.filename}`
-const existing = existsSync(sumsPath) ? readFileSync(sumsPath, 'utf8').split('\n') : []
-const kept = existing.filter((row) => row.trim() !== '' && !row.endsWith(`  ${entry.filename}`))
-writeFileSync(sumsPath, [...kept, line].sort().join('\n') + '\n', 'utf8')
+const existing = existsSync(sumsPath)
+  ? readFileSync(sumsPath, 'utf8').split(/\r?\n/).map((row) => row.trim()).filter((row) => row !== '')
+  : []
+const sameName = existing.filter((row) => row.endsWith(`  ${entry.filename}`))
+if (updateSums) {
+  const kept = existing.filter((row) => !row.endsWith(`  ${entry.filename}`))
+  writeFileSync(sumsPath, [...kept, line].sort().join('\n') + '\n', 'utf8')
+  console.log(`\n✓ 已用 --update-sums 写入 ${sumsRel}: ${line}`)
+} else {
+  if (sameName.length === 0) {
+    fail(`SHA256SUMS 没有登记 ${entry.filename}（默认只读比对，不写受控文件）。` +
+      `确认这是要登记的发布物后，显式运行 \`node tools/release-matrix.mjs --update-sums\`（或由人工更新 ${sumsRel}）再重跑默认门禁。`)
+  }
+  if (sameName.length > 1) {
+    fail(`SHA256SUMS 里 ${entry.filename} 有 ${sameName.length} 行登记（重复）：\n  ${sameName.join('\n  ')}`)
+  }
+  const recorded = /^([0-9A-Fa-f]{64})\s+\*?(.+)$/.exec(sameName[0])?.[1]?.toUpperCase() ?? ''
+  if (recorded !== sha256) {
+    fail(`tarball SHA256 与 ${sumsRel} 既有登记不一致（默认只读比对，未写文件）：\n` +
+      `  实测 ${sha256}\n  登记 ${recorded || '(无法解析)'}  ${entry.filename}\n` +
+      '  已发布校验和不可覆盖；若这是新的发布物，请先升版本号并人工确认后显式传 --update-sums。')
+  }
+  console.log(`\n✓ tarball SHA256 与 ${sumsRel} 既有登记一致（只读比对，未写文件）: ${sha256}`)
+}
 
 const report = {
   generatedAt: new Date().toISOString(),
   tarball: entry.filename,
   sha256,
+  sumsUpdated: updateSums,
   previous,
   files: [...files].sort(),
   node: process.version,

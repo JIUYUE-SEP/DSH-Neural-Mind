@@ -11,7 +11,7 @@
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { stripPackagePrefix, untar } from '../lib/untar.js'
+import { stripPackagePrefix, UNTAR_LIMITS, untar } from '../lib/untar.js'
 
 // ---------------------------------------------------------------------------
 // 最小 tar 写入器(只够造测试输入;解析侧才是被测对象)
@@ -188,4 +188,89 @@ test('untar:链接与设备条目跳过(不猜语义),普通文件不受影响',
     { name: 'package/ok.js', data: 'ok' },
   ]))
   assert.deepEqual(entries.map((entry) => entry.path), ['package/ok.js'])
+})
+
+test('untar:Windows 归一(尾随点/空格/.. )、UNC、盘符相对、混合分隔符路径一律拒绝,普通文件名不误伤', () => {
+  const malicious = [
+    '.. /evil-a.txt',
+    '..  /evil-b.txt',
+    '.../evil-c.txt',
+    '.. ./evil-d.txt',
+    'package/.. /evil-e.txt',
+    'package/.../evil-f.txt',
+    'package/dir./evil-g.txt',
+    'package/dir /evil-h.txt',
+    'package/trailing-dot.',
+    'package/trailing-space ',
+    '//server/share/evil-i.txt',
+    '\\\\server\\share\\evil-j.txt',
+    'C:evil-k.txt',
+    'C:/evil-l.txt',
+    './C:/evil-m.txt',
+    '././C:evil-n.txt',
+    'package/C:/evil-o.txt',
+    'package/foo:bar.txt',
+    'package\\..\\evil-p.txt',
+    'package/..\\evil-q.txt',
+    'package\\../evil-r.txt',
+    '..\\..\\evil-s.txt',
+    '././../evil-t.txt',
+    '/root-relative.txt',
+    '\\root-relative2.txt',
+  ]
+  const ordinary = [
+    'package/ok.js',
+    'package/file.name.js',
+    'package/with space.txt',
+    'package/.hidden',
+    'package/a..b.js',
+    'package/dir/.keep/file.txt',
+    'package/@scope/pkg/index.js',
+    'package/中文 名称.txt',
+    'package/trailing-dir/',
+  ]
+  const entries = untar(tar([
+    ...malicious.map((name) => ({ name, data: 'bad' })),
+    ...ordinary.map((name) => ({ name, data: 'ok', ...(name.endsWith('/') ? { type: '5' } : {}) })),
+  ]))
+  assert.deepEqual(entries.map((entry) => entry.path), ordinary)
+  for (const entry of entries) {
+    if (entry.type === 'file') assert.equal(entry.data.toString('utf8'), 'ok')
+  }
+  assert.equal(entries.some((entry) => entry.data?.toString('utf8').includes('bad')), false)
+})
+
+test('untar:pax 长路径里的 Windows 归一穿越同样被拒绝', () => {
+  const prefix = `package/${'d/'.repeat(60)}`
+  const bad = `${prefix}.. /evil.txt`
+  const good = `${prefix}ok.txt`
+  assert.ok(Buffer.byteLength(bad, 'utf8') > 100, '这条用例必须真的走 pax 长路径分支')
+  const entries = untar(tar([
+    { name: bad, data: 'x' },
+    { name: good, data: 'ok' },
+  ]))
+  assert.deepEqual(entries.map((entry) => entry.path), [good])
+  assert.equal(entries[0].data.toString('utf8'), 'ok')
+})
+
+test('untar:条目数与数据总量上限挡住条目表/压缩炸弹式输入(pax 头也计数)', () => {
+  // 20 个普通文件条目:注入 maxEntries=5 必须在第 6 个头就失败,而不是把 20 个对象都建出来。
+  const many = Array.from({ length: 20 }, (_, i) => ({ name: `package/f${i}.txt`, data: 'x' }))
+  assert.throws(() => untar(tar(many), { maxEntries: 5 }), /条目数超过上限\(5\)/)
+  // 刚好不超上限时可以正常解析,证明不是把所有输入都拒了。
+  assert.equal(untar(tar(many), { maxEntries: 20 }).length, 20)
+  // 数据总量:两个 10 字节文件,上限 15 → 第二个超限即失败。
+  const files = tar([
+    { name: 'package/a.txt', data: '0123456789' },
+    { name: 'package/b.txt', data: '0123456789' },
+  ])
+  assert.throws(() => untar(files, { maxTotalBytes: 15 }), /数据总量超过上限\(15 字节\)/)
+  assert.equal(untar(files, { maxTotalBytes: 20 }).length, 2)
+  // pax 扩展头也计入条目数:否则大量 pax 头能绕过条目上限。
+  const longName = `package/${'deep/'.repeat(20)}x.js`
+  assert.ok(Buffer.byteLength(longName, 'utf8') > 100, '这条用例必须真的产生 pax 扩展头')
+  assert.throws(() => untar(tar([{ name: longName, data: 'x' }]), { maxEntries: 1 }), /条目数超过上限/)
+  // 默认上限是公开常量,不是隐形的"没有上限"。
+  assert.ok(UNTAR_LIMITS.maxEntries > 0)
+  assert.ok(UNTAR_LIMITS.maxTotalBytes > 0)
 })

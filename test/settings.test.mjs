@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { after, test } from 'node:test'
 import { readFile, writeFile } from 'node:fs/promises'
 import { apply, Config } from '../lib/index.js'
+import { sha1 } from '../lib/util.js'
 import {
   createFakeCtx,
   fakeSession,
@@ -838,7 +839,7 @@ test('/neural-mind/api:整篇提议(replace)采纳 = 整篇替换,不是追加(0
     assert.ok(await waitFor(() => route !== null), '路由已注册')
     const now = new Date().toISOString()
     await fake.tables.memories.put('m_full1', {
-      id: 'm_full1', content: '# Vector\n\n新人格:整篇替换。', kind: 'soul', source: 'assistant', entity: 'soul', stagedBy: 'model', soulMode: 'replace', soulReason: '语气太像通用助手',
+      id: 'm_full1', content: '# Vector\n\n新人格:整篇替换。', kind: 'soul', source: 'assistant', entity: 'soul', stagedBy: 'model', soulMode: 'replace', soulBaseHash: sha1('# Vector\n\n旧人格,整段会被替换掉。'), soulReason: '语气太像通用助手',
       importance: 6, confidence: 0.7, eventTime: now,
       workspaceId: '(unknown)', sessionId: 's-x', evidence: [], status: 'staged', createdAt: now,
     })

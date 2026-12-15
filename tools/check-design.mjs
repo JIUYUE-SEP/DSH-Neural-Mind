@@ -17,8 +17,9 @@
  *   代码 ↔ 设计「同提交纪律」：某提交改了设计文档 code: 声明的文件，却没在同提交改那份文档 = 漂移。
  *   批量读取：2 次 git log 拿全部提交，开销与提交数基本无关。
  *   - 豁免：提交信息里有独占一行 `Design: none`（可审计的显式跳过）
- *   - 基线：--since <rev> 优先，其次读配置的 baselineFile（写 ROOT = 从仓库根提交起算），最后退化为最近 tag
- *   - 不加 --strict 时漂移只告警；但「检查本身出错」（不是 git 仓库 / 浅克隆 / 基线解析失败）
+ *   - 基线：--since <rev> 优先，其次读配置的 baselineFile（写 ROOT = 从仓库根提交起算），最后退化为最近 tag；
+ *     基线必须是 HEAD 的祖先（否则 since..HEAD 会把整条 HEAD 历史误当检查范围，直接报检查错误）
+ *   - 不加 --strict 时漂移只告警；但「检查本身出错」（不是 git 仓库 / 浅克隆 / 基线解析失败 / 基线不是 HEAD 祖先）
  *     无论 strict 都失败，避免环境坏了却显示绿色。
  *
  * 用法：
@@ -554,13 +555,31 @@ if (wantHistory) {
       }
     }
     if (since !== null && since !== '') {
+      // 基线必须是 HEAD 的祖先：非祖先时 `since..HEAD` 等于整条 HEAD 历史（本地旧对象还在就假绿，
+      // 干净克隆里又因对象不存在报错）。两种都按检查错误拒绝，逼基线落在当前分支的真实历史里。
+      let baselineUsable = true
+      try {
+        gitText(['rev-parse', '--verify', `${since}^{commit}`])
+      } catch (e) {
+        commitFail(`无法解析基线 ${since}（${e.message}）；请在 ${cfg.baselineFile} 写当前分支可达的提交，或用 --since <rev>`)
+        baselineUsable = false
+      }
+      if (baselineUsable) {
+        try {
+          gitText(['merge-base', '--is-ancestor', since, 'HEAD'])
+        } catch {
+          commitFail(`基线 ${since} 不是 HEAD 的祖先（可能来自被重写的历史或本地备份分支）；请把 ${cfg.baselineFile} 改回当前分支可达的提交，或显式传 --since <rev>`)
+          baselineUsable = false
+        }
+      }
       // 批量读取：2 次 git 调用拿全部提交（信息 + 变更文件），开销与提交数基本无关
       let commits = []
-      try {
-        gitText(['rev-parse', '--verify', since])
-        commits = readHistory(since)
-      } catch (e) {
-        commitFail(`无法解析基线或读取提交历史 ${since}（${e.message}）`)
+      if (baselineUsable) {
+        try {
+          commits = readHistory(since)
+        } catch (e) {
+          commitFail(`无法读取提交历史 ${since}（${e.message}）`)
+        }
       }
       let skipped = 0
       for (const c of commits) {

@@ -117,6 +117,7 @@ code: [lib/usage.js, lib/api/observe.js, lib/logfile.js, lib/globalstate.js, lib
 |---|---|---|---|---|
 | `days` | 每天一条 | `usageRetentionDays`（默认 30 天；`0` = 不清理） | 启动时、每 `USAGE_TRIM_INTERVAL_MS`（6 h）一次，另外每次 flush 后也会顺带裁 | 启动时那一次**不写**；其余实际删除了才写一条 `usage-pruned`（天数 / 条数） |
 | `recent` | 每次成功注入 / 诊断类跳过一条（§14.3 分层） | **7 天**（`USAGE_RECENT_DAYS`）+ 硬上限 `USAGE_RECENT_MAX`（2000 条） | 每次 flush 后：先删超龄，再删超量的最旧 | 与 `days` 合并进同一条 `usage-pruned`（启动时那次不写） |
+| 审计表（`audit`，`lib/audit.js`） | 每次拦截 / 降级 / 死信 / 质量事件一条 | 2000 条（`AUDIT_MAX_ENTRIES`） | 写入累计 100 条时 `prune()` 裁最旧 | 审计本身不写审计；**永久保留最新一条 `soul-review-run`**——它是 SOUL 周回顾的间隔锚点（`lib/soulreview.js` 的 `lastReviewTs` 只读审计表），被裁掉会让周回顾提前重复触发；钉住后上限最多多 1 条 |
 
 体积不设上限，也没有预算常量，只由保留天数与条数间接决定（`recent` 硬上限 2000 条）。按现有字段粗估：`days` 30 天约几十 KB，`recent` 正常一周 0.3–0.5 MB、顶到 2000 条约 1.5 MB——这些是估算，不是代码里可核对的上限。
 
@@ -220,4 +221,3 @@ UI（最小改动，全部只读）：
 **`injectionFeedback` 必须在 `globalState` 里声明（0.7.0 复审修正）。** 它落的是 `store.global`，而 `storageDomain` 打开域时用 `lib/schema.js` 的 `globalState` 解析该槽——zod 默认 strip 未声明的键。0.7.0 加了这个字段却漏了声明，后果是每次 open（含每次热重建）标注从内存态消失，随后任意一次 global 写（每回合的工作区登记就够）把剥离后的对象整份写回，盘上那份也被抹掉：用户点了半天的「有用/没用」等于白点，全程没有任何报错。字段值用宽松的 `z.string()` 而不是枚举——盘上一旦有脏值，枚举会让整条 global 记录判非法、插件降级成纯内存态（重启失忆），代价远大于收益；合法性交给 `feedback.load()` 的白名单过滤。配套的护栏是 `test/feedback.test.mjs` 那条"跨重启"用例：它走真实 `globalState` 解析，而不是 fake 的直通。
 
 **日志、快照与标注的新增（0.7.0 复审）。** `log` 动作返回日志路径与末尾行数(默认 80、上限 500);`overview`/`stats` 带 `log`(路径/轮转文件/上限);`embedding.lanes` 直接透传双路快照,便于界面区分"哪一路不可用"。旧库迁移失败的 `migration` 字段已随 §16.14 删除,不再出现在响应里。标注落盘失败不再回 `ok:true`:失败时 `annotate` 返回 `{ok:false, error:'标注未保存(磁盘写入失败,重启后会丢失)'}`,内存镜像仍然更新(用户当下还能看到自己点了什么),客户端按 `(磁盘写入失败,重启后会丢失)` 后缀区分"内存已改、未落盘"与"服务端真没记下"。
-

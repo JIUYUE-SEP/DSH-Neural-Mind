@@ -4,6 +4,62 @@
 
 > 版本号于 2026-12-05 重置：先前公开的 0.6.6–0.7.1 已从 GitHub 撤下，版本从 **0.1.0** 重新开始。旧号仅保留在 git 历史与备份里，不再作为发布版本。
 
+## 未发布（2026-12-16 工作树，复审全修）
+
+> 这一版已本地提交到 `main`（尚未 push、未打 tag、未改版本号，仍为 0.1.2）。决策口径见 [docs/decisions/2026-12-16-review-and-repair-decisions.md](docs/decisions/2026-12-16-review-and-repair-decisions.md)（D1–D10）；当前验证数字见 [STATUS.md](STATUS.md)。界面改版（D7）不在本次范围。
+
+### 隐私、遗忘与检索边界（D3 / D5 / D6）
+
+- **`semanticSearch.enabled=false` 真正零自动调用**：接线层不调用 `load()`、活动路由为空、L0 与提炼都不写向量；HTTP / 内置 / 路由模块层同样在自动入口检查 `enabled`（第二道防线）。记忆页「测试连接」是唯一显式例外：按配置保留 lane 供 `probe()` 只发一条固定短文本，用户不点就零调用、零网络。
+- **`disabledWorkspaces` 管住旧记忆**：`lib/access.js` 的 `eligible()`（owner 视图放行之后）与 `canAccess()` 都用 `isWorkspaceDisabled` 排除停用区旧记录，自动召回、注入、工具检索（含按 id 直达）全部不再命中；管理页仍可查看、恢复。整理层跳过停用区的律法候选 / 刷新 / 自动归档；律法去重按 `workspaceId` 分桶。
+- **linked worktree 隐私路由**：`lib/workspace.js` 在 linked worktree 的 `worktreeRoot` 命中 `privateWorkspaces` 时用 `worktreeRoot` 作 workspace id，新写入的 L0 与提炼记录走隐私路由（只由内置推理出向量）；旧记录不自动迁移、不重写、不重嵌（不自动改写用户数据）。
+- **`memory_recall` 默认退化（D6）**：自动注入保持纯向量；手动 `memory_recall` 在向量不可用时默认退化为字面子串检索并标注「字面结果，不是语义结果」；`memory_forget({query})` 候选同样退化并标注。
+- 隐私口径写清（D3）：`privateWorkspaces` 只承诺正文不进外部 embedding、不跨工作区召回 / 注入；提炼原文与概览事件仍会发给当前或选定的 LLM（可为云端）。
+
+### 写路径数据安全与并发
+
+- **重复投递幂等**：`handleTurn` 按 `sessionId + turn` 在飞占位；已有 L0 终态（`digested` / `hidden` / `deadLettered`）直接跳过，不重写 L0、不重登记、不再问模型；未消化副本复用既有 L0 只补登记。L0 先落盘、outbox 登记成功后才 `hotbuffer.checkFuse`（`writeTurn` 不再自行触发）。
+- **`markDigested` 失败不静默**：`hotbuffer.markDigested` 返回 `{ ok, failed[] }`；失败时批次退回 `markDeferred`（不涨重试、不进死信、不删批次答卷与 L0、记审计 `extract-digest-mark-failed`），重试走 `batchAlreadyDone` 只补标与收尾、不重复询问模型。
+- **热重建代际隔离**：提炼加代际栅栏（`fenceGeneration` / `isFenced()`）；`extractor.dispose()` 变 async，最多等 1.5 秒让在飞批次安静，超时 `abort()` 并置栅栏；旧一代在调用 LLM、落盘、写审计前后复查，迟到答复丢弃不改新代状态。`createCleanup` 等提取器、在飞回合与周期清扫都退出后再关存储；cleanup 的 sweep / maintenance 在运行期触发重嵌入器 `kick()` 自补缺向量。
+- **与 hard forget 竞态回滚**：落盘临界区（`withMemoryWrite`）内复查 outbox / L0 hidden / 隐藏区间，本批已被覆盖时回滚**本次刚新建**的记录并放弃批次（`rollbackMemoryRecord` / `abortForgottenBatch`）；死信联动由 `reconcile` 给缺标的 L0 回填 `deadLettered`。
+- **配置类错误口径统一**：`UNKNOWN_MODEL` / `MISSING_CREDENTIAL` / `MODEL_METADATA_UNAVAILABLE` 不论来自配置路由、会话路由还是默认路由，都走 `markDeferred`（不烧重试、不进死信、L0 不标 deadLettered）；`parseLlmRoute` 规范化 `/` 两侧空白、按最长前缀消歧、缺 model 报错。
+
+### 人格 / SOUL / 画像 / 身份卡
+
+- **SOUL 冲突确认（D9）**：SOUL 提议带 `soulBaseHash` 基线；采纳前刷新并比对当前 SOUL，不一致返回 `{ ok:false, code:'soul-conflict', mode, reason, error }`；旧提议没有基线时 `replace` 一律先拦（`reason:'no-baseline'`），`append` 可刷新后直接追回。必须用户再次确认（`force:true`）才覆盖；客户端显示冲突确认条，取消不发送、确认后带 `force:true`。
+- `soulSave` / `profileSave` 拒绝非字符串 `content`；画像保存经 `resolveFileTarget` 跟随符号链接并带 `commitRev` 栅栏，避免跨保存覆盖新内容。
+- `identity` 大文件有界读取（注入的 `readText` 始终生效）；`text` 注入 / 密钥 / 模型检测归一化（含 bidi、软连字符、NFKC 类混淆），`verify-anchors` 读到原文才放行；动态子代理判据统一；身份卡空态文案改为「AI 助手自己的名字」；`soulproposal` 隐藏提议不参与去重；`soulreview` 永久保留最新一条 `soul-review-run` 的审计口径同步。`lib/client.js` 已重建（516,970 字节）。
+
+### API、工具与防护
+
+- `/neural-mind/api` 请求体上限 64KiB → 256KiB：先按 `Content-Length` 预检，分块累计超限同样拒；超限不清空后继续读、不 `destroy` 连接，改为丢弃缓冲并 `resume()` 排空后返回 400（内存有界、客户端能收到 400）。`profileSave` 2 万汉字（约 60KB）合法载荷可完整保存。
+- 隐藏记忆 / 隐藏 L0 不泄露：`detail` 对 hidden 返回「记忆不存在」，`observe` 摘要对 hidden 为空，`memory_remember` 查重不再泄露隐藏项的存在与 id；`reject` 拒绝 `entity:'soul'` 与 `kind:'rule'`。
+- `memory_forget` / `soul_propose` 输出补注入包裹头（防外部内容伪装工具结果）；`memory_recall` 退化标注只出现在字面回退结果中。
+
+### 导出、整理与运行时加固
+
+- `tools/export-hidden-ranges.mjs`：合并旧目标清单、坏旧行拒绝覆盖、无新增不重写；旧文件原子备份 `.bak`，临时文件 + 读回校验后 rename；`hiddenRangeOf` 兼容 `memories.sourceRange` 与 hotbuffer 顶层 `startSeq` / `endSeq`。
+- 整理：主题概览「近期事件」按 `eventTime` 排序后取最近 N 条（不再依赖存储迭代顺序）；停用工作区跳过；律法去重按工作区隔离。
+- 运行时 / 下载：解包 tar 限制条目数与总字节（默认 50,000 条 / 256MB），路径拒绝 `.. `、尾随点 / 空格、盘符 / UNC / 混合分隔符；gzip 解压带输出上限；内核安装锁改为原子目录锁 `.installing.guard` + 心跳 + 过期接管；模型下载 store 级 `inflight` 在首个 await 前占位，防同进程并发下载。
+
+### 文档与门禁
+
+- 决策记录统一迁入 `docs/decisions/`（日期开头，不占 § 编号），旧 `docs/decisions-*.md` 删除；`docs/decisions/2026-12-16-review-and-repair-decisions.md` 记录 D1–D10。
+- `AGENTS.md` 重写为更短、可核对的指引；`README.md`、`STATUS.md`、设计合同（§3 写路径 / §4 注入 / §5 检索 / §8 宿主接缝 / §10 配置账本 / §14 可观测性 / §16 整理）同步本次行为；旧 STATUS 快照迁 `docs/legacy/status-history-2026-11.md`。
+- `check-design`：基线改为 main 可达的已发布提交 `d391ba0`，拒绝非祖先基线；`--history --strict` 在干净克隆 / 当前 HEAD 退出 0。`check-config-ledger` 增配置描述人工同步说明与测试声明数核对；`check-code-vs-docs` 适配画像原子写跟随符号链接与静态文本新约束。
+- `release-matrix` 默认**只读比对** `bench-results/artifacts/SHA256SUMS`（缺行 / 哈希不一致失败），仅显式 `--update-sums` 才写；`check-host-compat` 适配当前宿主实机路径与声明。
+- `package.json` 的 `prepack` 改为 `node tools/build-client.mjs --check`（打包不再改写受控 bundle，源码过期就失败）；新增 `tools/run-unit-tests.mjs` 与 `npm run test:unit:files`（逐个测试文件独立子进程跑，先只读校验 bundle，失败报告卡在哪个文件）。
+- `tools/e2e-conversation.mjs` 两处恒真 `record(..., true, ...)` 改为读回 profile patch / dump-config 的真实断言（`profile-patch-written`、`default-smoke-batch-override`）。
+- 新增回归测试：`test/write-path-review-fixes.test.mjs`（6 条：默认路由配置错误 deferred、热重建在飞隔离、markDigested 失败重试不重复问模型、重复回合幂等、enabled=false 显式探针例外、enabled=false 写入零向量）、`test/api-security.test.mjs`（4 条：Origin/Host 同源、方法 / 头检查、有界请求体、2 万汉字合法保存）、`test/overview-llm-route.test.mjs`（3 条：llm.overview boot 级路由 / 配错 / provider 缺席）、`test/client-soul-conflict.test.mjs`（2 条：replace / append 冲突确认与 force）、`test/persona-review-fixes.test.mjs`、`test/api-review-fixes.test.mjs`、`test/tools-review-fixes.test.mjs`、`test/client-cleanup.test.mjs`、`test/curate-golden.test.mjs` 等。
+
+### 明确未做 / 未复验
+
+- 界面改版（D7）暂缓，只做了 D9 冲突确认所需的最小客户端改动。
+- **未新增真实宿主子代理委派 E2E**：`delegationDepth` / 子代理静态层可见性目前由 `test/subagent-static.test.mjs` 等单测与静态约束覆盖，未在本轮驱动真实宿主委派子代理做端到端断言。
+- 本轮已在本机 live 宿主 **DSH Desktop 0.3.0-rc.2（build `7196f87a0274`，隔离临时 `DSH_HOME`）** 重跑：`tools/e2e-conversation.mjs` **26/26 PASS**、`--default-smoke` **28/28 PASS**、`tools/default-extract-smoke.mjs`（N1，本轮 `npm pack` 临时候选包）**PASS**、`tools/upgrade-smoke.mjs`（同候选包，§16.14 清库契约）**PASS**；`check-host-compat`（live asar ③ 51/51、④ 声明通过、② 源码抽取对照跳过）与 `check-session-shapes`（10/10）也通过。**未重跑** `tools/release-matrix.mjs` 与 `npm run verify:release`：版本号仍为 0.1.2，新打包字节与 `SHA256SUMS` 已登记的 0.1.2 不同，矩阵默认只读比对会按设计失败且不得覆盖已发布校验和；发版前需先升版本并按 AGENTS 显式登记、跑完整矩阵。真实宿主下的热重建 / 真端点（云端 LLM 或真实 embedding）冒烟仍未验证。
+- 符号链接相关测试在本机因未开开发者模式而跳过（4 项），sidecar POSIX 看门狗 1 项跳过；共 5 项 skip 不是失败。
+- 已本地提交到 `main`；未 push、未打 tag、未创建 GitHub Release；版本号与已发布校验和未改。
+
 ## 0.1.2（2026-12-09）/ 身份卡与子代理可见性
 
 - 新增「身份卡」层（§17）：`$DSH_HOME/IDENTITY.md`（`identityFile` 可改）放 agent 这一侧的称呼事实（名字 / 外号 / 自称），作为宿主层 `memory:identity` 段（order 405，SOUL 之前）每轮固定注入。用户手写、agent 只读；空文件即关闭；不做版本历史，也没有写入工具。

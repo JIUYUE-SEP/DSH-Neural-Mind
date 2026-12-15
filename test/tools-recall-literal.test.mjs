@@ -3,7 +3,7 @@
  *
  * 为什么单开一层:纯向量单路之后,"找某个路径 / 标识符 / 错误码出现过的记忆"是向量的盲区
  * (bge-m3 实测 R@1 只有 2/12)。字面检索补的正是这个缺口,所以它有三条不能破的合同:
- *  ① **不依赖向量**——semanticSearch 没配、embedder 不可用时照常可用(这正是它与默认模式的区别);
+ *  ① **不依赖向量**——semanticSearch 没配、embedder 不可用时照常可用(不探测向量);
  *  ② 可见性与默认模式**同一套** `eligible()`——隐私工作区、停用工作区、硬屏蔽、归档、时间窗、
  *     会话过滤都不许另写一套;
  *  ③ **不进入自动注入**——注入 pre-step 走一圈,`search.literal` 的计数替身必须为 0。
@@ -190,7 +190,7 @@ test('字面检索:正文不含但 entity 含(缺 entity 的条目照常按内�
 
 // ── 4. 不依赖向量:sentinel 证明字面检索一次都没碰向量 ───────────────────────
 
-test('字面检索不依赖向量:embedder 不可用时 literal 可用、default 不可用,且 literal 不探测向量', async () => {
+test('字面检索不依赖向量:embedder 不可用时 literal 可用且不探测向量;default 退化为字面并标注(D6)', async () => {
   const probing = {
     availableCalls: 0,
     embedQueryCalls: 0,
@@ -211,8 +211,12 @@ test('字面检索不依赖向量:embedder 不可用时 literal 可用、default
   assert.equal(probing.availableCalls, 0, '字面检索不得探测向量可用性')
   assert.equal(probing.embedQueryCalls, 0, '字面检索不得请求查询向量')
 
-  // 同一份池子、同一个查询:默认模式如实说"不可用"(这正是它与 literal 的区别)
+  // 同一份池子、同一个查询:D6 起默认模式在向量不可用时退化为字面检索,但必须明确标注
+  // "这是字面结果,不是语义结果"——不能把子串命中冒充语义命中,也不退回"只报配置缺失"。
   const fallback = await env.call('memory_recall', { query: 'ERR_42' })
+  assert.ok(fallback.text.includes('需要按字面查的标识符'), `无向量时默认模式应退化为字面命中:${fallback.text}`)
+  assert.match(fallback.text, /字面检索结果/, '必须标注这是字面结果')
+  assert.match(fallback.text, /不是语义结果/, '必须说明不是语义结果')
   assert.match(fallback.text, /embedding/, fallback.text)
   assert.match(fallback.text, /semanticSearch/, '默认模式要给配置入口')
   assert.ok(probing.availableCalls > 0, '默认模式确实问过向量路')

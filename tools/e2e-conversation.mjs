@@ -314,7 +314,8 @@ try {
     + '    relevanceGate:\n'
     + '      enabled: true\n'
     + '      soloCos: 0.3\n'
-  writeFileSync(join(home, 'profiles', PROFILE, 'cordis.patch.yml'), `# E2E profile layer: local mock LLM route + deterministic plugin config.
+  const profilePatchPath = join(home, 'profiles', PROFILE, 'cordis.patch.yml')
+  writeFileSync(profilePatchPath, `# E2E profile layer: local mock LLM route + deterministic plugin config.
 - id: agent-default-model
   name: '@deepseek-ai/dsh-agent-default-model'
   config:
@@ -328,7 +329,10 @@ ${pluginConfig}${embedConfig}
 - id: session-title-llm
   disabled: true
 `, 'utf8')
-  record('profile-patch-written', true, join(home, 'profiles', PROFILE, 'cordis.patch.yml'))
+  // 真读回:文件存在且含本插件的 profile 层(不再把 ok 写死成 true)。
+  const patchText = existsSync(profilePatchPath) ? readFileSync(profilePatchPath, 'utf8') : ''
+  record('profile-patch-written', patchText.includes('name: neural-mind') && patchText.includes('extractEnabled:'),
+    profilePatchPath)
 
   const dump = run('04-dump-config', ['--profile', PROFILE, '--dump-config'])
   if (dump.status !== 0) throw new Error(`dump-config 失败:${dump.stderr.slice(-3000)}`)
@@ -389,7 +393,10 @@ ${pluginConfig}${embedConfig}
     // headless one-shot 可能在后台提炼完成前退出;SOUL 段是装配期事实,可确定性断言。
     record('soul-section-injected', soulSeen, 'SOUL 段进入 system 消息')
     console.log(`ⓘ default-smoke(一次性任务): extract request=${extractSeen}; 后台提炼的长驻验收见 N1/release-matrix`)
-    record('default-smoke-batch-override', true, 'extractBatchTurns=1（非默认批次，已标注）')
+    // 断言这个 default-smoke 确实在 profile 层把批次覆盖成 1(不是默认批次);
+    // 读回刚写的 patch 文件校验,不再把 ok 写死成 true。
+    record('default-smoke-batch-override', patchText.includes('extractBatchTurns: 1')
+      && dump.stdout.includes('extractBatchTurns: 1'), 'profile 与 dump-config 都带 extractBatchTurns: 1')
   }
   const run1Mock = groups[0]?.requests ?? []
   const run2Mock = groups[1]?.requests ?? []

@@ -85,6 +85,13 @@ export function findByText(node, text, out = []) {
  * 带状态的迷你 hooks 运行时:useState 触发重渲染,useEffect/useCallback 按依赖比较。
  * 槽位按「实例路径 + 组件类型」分组(等价 React 的 per-fiber):纯路径会在
  * "同一位置条件切换组件"时串槽,纯组件函数又会把同函数多实例(多个 Group)串在一起。
+ *
+ * effect 生命周期(2026-12-16 补,之前只调用 fn() 并丢弃返回值):
+ *  - useEffect 的返回值当 cleanup;依赖变了先执行旧 cleanup 再跑新 effect;
+ *  - 一轮渲染里某个槽位没再被访问 = 对应组件已卸载(条件分支切走、页签切换、列表删项),
+ *    卸载时执行 effect cleanup 与 useSyncExternalStore 的 unsubscribe;
+ *  - `unmount()` 显式卸载整棵树。搞坏防竞态的 cleanup(例如把 `seq.current += 1` 删掉)
+ *    或泄漏监听,现在会被真实源码测试抓到。
  */
 export function createHarness() {
   const slotsByPath = new Map()
@@ -94,14 +101,40 @@ export function createHarness() {
   let currentTree = null
   let rendering = false
   let pendingNotify = false
+  let passSeq = 0
   /** 已接上的外部订阅(断言"组件真的订阅了",以及未订阅时 notify 不生效)。 */
   const storeSlots = []
   const shallow = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => Object.is(v, b[i]))
   const slotsFor = () => {
     const key = `${currentPath}::${current?.name ?? 'anon'}`
     let entry = slotsByPath.get(key)
-    if (entry === undefined) { entry = { slots: [], cursor: 0 }; slotsByPath.set(key, entry) }
+    if (entry === undefined) { entry = { slots: [], cursor: 0, pass: passSeq }; slotsByPath.set(key, entry) }
+    entry.pass = passSeq
     return entry
+  }
+  /** 执行一个组件的全部清理(effect cleanup 后取消外部订阅);槽位先置空,防止 cleanup 重入时重复执行。 */
+  const cleanupEntry = (entry) => {
+    for (const slot of entry.slots) {
+      if (slot === undefined || slot.kind !== 'effect') continue
+      const cleanup = slot.cleanup
+      slot.cleanup = undefined
+      if (typeof cleanup === 'function') cleanup()
+    }
+    for (const slot of entry.slots) {
+      if (slot === undefined || slot.kind !== 'store') continue
+      const unsubscribe = slot.unsubscribe
+      slot.unsubscribe = undefined
+      slot.subscribed = false
+      if (typeof unsubscribe === 'function') unsubscribe()
+    }
+  }
+  /** 本轮渲染没访问到的槽位 = 组件已从树上消失 → 执行 cleanup 并删除槽位。 */
+  const flushUnmounted = () => {
+    for (const [key, entry] of [...slotsByPath.entries()]) {
+      if (entry.pass === passSeq) continue
+      slotsByPath.delete(key)
+      cleanupEntry(entry)
+    }
   }
   function render(node, path = 'root') {
     if (node === null || node === undefined || typeof node === 'boolean') return null
@@ -133,7 +166,9 @@ export function createHarness() {
     try {
       do {
         pendingNotify = false
+        passSeq += 1
         currentTree = render(invoke())
+        flushUnmounted()
       } while (pendingNotify)
     } finally {
       rendering = false
@@ -155,8 +190,15 @@ export function createHarness() {
       const i = entry.cursor++
       const prev = entry.slots[i]
       if (prev !== undefined && prev.kind === 'effect' && shallow(prev.deps, deps)) return
-      entry.slots[i] = { kind: 'effect', deps }
-      fn()
+      if (prev !== undefined && prev.kind === 'effect' && typeof prev.cleanup === 'function') {
+        const cleanup = prev.cleanup
+        prev.cleanup = undefined
+        cleanup()
+      }
+      const slot = { kind: 'effect', deps, cleanup: undefined }
+      entry.slots[i] = slot
+      const result = fn()
+      if (typeof result === 'function') slot.cleanup = result
     },
     useCallback(fn, deps) {
       const entry = slotsFor()
@@ -190,10 +232,24 @@ export function createHarness() {
   return {
     react,
     mount(fn) {
+      // 重新 mount 时也要先清掉上一棵树:否则旧组件的 cleanup/订阅永远不会执行。
+      if (invoke !== null) {
+        for (const entry of [...slotsByPath.values()]) cleanupEntry(entry)
+      }
       invoke = fn
       slotsByPath.clear()
       storeSlots.length = 0
       return rerender()
+    },
+    /** 卸载整棵树:执行所有 effect cleanup 与外部订阅退订(等价 React unmount)。 */
+    unmount() {
+      if (invoke === null) return null
+      invoke = null
+      for (const entry of [...slotsByPath.values()]) cleanupEntry(entry)
+      slotsByPath.clear()
+      storeSlots.length = 0
+      currentTree = null
+      return null
     },
     rerender,
     /** 最近一次渲染结果(订阅触发的自动重渲染也会更新它,不需要手动 rerender)。 */

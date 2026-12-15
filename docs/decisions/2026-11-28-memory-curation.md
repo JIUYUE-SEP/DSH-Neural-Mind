@@ -1,5 +1,7 @@
 # 记忆整理方向：决策记录
 
+> 状态：已落地（§16，随 0.1.0 起发布）。2026-12-16 迁入 `docs/decisions/`，正文保留当时记录。
+> 实施口径说明：发布时按 §16.14 清库——旧域 `storages/memory` / `memory_extract` 原样保留但不读、不搬（未删旧目录）；现状以 `docs/design/16-memory-curation.md` 与 `CHANGELOG.md` 的 0.1.0 段为准。
 > 场景：neural-mind 记忆池的“整理”要往哪改。这是对话记录，不是设计合同；设计草案见 `docs/design/16-memory-curation.md`（原 §15 因编号被占改为 §16）。
 > 规则：每定一条追加“结论 + 理由”；未定项单列，不提前写成结论。
 

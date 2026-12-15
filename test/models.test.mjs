@@ -317,6 +317,76 @@ test('并发:第一个在跑时第二个直接 busy,且不会发出第二个请�
   }
 })
 
+test('并发占位:同一 tick 直接并发调用 download() 只有一个赢家,第二个立即 busy 且不发请求', async () => {
+  const first = fakeItem({ id: 'first-model', file: 'first.gguf' })
+  const second = fakeItem({ id: 'second-model', file: 'second.gguf' })
+  const restore = installCatalog(first, second)
+  try {
+    await withDir(async (dir) => {
+      await withSource(
+        async (_req, res) => {
+          // 拖一点时间,保证旧实现里两个 download 都会穿过"job 尚未占位"的窗口去发请求。
+          await settle(40)
+          res.writeHead(200, { 'Content-Length': String(PAYLOAD.length) })
+          res.end(PAYLOAD)
+        },
+        async ({ seen }) => {
+          const store = storeFor(dir)
+          // 关键:两个调用之间没有 await(不是等第一个进入 downloading 后再点第二个)。
+          const pendingFirst = store.download(first.id)
+          const pendingSecond = store.download(second.id)
+          const resultSecond = await pendingSecond
+          const resultFirst = await pendingFirst
+          assert.equal(resultFirst.ok, true, `第一个调用应成功: ${JSON.stringify(resultFirst)}`)
+          assert.equal(resultSecond.ok, false, `第二个调用必须被 store 级占位挡住: ${JSON.stringify(resultSecond)}`)
+          assert.match(resultSecond.error, /已有下载在进行中/)
+          assert.equal(seen.length, 1, 'busy 的第二个调用不能发出第二个请求')
+          assert.equal(await sizeOrNull(join(dir, second.file)), null)
+          assert.deepEqual(await readFile(join(dir, first.file)), PAYLOAD)
+        },
+      )
+    })
+  } finally {
+    restore()
+  }
+})
+
+test('并发占位:下载失败后占位释放,下一次 download 不会被"已有下载在进行中"挡住', async () => {
+  const item = fakeItem()
+  const restore = installCatalog(item)
+  try {
+    await withDir(async (dir) => {
+      let requests = 0
+      await withSource(
+        (_req, res) => {
+          requests += 1
+          if (requests === 1) {
+            res.writeHead(503)
+            res.end('temporarily unavailable')
+            return
+          }
+          res.writeHead(200, { 'Content-Length': String(PAYLOAD.length) })
+          res.end(PAYLOAD)
+        },
+        async ({ seen }) => {
+          // 单源(自定义镜像)时 503 不会自动换兜底源,第一次如实失败。
+          const store = storeFor(dir, { modelMirror: 'https://mirror.test' })
+          const failed = await store.download(item.id)
+          assert.equal(failed.ok, false)
+          assert.equal(store.status().phase, 'failed')
+          // 立刻重试:旧的 job.phase 是 failed,占位也必须已经释放。
+          const retried = await store.download(item.id)
+          assert.equal(retried.ok, true, `失败后仍被占位: ${JSON.stringify(retried)}`)
+          assert.equal(seen.length, 2)
+          assert.deepEqual(await readFile(join(dir, item.file)), PAYLOAD)
+        },
+      )
+    })
+  } finally {
+    restore()
+  }
+})
+
 // ---------------------------------------------------------------------------
 // 正常下载与状态机
 // ---------------------------------------------------------------------------

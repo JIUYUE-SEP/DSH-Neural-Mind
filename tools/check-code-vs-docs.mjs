@@ -1,13 +1,17 @@
 #!/usr/bin/env node
 /**
- * 代码 ↔ 文档 一致性核对(§9 不做清单、§4.1/§4.4 常量与语义、§5 闸门、§7 降级姿势)。
+ * 代码 ↔ 文档 **静态文本约束**核对(§9 不做清单、§4.1/§4.4 常量、§5 闸门、§7 降级姿势)。
+ *
+ * 本工具只做源码文本/默认值的字面检查（某段代码在不在、某个字面量/默认值对不对），
+ * **不证明运行时行为**：存在性/顺序类检查通过只说明“文本里找得到”，缺失性检查只说明
+ * “文本里没搜到该写法”。运行时行为需另行用测试与 E2E 验证，不要把这 39 条当行为覆盖证明。
  *
  * 与 check-config-ledger 的分工:那个对 §10 配置账本(结构化,已挂进 npm test);
- * 这个对**行为性声明**,靠文本证据,所以只做独立命令(`npm run check:conform`),不进 npm test。
+ * 这个对**静态文本约束**,靠源码文本证据,所以只做独立命令(`npm run check:conform`),不进 npm test。
  *
  * 为什么单独拿出来:今天的核对里 6 条"不符"全是假警报,而最典型的一类是
  * **代码里"提到禁令"的注释被当成违反**(「禁用 eventAt/snapshotEvents」本身就是合规证据)。
- * 所以这里先把注释剥掉再查,并给每条声明写明它要什么证据。
+ * 所以这里先把注释剥掉再查,并给每条约束写明它查的是什么字面证据。
  *
  * 用法:`node tools/check-code-vs-docs.mjs` — 有不一致即退出码 1。
  */
@@ -61,21 +65,21 @@ const pkg = JSON.parse(read('package.json'))
 
 const rows = []
 /**
- * @param strength '强' = 缺失性/取值类(找不到就是没做、取到的就是真值);
- *                 '弱' = 存在性/顺序类(只证明"有那段代码",不证明逻辑正确——正确性归 106 条单测 + e2e)
+ * @param strength 仅作输出分类（内部沿用 '强'/'弱' 两个值，显示为「字面缺失/取值」「字面存在/顺序」）：
+ *                 '强' = 缺失性/取值类字面检查；'弱' = 存在性/顺序类字面检查。
  */
 /**
- * 证据强度自动判定:
- *  - **强**:缺失性检查("代码里不该出现 X",找不到就是没做)与取值类(直接读 schema 的默认值)。
- *  - **弱**:存在性/顺序类——只证明"有那段代码",不证明逻辑正确(正确性归单测与 e2e)。
+ * 字面检查类型自动判定（只是分类，不是证据强度）:
+ *  - 「字面缺失/取值」:缺失性检查("代码里不该出现 X",找不到该写法)与取值类(直接读 schema 的默认值)。
+ *  - 「字面存在/顺序」:存在性/顺序类——只证明"文本里有那段代码",不证明逻辑正确。
  */
 const strengthOf = (claim) => (/不做|不用|不碰|不写|不引入|不物理删除|已无|默认值/.test(claim) ? '强' : '弱')
 /**
  * strength 默认按 claim 关键词自动判,但关键词会判错方向:
  *  - `§4.4 SOUL 序位 410/420` 只能证明"源码里有这两个字面量 + 一行 import"(存在性),
- *    原先因为句里有"序位"被自动标成**强**——自评过高;
+ *    原先因为句里有"序位"被自动标成**强**——自评过高，现在显示为「字面存在/顺序」;
  *  - `§4.1 profilePollSeconds 默认 5` 是直接读 schema 取到的真值(取值类),句里写的是
- *    "默认 5"而不是"默认值",被自动标成**弱**——自评过低,读者会以为它不算证据。
+ *    "默认 5"而不是"默认值",被自动标成**弱**——自评过低，现在同样归入「字面缺失/取值」。
  * 所以这里允许逐条显式覆盖,自动判定只兜底。
  */
 const check = (claim, evidence, ok, detail = '', strength = null) => rows.push({ claim, evidence, ok, detail, strength: strength ?? strengthOf(claim) })
@@ -96,7 +100,12 @@ for (const [field, allow] of Object.entries(ALLOWED_DEPS)) {
   check(`§9-2 不引入重依赖(${field})`, `${field} = ${got.join(', ')}`,
     got.join(',') === [...allow].sort().join(','), got.join(','))
 }
-check('§9-9 记忆不物理删除', 'lib/ 里无 memories.delete', !/memories\.delete\(/.test(all))
+// 2026-12-16 复审:唯一允许的物理删除是提炼落盘临界区里的 rollbackMemoryRecord ——
+// 只回收"本次提炼刚写入、随即发现输入已被 hard forget / 隐藏区间覆盖"的新记录(内容来自
+// 用户明确忘掉的对话,留 hidden 存档反而违背硬遗忘);其余任何地方都不许 memories.delete。
+const withoutRollback = all.replace(/async function rollbackMemoryRecord\(id\) \{[\s\S]*?\n  \}/, '')
+check('§9-9 记忆不物理删除', 'lib/ 里无 memories.delete(仅提炼落盘竞态回滚本次新建的 rollbackMemoryRecord 除外)',
+  !/memories\.delete\(/.test(withoutRollback))
 check('§9-23 不做路级交集', 'lib/search.js 可执行代码里无交集逻辑', !/intersect/i.test(code['search.js']))
 
 // ── §4.4 SOUL:常量与写盘语义 ─────────────────────────────────────────────
@@ -160,8 +169,8 @@ check('§5 边车靠 stdin EOF 收尸', 'watchdog 脚本用 cat 阻塞在 stdin'
 check('§4.1 schema 里已无 profileText', 'Config 不暴露该键', !Object.keys(cfg).includes('profileText'))
 check('§4.1 profilePollSeconds 默认 5', String(cfg.profilePollSeconds), cfg.profilePollSeconds === 5, '', '强')
 check('§4.1 画像段只读内存镜像(装配期零 I/O)', 'sections.js 里 text 是 provider 读 mirror', /text: \((?:context)?\) => \([\s\S]{0,240}mirror\.text/.test(raw['sections.js']))
-check('§4.1 写盘走原子替换(tmp + rename)', 'api/persona.js 经 writeFileAtomic;util.js 里 tmp + rename',
-  /await writeFileAtomic\(path, content\)/.test(fileByBase('persona.js')) && /await renameWithRetry\(tmp, path, retries\)/.test(raw['util.js']))
+check('§4.1 写盘走原子替换(tmp + rename)', 'api/persona.js 经 writeFileAtomic(目标可经 resolveFileTarget 跟随符号链接);util.js 里 tmp + rename',
+  /await writeFileAtomic\(/.test(fileByBase('persona.js')) && /await renameWithRetry\(tmp, path, retries\)/.test(raw['util.js']))
 
 // ── §7 降级姿势 ─────────────────────────────────────────────────────────
 check('§7 必需服务走 ctx.inject', "webServer/tools/systemPrompt/settings 都用 inject 接入",
@@ -263,8 +272,9 @@ if (rows.length === 0 || !rows.every((r) => r.strength === '强' || r.strength =
   console.error('检查器自检失败:rows 形状异常(应为非空,且每条都带强/弱标注)')
   process.exit(2)
 }
-for (const r of rows) console.log(`${r.ok ? '一致' : '**不符**'} [${r.strength}] ${r.claim}   ← ${r.evidence}${r.detail ? '  [' + r.detail + ']' : ''}`)
+const kindOf = (s) => (s === '强' ? '字面缺失/取值' : '字面存在/顺序')
+for (const r of rows) console.log(`${r.ok ? '满足' : '**未满足**'} [${kindOf(r.strength)}] ${r.claim}   ← ${r.evidence}${r.detail ? '  [' + r.detail + ']' : ''}`)
 const strong = rows.filter((r) => r.strength === '强').length
-console.log(`\n证据强度:强 ${strong} 条(缺失性/取值类) · 弱 ${rows.length - strong} 条(存在性/顺序类,只证明"有那段代码";行为正确性由 ${fs.readdirSync(join(root, 'test')).filter((f) => f.endsWith('.test.mjs')).length} 个测试文件与 e2e 背书)`)
-console.log(`\n共 ${rows.length} 条行为性声明,不一致 ${bad.length} 条`)
+console.log(`\n静态文本约束:字面缺失/取值 ${strong} 条 · 字面存在/顺序 ${rows.length - strong} 条。两类都只证明源码文本/默认值满足给定字面条件，**不证明运行时行为**；运行时行为需另行用测试/E2E 验证。`)
+console.log(`\n共 ${rows.length} 条静态文本约束，未满足 ${bad.length} 条`)
 process.exit(bad.length === 0 ? 0 : 1)

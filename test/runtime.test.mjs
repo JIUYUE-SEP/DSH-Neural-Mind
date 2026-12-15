@@ -13,7 +13,7 @@
  */
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { existsSync } from 'node:fs'
+import { existsSync, mkdirSync, utimesSync, writeFileSync } from 'node:fs'
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import http from 'node:http'
@@ -135,7 +135,7 @@ function fetcherFor(packages) {
   return { fetchTarball, calls }
 }
 
-function installerFor(dir, packages, source = fetcherFor(packages)) {
+function installerFor(dir, packages, source = fetcherFor(packages), extra = {}) {
   const installer = createRuntimeInstaller({
     cfg: {},
     logger: quiet,
@@ -143,6 +143,7 @@ function installerFor(dir, packages, source = fetcherFor(packages)) {
     fetchTarball: source.fetchTarball,
     manifest: manifestOf(packages),
     hostPlatform: HOST,
+    ...extra,
   })
   return { installer, calls: source.calls }
 }
@@ -931,6 +932,246 @@ test('dispose:在飞安装被释放后不再落盘,锁立刻释放,老实例拒�
     assert.equal(next.status().installed, true)
     assert.equal(await readFile(next.entry(), 'utf8'), 'entry')
     assert.equal(await waitFor(() => existsSync(lockPathOf(dir)) === false), true, '新实例收尾也要删锁')
+  })
+})
+
+test('安装锁接管并发:两个实例同时拿过期锁,守卫保证只有一个赢家', async () => {
+  const runtimePkg = makePackage({ name: RUNTIME, version: '1.0.0', files: [['dist/index.js', 'entry']] })
+  await withDir(async (dir) => {
+    const stale = { pid: 999999, token: 'crashed-process', startedAt: new Date().toISOString(), at: new Date(Date.now() - 120000).toISOString() }
+    await writeFile(lockPathOf(dir), JSON.stringify(stale))
+    let release = null
+    const gate = new Promise((resolve) => { release = resolve })
+    let fetches = 0
+    const fetchTarball = async () => {
+      fetches += 1
+      await gate
+      return runtimePkg.buffer
+    }
+    let secondResult = null
+    let injected = false
+    const first = createRuntimeInstaller({
+      cfg: {}, logger: quiet, dir, fetchTarball, manifest: manifestOf([runtimePkg]), hostPlatform: HOST,
+      hooks: {
+        afterLockRead: () => {
+          if (injected) return
+          injected = true
+          // 在 A 已读到过期锁、但还没删除/接管之前,同步插入 B 的完整 install():
+          // 旧实现里 B 会 rm 过期锁并写入自己的新锁,A 回来后把 B 的新锁删掉再写自己的,
+          // 两人都返回 started:true;新实现只有一个能拿到守卫。
+          secondResult = second.install()
+        },
+      },
+    })
+    const second = createRuntimeInstaller({
+      cfg: {}, logger: quiet, dir, fetchTarball, manifest: manifestOf([runtimePkg]), hostPlatform: HOST,
+    })
+    const firstResult = first.install()
+    const results = [firstResult, secondResult]
+    const winners = results.filter((result) => result.started === true)
+    assert.equal(winners.length, 1, `并发接管只能有一个赢家: ${JSON.stringify(results)}`)
+    assert.equal(results.filter((result) => result.started === false && result.reason === 'busy').length, 1)
+    assert.equal(injected, true)
+    // 赢家任务还在等闸门:盘上的锁应是赢家写的新锁,不是过期 token,也不能在 A 的第二次尝试里被删。
+    const lock = JSON.parse(await readFile(lockPathOf(dir), 'utf8'))
+    assert.notEqual(lock.token, stale.token)
+    assert.equal(await waitFor(() => fetches === 1), true, '只有赢家发出下载请求')
+    release()
+    const winner = firstResult.started === true ? first : second
+    assert.equal((await waitJob(winner)).phase, 'done')
+    assert.equal(fetches, 1, '输家不能补发下载')
+    assert.equal(winner.status().installed, true)
+    assert.equal(await readFile(winner.entry(), 'utf8'), 'entry')
+    assert.equal(await waitFor(() => existsSync(lockPathOf(dir)) === false), true, '赢家收尾放锁')
+  })
+})
+
+test('安装守卫:活着的守卫挡住接管,持守卫者崩溃留下的陈旧守卫可自愈', async () => {
+  const runtimePkg = makePackage({ name: RUNTIME, version: '1.0.0', files: [['dist/index.js', 'entry']] })
+  await withDir(async (dir) => {
+    const stale = { pid: 999999, token: 'crashed-process', startedAt: new Date().toISOString(), at: new Date(Date.now() - 120000).toISOString() }
+    // 先造一个带新鲜 mtime 的守卫:说明另一个接管者正在临界区里,此时不能删它的锁。
+    mkdirSync(dir, { recursive: true })
+    await writeFile(lockPathOf(dir), JSON.stringify(stale))
+    const guard = join(dir, '.installing.guard')
+    mkdirSync(guard)
+    await writeFile(join(guard, 'owner'), 'live-taker')
+    const source = fetcherFor([runtimePkg])
+    const { installer } = installerFor(dir, [runtimePkg], source)
+    assert.deepEqual(installer.install(), { started: false, reason: 'busy', error: '另一个安装进程正在进行' })
+    assert.equal(source.calls.length, 0)
+    assert.equal(JSON.parse(await readFile(lockPathOf(dir), 'utf8')).token, stale.token, '活守卫期间不能动锁')
+
+    // 持守卫者崩溃:守卫 mtime 超过 60 秒过期线 → 原子接管陈旧守卫,再接管过期锁并装完。
+    const old = new Date(Date.now() - 120000)
+    utimesSync(guard, old, old)
+    assert.deepEqual(installer.install(), { started: true })
+    const job = await waitJob(installer)
+    assert.equal(job.phase, 'done')
+    assert.equal(installer.status().installed, true)
+    assert.equal(existsSync(guard), false, '成功收尾要清掉守卫目录')
+    assert.equal(await waitFor(() => existsSync(lockPathOf(dir)) === false), true)
+  })
+})
+
+test('心跳:锁被新持有者接管后,旧实例的心跳与收尾都不能覆盖/误删新锁', async () => {
+  const runtimePkg = makePackage({ name: RUNTIME, version: '1.0.0', files: [['dist/index.js', 'entry']] })
+  await withDir(async (dir) => {
+    let release = null
+    const gate = new Promise((resolve) => { release = resolve })
+    let fetched = 0
+    const fetchTarball = async () => {
+      fetched += 1
+      await gate
+      return runtimePkg.buffer
+    }
+    const installer = createRuntimeInstaller({
+      cfg: {}, logger: quiet, dir, fetchTarball, manifest: manifestOf([runtimePkg]), hostPlatform: HOST, lockHeartbeatMs: 10,
+    })
+    assert.deepEqual(installer.install(), { started: true })
+    assert.equal(await waitFor(() => fetched === 1), true)
+    const oldLock = JSON.parse(await readFile(lockPathOf(dir), 'utf8'))
+    assert.equal(oldLock.pid, process.pid)
+    // 模拟本进程卡顿超过 60 秒、锁被 successor 接管(新 token/新心跳时间)。
+    const successor = { pid: 4242, token: 'successor', startedAt: new Date().toISOString(), at: '2026-01-01T00:00:00.000Z' }
+    // 同步覆盖:不能在 await 写盘的窗口里让旧代心跳先读到自己的锁、再把 successor 覆盖掉。
+    writeFileSync(lockPathOf(dir), JSON.stringify(successor))
+    // 等过多个心跳周期:旧代必须发现盘上锁已不是自己的,不能把自己的 token 写回去。
+    await new Promise((resolve) => setTimeout(resolve, 120))
+    const afterTicks = JSON.parse(await readFile(lockPathOf(dir), 'utf8'))
+    assert.equal(afterTicks.token, 'successor', '旧代心跳覆盖了新持有者的锁')
+    assert.equal(afterTicks.at, successor.at, '旧代心跳改写了新持有者的心跳时间')
+    release()
+    assert.equal((await waitJob(installer)).phase, 'done')
+    assert.equal(JSON.parse(await readFile(lockPathOf(dir), 'utf8')).token, 'successor', '旧代收尾误删/改写了新锁')
+  })
+})
+
+test('代际:dispose 落在临时目录写好之后、改名之前 → 旧代不得把包目录改名落盘', async () => {
+  const runtimePkg = makePackage({ name: RUNTIME, version: '1.0.0', files: [['dist/index.js', 'entry']] })
+  await withDir(async (dir) => {
+    const source = fetcherFor([runtimePkg])
+    let installer = null
+    let fired = false
+    installer = createRuntimeInstaller({
+      cfg: {}, logger: quiet, dir, fetchTarball: source.fetchTarball, manifest: manifestOf([runtimePkg]), hostPlatform: HOST,
+      hooks: {
+        beforeCommit: () => {
+          if (fired) return
+          fired = true
+          // 模拟另一条异步路径在 rm 旧目录与 rename 之间触发 dispose(同步置 disposed/代令牌)。
+          void installer.dispose()
+        },
+      },
+    })
+    assert.deepEqual(installer.install(), { started: true })
+    const job = await waitJob(installer)
+    assert.equal(fired, true)
+    assert.equal(job.phase, 'failed')
+    assert.match(job.error, /已释放/)
+    // dispose() 同步把 job 置 failed;等后台任务在下一个检查点真正收尾(清理临时目录)后再断言磁盘。
+    assert.equal(
+      await waitFor(() => /node-llama-cpp@1\.0\.0: .*已释放/.test(String(installer.status().job?.error))),
+      true,
+      '旧代应在改名前的检查点失败收尾',
+    )
+    assert.equal(existsSync(join(dir, 'node_modules', RUNTIME)), false, 'dispose 之后旧代不能把包目录改名落盘')
+    assert.equal(existsSync(join(dir, '.installed.json')), false, '旧代不能写完成标记')
+    assert.equal(installer.status().installed, false)
+    const tree = await listTree(dir)
+    assert.equal(tree.some((name) => name.includes('.tmp-')), false, `临时目录必须清掉: ${tree.join(', ')}`)
+    // 锁已立刻释放,守卫目录也清干净。
+    assert.equal(existsSync(lockPathOf(dir)), false)
+    assert.equal(existsSync(join(dir, '.installing.guard')), false)
+  })
+})
+
+test('代际:dispose 落在写完成标记之前 → 不得留下 .installed.json', async () => {
+  const runtimePkg = makePackage({ name: RUNTIME, version: '1.0.0', files: [['dist/index.js', 'entry']] })
+  await withDir(async (dir) => {
+    const source = fetcherFor([runtimePkg])
+    let installer = null
+    let fired = false
+    installer = createRuntimeInstaller({
+      cfg: {}, logger: quiet, dir, fetchTarball: source.fetchTarball, manifest: manifestOf([runtimePkg]), hostPlatform: HOST,
+      hooks: {
+        beforeMarkerWrite: () => {
+          if (fired) return
+          fired = true
+          void installer.dispose()
+        },
+      },
+    })
+    assert.deepEqual(installer.install(), { started: true })
+    const job = await waitJob(installer)
+    assert.equal(fired, true)
+    assert.equal(job.phase, 'failed')
+    assert.match(job.error, /已释放/)
+    assert.equal(existsSync(join(dir, '.installed.json')), false, 'dispose 之后旧代不能写完成标记')
+    assert.equal(installer.status().installed, false)
+    assert.equal(existsSync(lockPathOf(dir)), false)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// 解压上限与条目表上限:压缩炸弹不能把进程内存/条目数组撑爆
+// ---------------------------------------------------------------------------
+
+test('解压上限:小压缩包膨胀超过 maxUnpackedBytes → 失败,不写任何包目录/临时目录/标记', async () => {
+  // 4 KB 重复字节 gzip 后只有几十字节:不生成大文件,但解压后远超注入的 1 KB 上限。
+  const puff = 'a'.repeat(4096)
+  const runtimePkg = makePackage({
+    name: RUNTIME,
+    version: '1.0.0',
+    files: [['dist/index.js', 'entry'], ['puff.bin', puff]],
+  })
+  assert.ok(runtimePkg.buffer.length < 1024, `测试压缩包应很小(实际 ${runtimePkg.buffer.length})`)
+  await withDir(async (dir) => {
+    const source = fetcherFor([runtimePkg])
+    const { installer } = installerFor(dir, [runtimePkg], source, { maxUnpackedBytes: 1024 })
+    assert.deepEqual(installer.install(), { started: true })
+    const job = await waitJob(installer)
+    assert.equal(job.phase, 'failed')
+    assert.match(job.error, /node-llama-cpp@1\.0\.0: .*解压失败/)
+    assert.match(job.error, /解压后体积超过上限 1024 字节/)
+    assert.equal(installer.status().installed, false)
+    assert.equal(installer.entry(), null)
+    // 超限在临时目录创建之前发生:node_modules / .tmp-* / 标记一个都不能留下。
+    assert.equal(existsSync(join(dir, 'node_modules')), false, '解压超限不该留下 node_modules 或临时目录')
+    assert.equal(existsSync(join(dir, '.installed.json')), false)
+    assert.equal(existsSync(lockPathOf(dir)), false, '失败收尾要放锁')
+  })
+})
+
+test('压缩包上限:注入下载器返回超过 maxTarballBytes 的 Buffer → 解压前拒绝,不落盘', async () => {
+  const runtimePkg = makePackage({ name: RUNTIME, version: '1.0.0', files: [['dist/index.js', 'entry']] })
+  assert.ok(runtimePkg.buffer.length > 32)
+  await withDir(async (dir) => {
+    const source = fetcherFor([runtimePkg])
+    // 清单 integrity 正确、下载器返回的字节也完整,只是压缩包比注入上限大。
+    const { installer } = installerFor(dir, [runtimePkg], source, { maxTarballBytes: 32 })
+    assert.deepEqual(installer.install(), { started: true })
+    const job = await waitJob(installer)
+    assert.equal(job.phase, 'failed')
+    assert.match(job.error, /压缩包体积 \d+ 字节超过上限 32 字节/)
+    assert.equal(existsSync(join(dir, 'node_modules')), false)
+    assert.equal(installer.status().installed, false)
+  })
+})
+
+test('条目表上限:tar 条目数超过 maxTarEntries → 失败,临时目录/marker 都不留', async () => {
+  const files = [['dist/index.js', 'entry'], ...Array.from({ length: 12 }, (_, i) => [`extra-${i}.txt`, 'x'])]
+  const runtimePkg = makePackage({ name: RUNTIME, version: '1.0.0', files })
+  await withDir(async (dir) => {
+    const source = fetcherFor([runtimePkg])
+    const { installer } = installerFor(dir, [runtimePkg], source, { maxTarEntries: 5 })
+    assert.deepEqual(installer.install(), { started: true })
+    const job = await waitJob(installer)
+    assert.equal(job.phase, 'failed')
+    assert.match(job.error, /tar 条目数超过上限\(5\)/)
+    assert.equal(installer.status().installed, false)
+    assert.equal(existsSync(join(dir, 'node_modules')), false, '条目超限不该留下临时目录')
+    assert.equal(existsSync(join(dir, '.installed.json')), false)
   })
 })
 

@@ -464,16 +464,23 @@ test('工具:R13a forget 关联记忆回显上限(10 条 + 总数)', async () =>
   assert.match(out.text, /另有 5 条未列出/, '未列出的给总数')
 })
 
-test('工具:检索返回 null → 如实提示需要配置 embedding 端点(不再说"暂时不可用")', async () => {
-  // 2026-11-24 裁决:向量路不可用时检索返回 null。工具层必须告诉用户去哪里修,
-  // 不能把"配置缺失"伪装成临时故障(旧文案"记忆检索暂时不可用"会让用户干等)。
+test('工具:D6 向量不可用时默认 recall / forget(query) 退化为字面检索并明确标注(不再只报配置缺失)', async () => {
+  // D6(复审修订):search.search 返回 null(未配 / 缺凭据 / 查询向量失败)时,
+  // 手动 recall 与 forget(query) 退化为字面子串检索,并明确标注"字面结果,不是语义结果"、
+  // 同时仍给出配置入口;不能把子串命中冒充语义命中,也不能退回旧文案"暂时不可用"。
   const env = await build({ memories: [memory({ id: 'm_embed_hint', content: '需要配端点的记忆' })], embedder: noEmbedder })
   const recall = await env.call('memory_recall', { query: '需要配端点的记忆' })
+  assert.match(recall.text, /字面检索结果/, recall.text)
+  assert.match(recall.text, /不是语义结果/, '必须明确标注这不是语义结果')
+  assert.match(recall.text, /需要配端点的记忆/, '字面命中必须返回')
   assert.match(recall.text, /embedding/, recall.text)
   assert.match(recall.text, /semanticSearch/, '给出配置入口(semanticSearch)')
   assert.equal(recall.text.includes('暂时不可用'), false, '旧文案必须消失')
 
   const forget = await env.call('memory_forget', { query: '需要配端点的记忆' })
+  assert.match(forget.text, /字面检索结果/, forget.text)
+  assert.match(forget.text, /不是语义结果/, 'forget 的退化候选同样要标注')
+  assert.match(forget.text, /需要配端点的记忆/, '字面候选必须回显')
   assert.match(forget.text, /embedding/, forget.text)
   assert.match(forget.text, /semanticSearch/, 'forget 也指向同一配置入口')
   assert.equal(forget.text.includes('暂时不可用'), false, '旧文案必须消失')

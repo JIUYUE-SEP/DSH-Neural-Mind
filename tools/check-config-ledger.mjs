@@ -1,6 +1,10 @@
 #!/usr/bin/env node
 /**
- * §10 配置账本机械对账:docs/design/10-config-ledger.md(原 DESIGN.md §10)清单 vs lib/config.js 的 Config schema。
+ * §10 配置账本**键名**对账:docs/design/10-config-ledger.md(原 DESIGN.md §10)清单 vs lib/config.js 的 Config schema。
+ *
+ * 范围（说清不做什么）:只比键名——顶层键 + 展开块子项的“有没有”（另有常用层数量、README 声明、
+ * 测试声明数、[未实现] 标注的启发式检查）。**不校验**默认值、类型、描述文案或运行时语义；
+ * 默认值与类型以 lib/config.js 为准，语义以设计正文与代码为准。不要把“键名零差异”当成“文档全对”。
  *
  * 为什么要有这个:§10 自称"schema 全量收录",而"所有参数全部经 §10 暴露、不许硬编码"是仓库级承诺。
  * 肉眼扫会漏项(实测漏过 profileText/profileFile、又漏过 semanticSearch 的 6 个实现期新增项),
@@ -194,15 +198,18 @@ if (silentUnmarked.length > 0) {
   problems.push(`lib/ 里零消费的配置键必须标 [未实现](字段已落地、机制未接线): ${silentUnmarked.join(', ')}`)
 }
 
+const docSubTotal = Object.values(docSub).reduce((n, subs) => n + subs.length, 0)
+console.log(`[范围] 只比键名（顶层 + 展开块子项），不校验默认值/类型/语义；默认值与类型以 lib/config.js 为准`)
 console.log(`顶层:schema ${schemaTop.length} 项 / §10 ${docKeys.size} 项`)
 for (const [key, subs] of Object.entries(schemaSub)) {
   console.log(`  ${key}: schema ${subs.length} 项 / §10 ${(docSub[key] ?? []).length} 项`)
 }
-console.log(`[未实现] 标注: ${markedKeys.length} 项(字段已落地、机制未接线;接线后请撕掉标注)`)
+console.log(`子项合计:schema ${Object.values(schemaSub).reduce((n, a) => n + a.length, 0)} 项 / §10 ${docSubTotal} 项`)
+console.log(`[未实现] 标注: ${markedKeys.length} 项(启发式:按 .属性名 是否出现在 lib/ 判定,同名叶子可能漏报;接线后请撕掉标注)`)
 if (problems.length === 0) {
-  console.log('§10 全量对账:零差异 ✓')
+  console.log('§10 键名对账:零差异 ✓（仅键名；默认值/类型/语义不在本门禁范围内）')
   process.exit(0)
 }
-console.error('\n§10 与 schema 不一致:')
+console.error('\n§10 键名与 schema 不一致:')
 for (const p of problems) console.error(`  - ${p}`)
 process.exit(1)

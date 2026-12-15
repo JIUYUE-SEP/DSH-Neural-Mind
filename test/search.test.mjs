@@ -127,6 +127,46 @@ test('本会话排除:当前会话的 L0 条目不参与动态注入(§4.2)', as
   assert.equal(afterDigest.length, 0)
 })
 
+test('D5 停用工作区:旧记录对自动召回/注入/工具检索全域不可见(即便在自己的工作区),owner 管理视图仍可见', async () => {
+  const cfgOff = testConfig({ disabledWorkspaces: ['/repo/off'], coldStartMinLocal: 0, relevanceGate: { enabled: false } })
+  const rankOff = { ...cfgOff.decay, ...cfgOff.scoring }
+  const s = createSearch({ cfg: cfgOff, rankCfg: rankOff, embedder, logger: console })
+  s.upsertMemory(memory({ id: 'm_off', content: '停用区里的 pnpm 旧记忆', workspaceId: '/repo/off/app', workspaceLabel: 'off' }))
+  s.upsertMemory(memory({ id: 'm_on', content: '启用区里的 pnpm 记忆', workspaceId: '/repo/a', workspaceLabel: 'a' }))
+  s.upsertHot(withLexVectors({
+    id: 'hb_off', sessionId: 's9', workspaceId: '/repo/off', workspaceLabel: 'off',
+    turn: 1, startSeq: 0, endSeq: 1, content: '停用区里的 pnpm 热缓冲', digested: false, createdAt: isoDaysAgo(0),
+  }, embedder))
+
+  const fromOther = { workspaceId: '/repo/a', sessionId: 's2' }
+  const fromOff = { workspaceId: '/repo/off/app', sessionId: 's3' }
+  for (const current of [fromOther, fromOff]) {
+    const hits = await s.search({ query: 'pnpm', current, purpose: 'inject', limit: 10 })
+    assert.deepEqual(hits.map((h) => h.id), ['m_on'], `停用区记录不得被注入(当前=${current.workspaceId})`)
+    const recalled = await s.search({ query: 'pnpm', current, purpose: 'recall', limit: 10 })
+    assert.deepEqual(recalled.map((h) => h.id), ['m_on'], `停用区记录不得被 recall(当前=${current.workspaceId})`)
+    const literal = await s.literal({ needle: 'pnpm', current, purpose: 'recall', limit: 10 })
+    assert.deepEqual(literal.map((h) => h.id), ['m_on'], `字面检索同样不可见(当前=${current.workspaceId})`)
+  }
+
+  // owner 管理视图:除 hidden 外全池可见,停用工作区的旧记录照样能列出/搜到。
+  const ownerSemantic = await s.search({ query: 'pnpm', purpose: 'owner', limit: 10 })
+  assert.deepEqual(ownerSemantic.map((h) => h.id).sort(), ['hb_off', 'm_off', 'm_on'])
+  const ownerLiteral = await s.literal({ needle: '停用区里的', purpose: 'owner', limit: 10 })
+  assert.deepEqual(ownerLiteral.map((h) => h.id).sort(), ['hb_off', 'm_off'])
+
+  // 直接谓词:ownerView=false 拒;ownerView=true 放行。工具 ID 直达(canAccess)也拒。
+  const item = s.get('m_off')
+  const baseOpts = {
+    current: fromOther, purpose: 'recall', timeWindow: null, sessionFilter: undefined,
+    includeArchived: false, cfg: cfgOff, isShadowed: () => false,
+  }
+  assert.equal(eligible(item, { ...baseOpts, ownerView: false }), false, '非 owner 一律不可见')
+  assert.equal(eligible(item, { ...baseOpts, ownerView: true }), true, 'owner 观点仍可见')
+  assert.equal(s.canAccess(item.record, 'mem', { current: fromOff, includeArchived: true }), false, '工具 ID 直达也拒绝停用区记录')
+  assert.equal(s.canAccess(s.get('m_on').record, 'mem', { current: fromOff, includeArchived: true }), true, '对照:启用区记录照常可访问')
+})
+
 test('默认检索（不传 workspaceOnly）仍是全池：异地记忆照常可搜', async () => {
   // §16.11.1 的"同工作区优先"是注入编排的两遍检索，不是把 search() 改成只搜本地：
   // 手动 recall / 记忆页 / 第二遍回退都靠默认全池。这条锁住默认参数不会被顺手改窄。

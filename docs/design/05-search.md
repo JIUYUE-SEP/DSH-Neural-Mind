@@ -393,9 +393,22 @@ X 以约 2.4 倍胜出。这个例子说明:同样问一句话,本项目的长�
 
 **模型下载的失败处理（0.7.0 复审）。** 四条:①**下载量有上限**——流式累计超过清单里的 `bytes` 立刻断开并删残卷(此前只有内核 tarball 有上限,模型没有,镜像可以一直灌到磁盘满);②**源循环里判内容**——大小不符时删残卷、把该源记为失败、继续试下一个(此前大小校验在源循环之外,第一个源回 200 HTML 时兜底镜像永远轮不到,还会按 HTML 长度发 `Range` 拼出更坏的残卷);③**损坏可重下**——校验失败的模型进 `corrupt` 集合,`download()` 对它不再回 `already:true` 而是删文件重下,面板在校验失败后亮「重新下载」;④**failed 不是终态**——内置推理失败后,装好内核/重下模型可经 `retry()` 恢复,`available()` 在模型文件已在磁盘时按 30 秒节流自愈,探针也会在探测外部路之前顺手重试一次内置路(否则双路配置下内置那一半永远没有人工重试入口)。
 
-**长动作实例随代销毁。** 模型下载器与内核安装器都是"跨多个回合的实例",热重建不销毁的话旧实例的流会继续写盘,而新实例看不到旧任务、再点一次就是两个写者追加同一个 `.part`。现在两者都有 `dispose()`(断流、代令牌失效、不等待在飞下载),`.part` 留给新一代续传;内核安装另有目录锁 `.installing.json`(pid + 15 秒心跳,60 秒过期),跨代甚至跨进程都能挡住第二个安装器,崩溃后最多等 60 秒自动接管。
+**长动作实例随代销毁。** 模型下载器与内核安装器都是"跨多个回合的实例",热重建不销毁的话旧实例的流会继续写盘,而新实例看不到旧任务、再点一次就是两个写者追加同一个 `.part`。现在两者都有 `dispose()`(断流、代令牌失效、不等待在飞下载),`.part` 留给新一代续传(模型下载还有 store 级 `inflight` 在首个 await 前占位,防同一进程内两次并发下载);内核安装另有原子目录锁 `.installing.guard`(pid + 15 秒心跳,60 秒过期),跨代甚至跨进程都能挡住第二个安装器,崩溃后最多等 60 秒自动接管。
 
 
 **时间与时区（0.7.0 复审）。** 日界统一为**本地**:`memory_recall` 的 `time:"YYYY-MM-DD"` 与区间按本地日解释(UTC+8 下 `2026-09-01` 覆盖本地 `08-31T16:00Z..09-01T15:59Z`),SOUL 日预算与周回顾跨天同样按本地日;`7d`/`24h` 仍是滚动窗口。既有记忆数据不动——落盘时间仍是 UTC ISO 串,改的只是"怎么切天"。截断改为**按字素**:`truncateChars` 用 `Intl.Segmenter`(无 ICU 退回码点),不再切出孤立代理对或断开 ZWJ 序列,`makeExcerpt`/`clip`/SOUL 截断共用同一实现。
 
 **查询与重嵌入的时限（0.7.0 复审）。** 内置推理查询现在也有**真 deadline**(排队 + 推理一起算),下限取 `max(timeoutMs, 2 × inlineBudgetMs)`——`timeoutMs` 默认 150ms 是给 HTTP 端点定的,而 bge-m3 在 CPU 上单条约 136ms,直接沿用等于把慢机器判死。超时返回 null 由检索侧降级,实例保持 ready。重嵌入批间不再固定睡 1 秒,改为按上一批耗时自适应让出 0–50ms(10k 条从 157s 降到 2s 量级),查询能插进来。
+
+### 5.16 向量开关与路由边界（2026-12-16 复审）
+
+**`semanticSearch.enabled=false` 时自动路径零加载、零调用、零网络、不写向量。** 守门做在两层:
+
+- 接线层(`lib/index.js`):总开关关闭时不调用 `embedder.load()`,router 只把 `enabled` 的 lane 放进自动路由,`available()` 为 false、查询返回 null、写入不落向量、不预热。lane 仍按配置构造,只为了让记忆页的「测试连接」显式 `probe()` 能打到已配置的后端——这是唯一例外,只发一条固定短文本,不读写记忆;用户不点就一次调用也没有。
+- 模块层(`lib/embed.js` / `lib/local-embed.js` / `lib/embed-route.js`):HTTP 后端与内置推理各自在自动入口检查开关;`probe()` 显式传 `explicitProbe` / 直调 `retryModel` 才能绕过。移除任一层都会由 `test/embed*.test.mjs` / `test/local-embed.test.mjs` / `test/write-path-review-fixes.test.mjs` 抓到。
+
+**`disabledWorkspaces` 的旧记录也全局不可见。** `lib/access.js` 的 `eligible()`(在 owner 视图放行之后)与 `canAccess()` 都用 `isWorkspaceDisabled(record.workspaceId, cfg.disabledWorkspaces)` 排除停用区的旧记录:自动召回、注入、工具检索(含按 id 直达)全部不再命中;记忆页主人视图与管理操作仍可查看与恢复(D5)。写入、提炼、整理(含律法候选/刷新/自动归档)都不碰停用区。
+
+**linked worktree 的隐私路由。** `lib/workspace.js` 解析到当前是 linked worktree、且其 `worktreeRoot` 命中 `privateWorkspaces` 时,该 workspace 的 `id` 改为 `worktreeRoot`,之后新写入(含 L0 与提炼记录)用 worktree 自己的 id 走隐私路由(只由内置推理生成向量)。旧记录不自动迁移、不重写、不重嵌;要隐私隔离就把该 worktree 自己的 realpath 填进名单。仅填主仓路径不覆盖 linked worktree 的正文。
+
+**`memory_recall` 的默认退化(D6)。** 自动注入仍是纯向量单路,没有可用向量就不召回;手动 `memory_recall` 默认在向量路不可用时退化为字面子串检索并明确标注"字面结果,不是语义结果",`memory_forget({query})` 的候选检索同样退化并标注。显式 `mode:'literal'` / 按 id / 时间窗 / 会话查询不受影响。

@@ -51,9 +51,11 @@
   ],
   "scripts": {
     "build:client": "node tools/build-client.mjs",
-    "prepack": "node tools/build-client.mjs",
+    "prepack": "node tools/build-client.mjs --check",
     "pretest": "node tools/build-client.mjs --check",
     "test": "node tools/check-config-ledger.mjs && node tools/check-seams.mjs && node tools/check-design.mjs && node tools/check-ops.mjs && node --test test/*.test.mjs",
+    "pretest:unit:files": "node tools/build-client.mjs --check",
+    "test:unit:files": "node tools/run-unit-tests.mjs",
     "check:ledger": "node tools/check-config-ledger.mjs",
     "check:seams": "node tools/check-seams.mjs",
     "check:design": "node tools/check-design.mjs",

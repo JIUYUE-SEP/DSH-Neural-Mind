@@ -94,4 +94,4 @@
 
 ## 六、两版都能对上的裁决记录
 
-`docs/decisions-memory-curation.md` 里 D1–D32 是逐条决策的来源；本清单只回答“文档哪里变了”。
+[docs/decisions/2026-11-28-memory-curation.md](../decisions/2026-11-28-memory-curation.md) 里 D1–D32 是逐条决策的来源；本清单只回答“文档哪里变了”。

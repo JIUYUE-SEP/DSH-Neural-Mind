@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { chunkText, createEmbedder, createReembedder, REEMBED_PAUSE_MAX_MS, reembedPauseMs } from '../lib/embed.js'
-import { createEmbedRouter } from '../lib/embed-route.js'
+import { createEmbedRouter, OWNER_SCOPE } from '../lib/embed-route.js'
 import { validateChunkConfig } from '../lib/config.js'
 import { memoryTable, testConfig, waitFor } from './helpers.mjs'
 
@@ -391,4 +391,58 @@ test('重嵌入:批间让出可由测试注入,最后一批不等;每次 0~50ms(
   assert.equal(delays.length, 2, '批间让出次数 = 批数 - 1')
   for (const ms of delays) assert.ok(ms >= 0 && ms <= REEMBED_PAUSE_MAX_MS, `让出 ${ms}ms 越界(旧实现固定 1000ms)`)
   assert.ok(!delays.includes(1000), '不得再出现固定 1s 的批间空等')
+})
+
+// ---------------------------------------------------------------------------
+// semanticSearch.enabled=false:总开关必须真的关掉自动路径(零网络/零写入),显式探针例外
+// ---------------------------------------------------------------------------
+
+test('enabled=false:embedQuery/embedChunks/warm 零网络,不记降级;显式探针只发固定短文本', async () => {
+  const audit = makeAudit()
+  const calls = fakeEndpoint(() => okBody(1))
+  const embedder = createEmbedder({
+    cfg: cfgWith({ enabled: false, apiKeyEnv: '', apiKeyOptional: true }), chunkCfg, ctx, logger, audit,
+  })
+  assert.equal(embedder.enabled, false, '后端要如实暴露自己已关闭,路由才不会把它当可用路')
+  assert.equal(await embedder.available(), false)
+  assert.equal(await embedder.embedQuery('关掉之后不该发出去的查询'), null)
+  assert.equal(await embedder.embedChunks('长正文'.repeat(5000)), undefined)
+  assert.equal(await embedder.warm(), false)
+  assert.equal(calls.length, 0, '关闭后自动入口不得发出任何 HTTP 请求')
+  assert.deepEqual(audit.rows, [], '关闭不是降级,不写 embed-degraded')
+
+  // 显式探针(用户点「测试连接」)是唯一例外:只发一条固定短文本。
+  const probed = await embedder.probe()
+  assert.equal(probed.ok, true)
+  assert.equal(calls.length, 1, '探针只发一条请求')
+  assert.deepEqual(calls[0].body.input, ['memory embedding connectivity test'], '探针不得带用户查询或记忆正文')
+  // 探针之后,自动入口仍然保持关闭。
+  assert.equal(await embedder.embedQuery('探针之后仍然关闭'), null)
+  assert.equal(calls.length, 1, '探针不得把自动路径重新打开')
+})
+
+test('双后端接线:enabled=false 时路由不把外部/内置当 primary,公开与主人视角查询零网络、写入为空', async () => {
+  const calls = fakeEndpoint(() => okBody(1))
+  const external = createEmbedder({
+    cfg: cfgWith({ enabled: false, apiKeyEnv: '', apiKeyOptional: true }), chunkCfg, ctx, logger,
+  })
+  const localCalls = []
+  // 模拟一个"底层仍 ready"的内置替身:模块级防御必须让路由根本不碰它。
+  const local = {
+    enabled: false,
+    model: 'local-test',
+    available: async () => true,
+    embedQuery: async (text) => { localCalls.push(text); return [0, 1, 0] },
+    embedChunks: async (text) => { localCalls.push(text); return [{ text, embedding: [0, 1, 0] }] },
+  }
+  const router = createEmbedRouter({ local, external, privateWorkspaces: ['/priv'] })
+  assert.equal(await router.available(), false)
+  assert.equal(await router.embedQuery('公开区查询'), null)
+  assert.equal(await router.embedQuery('隐私区查询', '/priv'), null)
+  assert.equal(await router.embedQuery('记忆页查询', OWNER_SCOPE), null)
+  assert.equal(await router.embedQueryForOwner('记忆页查询'), null)
+  assert.deepEqual(await router.embedChunksFor('/pub', '公开正文'), [])
+  assert.deepEqual(await router.embedChunksFor('/priv', '隐私正文'), [])
+  assert.equal(calls.length, 0, '外部端点零网络')
+  assert.deepEqual(localCalls, [], '内置替身零调用')
 })

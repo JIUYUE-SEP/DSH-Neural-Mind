@@ -260,11 +260,11 @@ soul_propose({ content, reason })
 
 - **常态（默认）**：提炼提示词只要求 `"soulSignal": "用户原话 或 null"`，并明确 **`soulContent` / `soulSummary` 永远给 null**——信号只是候选证据，不是提议。模型如果还是产出了整篇、或者是旧的 `soulProposal`，一律忽略（记 `soul-proposal-skipped` 审计，不写入）。**`append` 已经退役**：提炼器不再产出"补一句"的提议；采纳路径仍然兼容老记录。
 - **信号存在哪**：新表 `soul_signals`（纯新增一张表，**不升存储域版本**）：`{ id, ts, sessionId, quote, note?, status: 'open' | 'consumed' }`。`quote` 是**用户原话**（写入侧截到 200 字符，不是模型转述），`note` 是"为什么算信号"（可以没有）。同一句原话在保留期内不重复写；写入后按 `soulSignalRetentionDays`（默认 30 天）裁掉过期记录。
-- **周回顾的判定（三个条件同时成立）**：距离上次 `soul-review-run` 满 `soulProposalIntervalDays`（默认 7）**并且** 保留期内信号 ≥2 条 **并且** 信号跨 ≥2 个 UTC 日。判定在**构建提示词之前**就算好，同一份判定同时决定提示词长什么样、以及返回之后怎么写入。
+- **周回顾的判定（三个条件同时成立）**：距离上次 `soul-review-run` 满 `soulProposalIntervalDays`（默认 7）**并且** 保留期内信号 ≥2 条 **并且** 信号跨 ≥2 个 UTC 日。间隔锚点由 `lib/soulreview.js` 的 `lastReviewTs(store)` 扫描 `audit` 表里 `kind === 'soul-review-run'` 的记录取最新 `ts`（没有则视为从未回顾）——**不写 `global`、不加 schema 字段**。判定在**构建提示词之前**就算好，同一份判定同时决定提示词长什么样、以及返回之后怎么写入。
 - **周回顾的提示词**：插入 `buildReviewBlock(...)`（不超过 7000 字符）——说明这是周回顾、列出本周信号（日期 + 原话，最多 12 条）、过去提议及结局（最多 5 条）、写死的规则，并带**当前 SOUL 全文**（用 `<<<` / `>>>` 做边界，当底稿，绝不摘要）。字数不够时的丢弃顺序：先丢最旧的过去提议 → 再丢最老的信号（保底最近 2 条）；当前 SOUL 自己就超过这 7000 字符时，才做**看得见**的截断，并标"以文件为准"。
 - **周回顾怎么写入**：模型输出 `soulContent`（完整新版）+ `soulSummary`（一句话方向），以 `kind='soul'`、`entity='soul'`、`stagedBy='model'`、`soulMode='replace'`、`soulReason=摘要` 进暂存区。检查沿用外部指令 / 密钥 / 超过 `soulMaxChars` / 和当前相同 / 同内容去重。超长记 `soul-proposal-rejected`；相同记 `soul-proposal-skipped`；过了检查才放进暂存区并记 `soul-proposal-staged`。
 
-  **不管有没有提议**都记一条 `soul-review-run`（detail 写信号数 / 跨天数 / 是否产出整篇），间隔从这里往前推——否则"这周没什么可提的"会让下一批对话立刻又进周回顾态。
+  **不管有没有提议**都记一条 `soul-review-run`（detail 写信号数 / 跨天数 / 是否产出整篇），间隔从这里往前推——否则"这周没什么可提的"会让下一批对话立刻又进周回顾态。`lib/audit.js` 的 `prune()` 在审计超 2000 条时**永久保留最新一条 `soul-review-run`**（其余按 `ts` 裁最旧），所以高频审计写入不会把锚点裁掉、导致周回顾提前重复触发。
 - **过去提议的结局**：周回顾提示词里的 history 来自 `entity='soul'` 的记录（新的在前，最多 5 条）：staged = 待采纳、active = 已采纳、archived = 已归档。整篇记录优先用 `soulReason` 摘要进 history（老记录回退正文）；用户忽略时填的 `soulNote`（可选字段，不升存储格式版本）也会进结局，免得把被拒过的提议原样再提一遍。
 
 **回执：被忽略过才要的入场券（0.7.0 补）**

@@ -528,6 +528,115 @@ test('律法归档:staged 超期 / active 无活动 → archived;活跃与 hidde
   }
 })
 
+test('律法:停用工作区完全不介入 —— 不建候选、不刷新 lastActiveAt、不归档;启用区照常', async () => {
+  // 破坏点:
+  //  ① 删掉 stageRuleCandidates 的 isWorkspaceDisabled 过滤 → /repo/off 多出候选 / r_off 的 lastActiveAt 被刷新,红;
+  //  ② 删掉 expireRules 的 isWorkspaceDisabled 过滤 → r_off 被归档,红。
+  const off = '/repo/off'
+  const old = iso(NOW - 120 * DAY)
+  const records = [
+    record({
+      id: 'm_off1', workspaceId: off, ruleHints: ['停用区的习惯'],
+      eventTime: iso(NOW - 2 * DAY), createdAt: iso(NOW - 2 * DAY),
+    }),
+    record({
+      id: 'm_off2', workspaceId: off, ruleHints: ['停用区的习惯'],
+      eventTime: iso(NOW - DAY), createdAt: iso(NOW - DAY),
+    }),
+    record({
+      id: 'r_off', kind: 'rule', status: 'active', workspaceId: off, content: '停用区旧律法',
+      createdAt: old, eventTime: old, lastActiveAt: old, evidence: [],
+    }),
+    record({
+      id: 'm_off3', workspaceId: off, ruleHints: ['停用区旧律法'],
+      eventTime: iso(NOW - DAY), createdAt: iso(NOW - DAY),
+    }),
+    record({
+      id: 'm_off4', workspaceId: off, ruleHints: ['停用区旧律法'],
+      eventTime: iso(NOW - DAY), createdAt: iso(NOW - DAY),
+    }),
+    record({
+      id: 'm_on1', workspaceId: '/repo/on', ruleHints: ['启用区的习惯'],
+      eventTime: iso(NOW - 2 * DAY), createdAt: iso(NOW - 2 * DAY),
+    }),
+    record({
+      id: 'm_on2', workspaceId: '/repo/on', ruleHints: ['启用区的习惯'],
+      eventTime: iso(NOW - DAY), createdAt: iso(NOW - DAY),
+    }),
+  ]
+  const env = await makeEnv({
+    records,
+    config: { disabledWorkspaces: [off], curation: { idleDays: 90 }, stagingAutoArchiveDays: 30 },
+  })
+  try {
+    const curator = createCurator({ store: env.store, cfg: env.cfg, audit: env.audit, logger: LOGGER, now: () => NOW })
+    const run = await curator.run()
+
+    assert.equal(run.ok, true)
+    const rules = [...env.store.memories.entries()].map(([, row]) => row).filter((row) => row.kind === 'rule')
+    assert.equal(rules.filter((row) => row.workspaceId === off).length, 1, '停用区只有原有那条,不新增候选')
+    assert.equal(env.store.memories.get('r_off').status, 'active', '停用区律法不归档')
+    assert.equal(env.store.memories.get('r_off').lastActiveAt, old, '停用区律法不被重提刷新活动时钟')
+    assert.equal(run.rulesStaged, 1, '启用区照常提 1 条候选')
+    const onRules = rules.filter((row) => row.workspaceId === '/repo/on')
+    assert.equal(onRules.length, 1)
+    assert.equal(onRules[0].content, '启用区的习惯')
+    assert.equal(onRules[0].status, 'staged')
+    assert.equal(
+      auditRows(env.store).filter((row) => row.kind === 'rule-candidate-staged' && row.detail.startsWith(off)).length,
+      0,
+      '不为停用区写候选审计',
+    )
+    assert.equal(
+      auditRows(env.store).filter((row) => row.kind === 'auto-archive' && row.detail.includes('r_off')).length,
+      0,
+      '不为停用区写归档审计',
+    )
+  } finally {
+    await env.store.close()
+  }
+})
+
+test('律法去重按工作区分桶:A 的 active/archived 同文律法不挡 B 的候选,也不被 B 的事件刷新', async () => {
+  // 破坏点:把 ruleByKey 改回全局一把 Map(不分桶)→ B 的两条候选都被 A 的记录挡掉、rulesStaged=0,红;
+  // 或者命中 A 的 active 律法刷新它的 lastActiveAt,红。
+  const old = iso(NOW - 120 * DAY)
+  const recentActive = iso(NOW - 10 * DAY)
+  const records = [
+    record({
+      id: 'r_a_active', kind: 'rule', status: 'active', workspaceId: '/repo/a', content: '先跑测试再提交',
+      createdAt: old, eventTime: old, lastActiveAt: recentActive, evidence: [],
+    }),
+    record({
+      id: 'r_a_archived', kind: 'rule', status: 'archived', workspaceId: '/repo/a', content: '提交信息写清原因',
+      createdAt: old, eventTime: old, evidence: [],
+    }),
+    // B 里两个习惯各出现两次
+    record({ id: 'm_b1', workspaceId: '/repo/b', ruleHints: ['先跑测试再提交'], eventTime: iso(NOW - 3 * DAY), createdAt: iso(NOW - 3 * DAY) }),
+    record({ id: 'm_b2', workspaceId: '/repo/b', ruleHints: ['先跑测试再提交'], eventTime: iso(NOW - 2 * DAY), createdAt: iso(NOW - 2 * DAY) }),
+    record({ id: 'm_b3', workspaceId: '/repo/b', ruleHints: ['提交信息写清原因'], eventTime: iso(NOW - 3 * DAY), createdAt: iso(NOW - 3 * DAY) }),
+    record({ id: 'm_b4', workspaceId: '/repo/b', ruleHints: ['提交信息写清原因'], eventTime: iso(NOW - 2 * DAY), createdAt: iso(NOW - 2 * DAY) }),
+  ]
+  const env = await makeEnv({ records })
+  try {
+    const curator = createCurator({ store: env.store, cfg: env.cfg, audit: env.audit, logger: LOGGER, now: () => NOW })
+    const run = await curator.run()
+
+    assert.equal(run.ok, true)
+    assert.equal(run.rulesStaged, 2, 'B 的两个习惯都应生成候选')
+    const bRules = [...env.store.memories.entries()].map(([, row]) => row)
+      .filter((row) => row.kind === 'rule' && row.workspaceId === '/repo/b')
+    assert.deepEqual(bRules.map((row) => row.content).sort(), ['先跑测试再提交', '提交信息写清原因'].sort())
+    assert.ok(bRules.every((row) => row.status === 'staged'), 'B 的候选是暂存,等用户确认')
+    const aActive = env.store.memories.get('r_a_active')
+    assert.equal(aActive.lastActiveAt, recentActive, 'A 的 active 律法不被 B 的事件刷新')
+    assert.equal(aActive.status, 'active')
+    assert.equal(env.store.memories.get('r_a_archived').status, 'archived', 'A 已忽略的律法不被复活')
+  } finally {
+    await env.store.close()
+  }
+})
+
 test('律法候选:只出现 1 次不生成;未被确认的候选不写库', async () => {
   // 破坏点:把 collectRuleCandidates 的 `weight < minOccurrences` 改成 `weight > minOccurrences` 或删掉
   // 门槛 → 出现 1 次也生成,红。
@@ -657,6 +766,41 @@ test('概览:有 llm 时按 topic 写 overview;未知 topic id 丢弃并审计,�
     const prompt = llm.calls[0].messages[0].content[0].text
     assert.ok(prompt.includes('检索') && prompt.includes('归档'), 'payload 带 topic 名')
     assert.ok(prompt.includes('检索改成向量单路'), 'payload 带近期事件正文')
+  } finally {
+    await env.store.close()
+  }
+})
+
+test('概览:"近期事件"按 eventTime 取最近 5 条,不依赖 store 的插入/迭代顺序', async () => {
+  // 破坏点:删掉 writeOverviews 里 bySlot 的 list.sort(byEventTime) → 按插入序 slice(-5)
+  // 会丢掉最先插入的最新事件(内容含"最新进展"),红。
+  const daysAgo = (n) => iso(NOW - n * DAY)
+  // 插入顺序刻意"新→旧":最新的一条最先 put;不排序时 slice(-5) 恰好把它挤掉。
+  const records = [
+    record({ id: 'm_ov_top', topic: '概览排序', content: '最新进展-第1天', eventTime: daysAgo(1), createdAt: daysAgo(1) }),
+    record({ id: 'm_ov_2', topic: '概览排序', content: '事件-第2天', eventTime: daysAgo(2), createdAt: daysAgo(2) }),
+    record({ id: 'm_ov_3', topic: '概览排序', content: '事件-第3天', eventTime: daysAgo(3), createdAt: daysAgo(3) }),
+    record({ id: 'm_ov_4', topic: '概览排序', content: '事件-第4天', eventTime: daysAgo(4), createdAt: daysAgo(4) }),
+    record({ id: 'm_ov_5', topic: '概览排序', content: '事件-第5天', eventTime: daysAgo(5), createdAt: daysAgo(5) }),
+    record({ id: 'm_ov_6', topic: '概览排序', content: '事件-第6天', eventTime: daysAgo(6), createdAt: daysAgo(6) }),
+    record({ id: 'm_ov_old', topic: '概览排序', content: '最早事件-第12天', eventTime: daysAgo(12), createdAt: daysAgo(12) }),
+  ]
+  const env = await makeEnv({ records })
+  try {
+    const llm = scriptedLlm([{ topics: [{ id: topicIdOf('/repo/a', '概览排序'), overview: '最新进展已到第 1 天。' }] }])
+    const curator = createCurator({
+      store: env.store, cfg: env.cfg, audit: env.audit, logger: LOGGER,
+      llm, route: routeOf(), now: () => NOW,
+    })
+    const run = await curator.run()
+
+    assert.equal(run.ok, true)
+    assert.equal(run.overviewModelCalls, 1)
+    const prompt = llm.calls[0].messages[0].content[0].text
+    assert.ok(prompt.includes('最新进展-第1天'), '最新事件必须在概览输入里')
+    for (const day of [2, 3, 4, 5]) assert.ok(prompt.includes(`事件-第${day}天`), `第 ${day} 天的事件属于最近 5 条`)
+    assert.equal(prompt.includes('事件-第6天'), false, '第 6 天已超出最近 5 条')
+    assert.equal(prompt.includes('最早事件-第12天'), false, '最早的事件不进概览输入')
   } finally {
     await env.store.close()
   }

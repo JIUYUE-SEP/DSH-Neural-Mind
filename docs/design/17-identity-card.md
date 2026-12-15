@@ -1,7 +1,7 @@
 ---
 id: 17
 title: "身份卡:称呼与身份事实层"
-verified: 2026-12-06
+verified: 2026-12-16
 code: [lib/identity.js, lib/client/identity-card.js]
 ---
 
@@ -48,7 +48,7 @@ code: [lib/identity.js, lib/client/identity-card.js]
 
 - `ENOENT`（文件不存在）→ 内存副本置空，等价于「这一层关着」；配了非空路径的缺失按上节留一次痕。
 - 其它读错（权限、磁盘）→ **保留旧副本继续注入**，记一行日志和一条审计 `identity-read-failed`；不因为一次抖动把卡抹掉。
-- 文件内容超过 `identityMaxChars` → 读入时记一条 `identity-oversize`（同一个超长长度只记一次），注入时截断，**不拒注**。
+- 文件内容超过 `identityMaxChars` → 读入时记一条 `identity-oversize`（同一个超长长度只记一次），注入时截断，**不拒注**。**有界读取（2026-12-16 复审）**：文件字节数超过 `maxChars * 4 + 8` 时只用 `open + read` 读前缀，不把整份大文件读成字符串再归一化；注入的 `readText`（测试替身）始终优先走它并按同一上限截断，镜像始终有界。此时超长审计用文件字节数做去重键（文件变大才再记），"至少这么多"字符不冒充精确长度。
 - `identityMaxChars` 的配置范围是 **1–20000**；运行时再夹一次（`0` / 负数按 1、超过 20000 按 20000），页面回显的也是归一化后的值。
 
 ## 17.3 怎么注入:宿主层一段,每轮必带
@@ -108,7 +108,7 @@ code: [lib/identity.js, lib/client/identity-card.js]
 页面保存走记忆页的 `identitySave` 动作，最终调 `identity.save({ content })`：
 
 1. **串行**：与 SOUL 同一套**串行提交姿势**（一次只处理一个保存），后到的保存不会和先到的交叉写。
-2. **三关检查**（`checkIdentityContent`）：先归一化（`\r\n` → `\n` + `trim`），空内容允许（= 关闭这一层），然后依次检查：
+2. **三关检查**（`checkIdentityContent`）：先归一化（`\r\n` → `\n` + `trim`），空内容允许（= 关闭这一层），然后依次检查（密钥 / 注入检测在 `normalizeForDetection` 归一化副本上做：NFKC、去零宽 / bidi 控制符 U+2066–U+2069、软连字符 U+00AD 等不可见格式字符再匹配，落盘仍保持原文）：
 
    | 关卡 | 触发 | 结果 | 审计 |
    |---|---|---|---|
@@ -136,7 +136,7 @@ code: [lib/identity.js, lib/client/identity-card.js]
 | 区域 | 行为 |
 |---|---|
 | 头部元信息 | 文件路径、当前字符数 / `identityMaxChars`、轮询间隔、`injectionChars`（当前会注入的正文长度，不含标题与冲突提示）、脏标记 |
-| 空态 | 给填写引导（名字 / 外号 / 自称）和一句「填一次，之后每轮生效」，引导打开编辑 |
+| 空态 | 给填写引导：明确是 **AI 助手自己的**名字 / 外号 / 自称（不是用户的名字，用户称呼归 L1 画像）和一句「填一次，之后每轮生效」，引导打开编辑 |
 | 编辑器 | 文本框 + 保存 / 放弃修改 / 重新加载；保存成功后重新拉快照 |
 | 脏态 | 有未保存修改时禁用「重新加载」，避免覆盖草稿 |
 | 截断保护 | 快照最多读回 20,000 字符；超出时标 `truncated` 并**禁用保存**，防止把截断版写回、让文件尾部永久丢失 |
@@ -145,7 +145,7 @@ code: [lib/identity.js, lib/client/identity-card.js]
 
 页面动作两个：`identity`（读快照：路径、原文、字符数、上限、轮询间隔、`injectionChars`、`exists`、`configured`、`truncated`）与 `identitySave`（保存）。
 
-`identitySave` 在调用 `identity.save` 之前还有三道页面侧防线：① `identityFile` 明确配了非法值（光写 `~`）→ 拒绝（否则会静默写进回退的默认路径，用户不知道该改哪）；② `content` 不是字符串（缺字段 / `null` / 数字）→ 拒绝，要清空必须显式传空串（`asText(undefined)` 会变成空串，等于「漏传一个字段就把整张卡删了」）；③ 源文件超过 20,000 字符 → 拒绝（页面只拿到前 20k，写回会把尾部内容永久截掉）。快照会把 `truncated` 标出来，页面据此禁用保存。身份卡运行时缺席（插件未启用该层）或 `identityFile` 非法时，快照如实返回错误，不乱猜一个路径。这两个动作与其它记忆页动作走同一套同源校验与 `switch` 分发（`lib/api.js`）；同源校验只防浏览器跨站，不构成鉴权（§17.6.3）。
+`identitySave` 在调用 `identity.save` 之前还有三道页面侧防线：① `identityFile` 明确配了非法值（光写 `~`）→ 拒绝（否则会静默写进回退的默认路径，用户不知道该改哪）；② `content` 不是字符串（缺字段 / `null` / 数字）→ 拒绝，要清空必须显式传空串（`asText(undefined)` 会变成空串，等于「漏传一个字段就把整张卡删了」）；③ 源文件超过 20,000 字符 → 拒绝（页面只拿到前 20k，写回会把尾部内容永久截掉）。快照会把 `truncated` 标出来，页面据此禁用保存。**`identity.save` 自身也拒绝非字符串 `content`**，不只依赖页面侧类型转换；`resolveFileTarget` 统一了身份卡 / SOUL / 画像三处的符号链接跟随目标（目标不存在时按链接指向的路径创建，不把链接替换成普通文件）。身份卡运行时缺席（插件未启用该层）或 `identityFile` 非法时，快照如实返回错误，不乱猜一个路径。这两个动作与其它记忆页动作走同一套同源校验与 `switch` 分发（`lib/api.js`）；同源校验只防浏览器跨站，不构成鉴权（§17.6.3）。
 
 配置页提供身份卡的三项配置（`identityFile` / `identityMaxChars` / `identityPollSeconds`，独立「身份」组）与注入组的 `subagentStaticSections`。四项都标 `volatile`（可实时改的标记），保存即触发插件热重建，不需要整插件重挂载。
 

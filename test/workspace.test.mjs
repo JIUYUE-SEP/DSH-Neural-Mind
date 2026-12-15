@@ -16,6 +16,8 @@ import { createHotBuffer } from '../lib/hotbuffer.js'
 import { anchorRootPolicy } from '../lib/inject.js'
 import { createOutbox } from '../lib/outbox.js'
 import { createWorkspaceResolver, normalizeWorkspacePath } from '../lib/workspace.js'
+import { eligible, sameKnownWorkspace } from '../lib/access.js'
+import { createEmbedRouter } from '../lib/embed-route.js'
 import { hotEntry, outboxItem } from '../lib/schema.js'
 import { memoryTable, testConfig } from './helpers.mjs'
 
@@ -271,4 +273,94 @@ test('R29 anchorRootPolicy:锚根比较走 normalizeWorkspacePath(分隔符/尾�
     { id: 'C:/main', gitRoot: 'C:/main', worktreeRoot: 'C:/worktrees/a' },
   )
   assert.deepEqual(got, { root: 'C:\\worktrees\\a\\', crossRoot: false, legacy: false })
+})
+
+test('linked worktree 填进 privateWorkspaces:籍贯改用 worktree 自身顶层,路由只写内置、跨域不可见,主仓与其他 worktree 不误伤', async (t) => {
+  const root = await tempDir(t, 'priv-wt-')
+  const main = join(root, 'main')
+  const worktree = join(root, 'feat-priv')
+  const nested = join(worktree, 'packages', 'api')
+  const other = join(root, 'feat-pub')
+  await mkdir(join(main, 'packages', 'api'), { recursive: true })
+  await mkdir(nested, { recursive: true })
+  await mkdir(other, { recursive: true })
+  const mainReal = await realpath(main)
+  const wtReal = await realpath(worktree)
+  const otherReal = await realpath(other)
+
+  // 只把 worktree 路径填进 privateWorkspaces。
+  const resolver = createWorkspaceResolver({
+    privateWorkspaces: [wtReal],
+    git: fakeGit({ top: worktree, commonDir: join(mainReal, '.git') }).run,
+  })
+  const ws = await resolver.resolve(worktree)
+  assert.equal(normalizeWorkspacePath(ws.id), normalizeWorkspacePath(wtReal), '隐私 worktree 的籍贯必须是自身顶层,而不是归并后的主仓根')
+  assert.equal(ws.gitRoot, mainReal, 'gitRoot 语义不变:仍归并主仓根')
+  assert.equal(ws.worktreeRoot, wtReal, 'worktreeRoot 语义不变:实际副本顶层')
+  assert.equal(ws.isPrivate, true, 'worktree 命中隐私列表')
+  assert.equal(sameKnownWorkspace({ workspaceId: ws.id }, { workspaceId: ws.id }), true, '同 worktree 内仍然同域')
+
+  // 子目录沿用 worktree 顶层下的二级籍贯,并同样被判为隐私。
+  const inNested = await resolver.resolve(nested)
+  assert.equal(
+    normalizeWorkspacePath(inNested.id),
+    normalizeWorkspacePath(join(wtReal, 'packages', 'api')),
+    '子目录籍贯挂在 worktree 自身顶层下',
+  )
+  assert.equal(inNested.isPrivate, true)
+  assert.equal(inNested.gitRoot, mainReal)
+  assert.equal(inNested.worktreeRoot, wtReal)
+
+  // 主仓与另一个 worktree 仍归并主仓根、非隐私 —— 只填了 worktree 路径不该误伤它们。
+  const mainWs = await createWorkspaceResolver({
+    privateWorkspaces: [wtReal],
+    git: fakeGit({ top: mainReal, commonDir: join(mainReal, '.git') }).run,
+  }).resolve(main)
+  assert.equal(normalizeWorkspacePath(mainWs.id), normalizeWorkspacePath(mainReal))
+  assert.equal(mainWs.isPrivate, false, '主仓不因 worktree 路径被误判隐私')
+  const otherWs = await createWorkspaceResolver({
+    privateWorkspaces: [wtReal],
+    git: fakeGit({ top: otherReal, commonDir: join(mainReal, '.git') }).run,
+  }).resolve(otherReal)
+  assert.equal(normalizeWorkspacePath(otherWs.id), normalizeWorkspacePath(mainReal), '其他 worktree 仍归并主仓根')
+  assert.equal(otherWs.isPrivate, false, '其他 worktree 不因这个配置被误判隐私')
+
+  // 路由:该 worktree 的写入/查询只走内置,外部替身零调用。
+  const localCalls = []
+  const externalCalls = []
+  const local = {
+    model: 'local-test',
+    available: async () => true,
+    dimension: () => 3,
+    lastFailure: () => '',
+    embedQuery: async (text) => { localCalls.push(text); return [0, 1, 0] },
+    embedChunks: async (text) => { localCalls.push(text); return [{ text, embedding: [0, 1, 0] }] },
+  }
+  const external = {
+    model: 'http-test',
+    available: async () => true,
+    dimension: () => 3,
+    lastFailure: () => '',
+    embedQuery: async (text) => { externalCalls.push(text); return [1, 0, 0] },
+    embedChunks: async (text) => { externalCalls.push(text); return [{ text, embedding: [1, 0, 0] }] },
+  }
+  const router = createEmbedRouter({ local, external, privateWorkspaces: [wtReal] })
+  const written = await router.embedChunksFor(ws.id, 'PRIVATE-WORKTREE-BODY')
+  assert.deepEqual(written.map((w) => w.model), ['local-test'], '私有 worktree 只写内置那一套向量')
+  const q = await router.embedQuery('private worktree query', ws.id)
+  assert.equal(q?.model, 'local-test', '私有 worktree 的查询只走内置')
+  assert.deepEqual(localCalls, ['PRIVATE-WORKTREE-BODY', 'private worktree query'])
+  assert.deepEqual(externalCalls, [], '私有 worktree 的正文与查询都不得发往外部端点')
+
+  // 可见性:从主仓或其他 worktree 查不到,同 worktree 内仍可见。
+  const record = { id: 'm_wt', content: 'PRIVATE-WORKTREE-BODY', kind: 'event', workspaceId: ws.id, status: 'active', hidden: false }
+  const accessCfg = { privateWorkspaces: [wtReal], disabledWorkspaces: [], sensitiveNoCross: false }
+  const baseOpts = {
+    purpose: 'inject', timeWindow: null, sessionFilter: undefined, includeArchived: false,
+    cfg: accessCfg, isShadowed: () => false, ownerView: false,
+  }
+  const item = { ref: 'mem', record }
+  assert.equal(eligible(item, { ...baseOpts, current: { workspaceId: mainReal, sessionId: 's2' } }), false, '主仓视角不可见')
+  assert.equal(eligible(item, { ...baseOpts, current: { workspaceId: otherWs.id, sessionId: 's2' } }), false, '其他 worktree 视角不可见')
+  assert.equal(eligible(item, { ...baseOpts, current: { workspaceId: ws.id, sessionId: 's3' } }), true, '同 worktree 内可见')
 })

@@ -26,9 +26,9 @@ code: [lib/config.js]
 ```ts
 {
   // ── 隐私与作用域(§2)──
-  privateWorkspaces: string[]          // 默认 [],只进不出(含 L0 热缓冲):这些项目的记忆只在本项目内被搜到、被带进上下文,不外流;检索范围固定是全局,没有"只搜本项目"的开关
+  privateWorkspaces: string[]          // 默认 [],隐私目录(含 L0 热缓冲):正文不进入外部 embedding 端点(向量只由内置推理生成;只配外部端点时这些记录没有向量),且不跨工作区召回/注入。不保证不进 LLM:提炼原文、概览事件会发给当前或选定模型(可为云端)。linked worktree 要填该 worktree 自己的路径(realpath 口径),新记录才用 worktree 自己的 workspace id;旧记录不自动迁移。检索范围固定是全局,没有"只搜本项目"的开关
   disabledWorkspaces: string[]         // 默认 []=全部启用(v1.14):停用记忆的工作区(workspace = 你当前打开的项目目录;写 workspaceId 或其前缀,每行一个);
-                                       // 命中 = 完全不管这个项目(不记、不后台整理、也不把记忆带进这里的对话)。这是运行开关,不是检索范围隔离(§2)
+                                       // 命中 = 完全不管这个项目(不记、不提炼、不召回、不注入、不整理律法);停用前的旧记忆也全局不再参与自动召回/注入/工具检索(含按 id 直达),管理页仍可查看与恢复(§2,D5)
   sensitiveNoCross: boolean            // 默认 false(0.6.6 改):打开后,标了敏感的记忆不带到别的 workspace(刚聊完的原始记录与每轮必带的那几条也一样)
   sensitiveKeywords: string[]          // 默认 [](0.6.6 改):L0 热缓冲落盘时先过这张词表,命中就自动标成敏感(只在这一步自动标,提炼出的长期条目不带);空 = 不自动标;预设清单见 lib/text.js DEFAULT_SENSITIVE_KEYWORDS
   injectToSubagents: boolean           // 默认 false:要不要给编码用的子代理也带记忆(它们的上下文最紧,带进去噪声大于收益)
@@ -85,8 +85,8 @@ code: [lib/config.js]
 
   // ── 检索(§5)──
   semanticSearch: {
-    enabled: boolean                   // 默认 true:按意思找记忆这条路(embedding = 把一段话算成一串数字,意思近的数字也近);还要配 baseUrl + modelId(HTTP 通道)或 localModelPath(内置推理)才生效
-    baseUrl: string                    // 默认空:HTTP 通道的 OpenAI 兼容 embedding 服务地址(实现在 lib/embed.js);没配 localModelPath 又留空 = 没有向量路,不召回(2026-11-24 裁决,§5.7);配了内置路径就忽略它
+    enabled: boolean                   // 默认 true:向量路总开关(embedding = 把一段话算成一串数字,意思近的数字也近);还要配 baseUrl + modelId(HTTP 通道)或 localModelPath(内置推理)才生效。关=不自动加载内置模型、不自动调用 embedding 端点、不写向量;唯一例外是记忆页显式「测试连接」探针(只发一条固定短文本)
+    baseUrl: string                    // 默认空:HTTP 通道的 OpenAI 兼容 embedding 服务地址(实现在 lib/embed.js);可与 localModelPath 并存(公开工作区外部优先、失败回落内置并双写;隐私工作区只走内置);两者都没配 = 没有向量路,不召回(2026-11-24 裁决,§5.7)
     modelId: string                    // 默认空,但必须能配、不许写死;它是 HTTP 通道的向量"指纹",也是 `vectors` 的分组键:换模型后旧模型的向量保留、不再参与检索(换回去还能用),新模型需要重新嵌入;内置推理用 `localModelId` 当这个键(§5)
     apiKeyEnv: string                  // 默认空:密钥放在哪个环境变量里,凭据服务按这个名字去读,读不到再看 .env 与进程环境(实现在 lib/embed.js)
     apiKeyOptional: boolean            // 默认 false:本地没鉴权的服务(自建/Ollama)可以不开密钥;打开后 apiKeyEnv 留空也行,也不发 Authorization 头(§13-⑤)
@@ -95,7 +95,7 @@ code: [lib/config.js]
     autoStartCommand: string           // 默认空=不管;填了本地服务的启动命令,dsh 起就拉起、退出就回收,端口已有人监听就不插手;仅 POSIX(Linux/macOS),Windows 起不来,先记 embed-sidecar-started 再记 embed-sidecar-failed(两条)(§5,§13-⑤)
     autoStartWaitMs: number            // 默认 20000:拉起后最多等 20000 毫秒看端口就绪;超时只记一条 unready,向量路不可用即不召回(§5.7),之后还会再等到 3 倍时间,才记一次"迟到的就绪"
     autoStartWarmup: boolean           // 默认 false:就绪后先预热一次,把模型读进显存,第一条检索不用冷启动;代价是 dsh 一开就占显存(§5,§13-⑤)
-    localModelPath: string             // 默认空:内置推理的 GGUF 模型路径(GGUF = llama.cpp 用的单文件模型格式);填了就走进程内推理,不再看 baseUrl(实现在 lib/local-embed.js);**模型可在记忆页「本地模型」组里从推荐清单下载**(lib/models.js,也可自己放一份);本项已进记忆页,保存即触发热重建、内置推理重新装配并加载模型
+    localModelPath: string             // 默认空:内置推理的 GGUF 模型路径(GGUF = llama.cpp 用的单文件模型格式);填了就有进程内推理(实现在 lib/local-embed.js),可与 baseUrl 并存(双后端并存,不是二选一);**模型可在记忆页「本地模型」组里从推荐清单下载**(lib/models.js,也可自己放一份);本项已进记忆页,保存即触发热重建、内置推理重新装配并加载模型
     localModelId: string               // 默认空:内置推理的向量分组键(模型指纹);留空 = 取模型文件名;**换模型必须换它**,否则新旧向量被当成同一模型;在记忆页「本地模型」组可改
     contextSize: number                // 默认 1024(范围 64–131072):内置推理的上下文长度(一次能一起读进去的 token 数);长上下文模型不调小会吃掉几 GB 显存;在记忆页「本地模型」组可改
     localGpu: boolean                  // 默认 true:内置推理优先用 GPU,不可用自动回落 CPU;在记忆页「本地模型」组可改

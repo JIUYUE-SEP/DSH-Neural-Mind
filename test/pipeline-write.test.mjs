@@ -153,12 +153,14 @@ test('召回总开关:关闭后仍写记忆,但对话不自动注入;手动 reca
       turn: 1, step: 1,
     })
     assert.equal(decision.messages.length, 1, '召回总开关关闭 → 不自动注入')
-    // 2026-11-24:手动 recall 也要走向量路。没配端点时如实提示配置入口,
-    // 不再用关键词路兜底——这里锁的是"缺向量时不假装找回",下一条用例锁"配了就能找回"。
+    // D6:默认 recall 在向量路不可用时退化为字面子串检索,必须明确标注"字面结果,不是语义结果"
+    // 并真的命中正文;下一条用例锁"配了向量端点就能走语义检索"。
     const recalled = await toolMap.get('memory_recall').execute({ query: 'pnpm' }, { agent })
+    assert.match(String(recalled.text), /字面检索结果/, String(recalled.text))
+    assert.match(String(recalled.text), /不是语义结果/, '必须明示这是字面结果,不冒充语义结果')
     assert.match(String(recalled.text), /embedding/, String(recalled.text))
     assert.match(String(recalled.text), /semanticSearch/, '指出配置入口')
-    assert.equal(String(recalled.text).includes('项目统一用 pnpm 管理依赖'), false, '缺向量路时不得假装找回了记忆')
+    assert.equal(String(recalled.text).includes('项目统一用 pnpm 管理依赖'), true, '字面退化要真的命中正文')
   } finally {
     await fake.dispose()
   }
@@ -334,7 +336,7 @@ test('D1:extract 与既有 remember 同事实时不再落一条', async () => {
   }
 })
 
-test('D1:hidden/archived 碰撞不复活、不新建', async () => {
+test('D1:hidden 碰撞不复活旧记录也不泄露其存在;archived 不自动恢复', async () => {
   const fake = createFakeCtx({})
   fake.ctx.get = (name) => {
     if (name === 'tools') return fakeToolsService(fake.tools)
@@ -356,10 +358,16 @@ test('D1:hidden/archived 碰撞不复活、不新建', async () => {
     const agent = { session: fakeSession('s-d1h', { cwd: '/nonexistent-dir' }) }
     const remember = fake.tools.get('memory_remember')
     const hidden = await remember.execute({ content: 'D1-HIDDEN-COLLISION', confirm: true }, { agent })
-    assert.match(hidden.text, /屏蔽/, 'hidden 碰撞要明确拒绝复活')
+    // hidden 记录全域不可见:不泄露它的存在/id,也不复活它;按一条新的可见记录写入。
+    assert.equal(hidden.text.includes('m_hidden_collision'), false, '不得在回话里泄露 hidden 记录的存在/id')
+    const fresh = [...fake.tables.memories.entries()].map(([, m]) => m)
+      .find((m) => m.id !== 'm_hidden_collision' && m.content === 'D1-HIDDEN-COLLISION')
+    assert.ok(fresh !== undefined, 'hidden 记录不得把一次 remember 挡掉:应写入新的可见记录')
+    assert.notEqual(fresh.hidden, true, '新记录是可见的')
+    assert.equal(fresh.status, 'active')
     const archived = await remember.execute({ content: 'D1-ARCHIVED-COLLISION', confirm: true }, { agent })
     assert.match(archived.text, /归档/, 'archived 碰撞要明确不自动恢复')
-    assert.equal(fake.tables.memories.size, 2, '不新建记录')
+    assert.equal(fake.tables.memories.size, 3, 'hidden 碰撞新建一条;archived 碰撞不新建')
     assert.equal(fake.tables.memories.get('m_hidden_collision').hidden, true, 'hidden 不被复活')
     assert.equal(fake.tables.memories.get('m_archived_collision').status, 'archived', 'archived 不被转正')
   } finally {

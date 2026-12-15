@@ -1,13 +1,13 @@
 # neural-mind
 
-给 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 的**心智插件**：一个自动记住、自动想起、可显式管理的**长期记忆池**，外加一层可以自我提议、但由你采纳才落笔的 **SOUL 人格设定**、**L1 用户画像**，以及每轮固定注入的**身份卡**（名字 / 外号 / 自称）。（版本号已于 2026-12-05 重置为 0.1.0，当前 0.1.2；正文里带旧版本号的说明保留，只用于追溯当时的改动。当前存储按 §16.14 清库，不迁移旧域，见下文「隐私与数据边界」。）
+给 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 的**心智插件**：一个自动记住、自动想起、可显式管理的**长期记忆池**，外加一层可以自我提议、但由你采纳才落笔的 **SOUL 人格设定**、**L1 用户画像**，以及每轮固定注入的**身份卡**（名字 / 外号 / 自称）。（版本号已于 2026-12-05 重置为 0.1.0，当前版本与发布状态以 [STATUS.md](STATUS.md) 为准；正文里出现的 `0.5.0` / `0.6.x` / `0.7.x` 等**旧版本号仅为历史追溯**，已重置为 0.1.x，不再作为发布号。当前存储按 §16.14 清库、不迁移旧域，见下文「隐私与数据边界」。）
 
 - **不打扰聊天**：耗时操作全在后台；任何环节失败，对话照常；每轮内联注入预算 ≤ 300ms。
 - **有凭有据**：每条记忆带来源（工作区 / 会话 / 时间），可被印证、可被质疑、可被取代；来源按会话原文角色判定，模型自报不算数（0.6.6）。
 - **代码事实服从代码真相**：代码相关记忆是线索不是答案，注入时带"以当前代码为准"。
 - **坏了不绊倒人**：存储 / LLM / 会话查询全部按能力探测，缺席自动降级；向量路缺席则不召回（每会话提示一次去配置），聊天照常。
 
-> 文档导航：当前状态（含验证与复现）[STATUS.md](STATUS.md) · 下一步与待设计池 [NEXT_STEPS.md](NEXT_STEPS.md) · 版本历史 [CHANGELOG.md](CHANGELOG.md) · 设计合同 [DESIGN.md](DESIGN.md)（细则在 [docs/design/](docs/design/)）· 历史文档 [docs/legacy](docs/legacy/README.md)
+> 文档导航：当前状态（含验证与复现）[STATUS.md](STATUS.md) · 下一步与待设计池 [NEXT_STEPS.md](NEXT_STEPS.md) · 版本历史 [CHANGELOG.md](CHANGELOG.md) · 设计合同 [DESIGN.md](DESIGN.md)（细则在 [docs/design/](docs/design/)）· 决策记录 [docs/decisions/](docs/decisions/) · 历史文档 [docs/legacy](docs/legacy/README.md)
 
 ## 适合谁
 
@@ -33,13 +33,13 @@ dsh plugin --profile <profile> add /path/to/neural-mind   # 或 github: 地址
 
 1. 安装并重载 DSH，打开主侧栏「记忆」→ **总览**，确认健康检查没有红色项。
 2. 正常聊几轮，回到「记忆」→ **记忆**页签，应能看到刚聊的内容（热缓冲与提炼产物）。
-3. 让它显式记一件事：直接说"记住：这个仓库提交信息用中文"，或让 agent 调 `memory_remember`；模型自己记的条目先进**暂存区**，你确认后转正，而你自己明确说的那句可以当场转正（`confirm`）。
+3. 让它显式记一件事：直接说"记住：这个仓库提交信息用中文"，或让 agent 调 `memory_remember`；**模型自己调 `memory_remember` 记的条目**先进暂存区，你确认后转正（你自己明确说、带 `confirm` 的可当场转正）。**后台从对话自动提炼出的普通事件 / 未决直接生效并参与检索注入，不逐条等你确认**；需要确认才生效的是**行为律法候选**与 **SOUL 提议**（在「律法」/「SOUL」页确认）。
 4. 下一轮问它"我们之前约定过什么？"——它会在开场检索并注入相关记忆。
-5. 想调参数：**配置**页签改常用项即时生效；向量检索见[配置](#配置)——**不配向量端点就不召回**，按提示配好后自动生效。
+5. 想调参数：**配置**页签改常用项即时生效；向量检索见[配置](#配置)——**不配可用向量时自动注入不召回**（手动 `memory_recall` 默认自动退化为字面子串匹配并在结果里标注"字面结果，不是语义结果"），按提示配好后自动生效。
 
 ## 它会怎么记住你
 
-一句话：回合结束后原文先进 L0 热缓冲（秒级可检索），攒批后由后台 LLM 提炼成事实 / 经验 / 话题摘要；每轮开场检索相关记忆并注入，注入前过相关性闸门；条目走「印证强化 / 质疑衰减」的生命周期，**归档不物理删除**。
+一句话：回合结束后原文先进 L0 热缓冲（秒级可检索），攒批后由后台 LLM 提炼成**事件**（发生过的事）/ **未决** / 行为律法候选，并整理出主题概览；每轮开场检索相关事件并注入，注入前过相关性闸门；条目走「印证强化 / 质疑衰减」的生命周期，**归档不物理删除**。
 
 **SOUL 自我设定**：`$DSH_HOME/SOUL.md` 是 agent 自己的「人物设定」（性格、信条、口吻），跨会话跨身份一致；agent **只能提议**，你在记忆页采纳后才落笔。五层分工（规矩 `AGENTS.md` / 角色 preset / 人格 SOUL / 事实记忆 / 身份卡）与优先级写死在设计合同里。
 
@@ -51,9 +51,9 @@ dsh plugin --profile <profile> add /path/to/neural-mind   # 或 github: 地址
 
 | 工具 | 作用 | 要点 |
 |---|---|---|
-| `memory_recall` | 检索记忆，支持时间窗、session 回放、按 id 整条展开 | `limit` 1–20（默认 10），被截断会标注"还有更多" |
-| `memory_remember` | 显式记忆（进暂存区，`confirm` 可当场转正） | 0.6.6 起可带 `userQuote` 用户原话证明来源 |
-| `memory_forget` | 归档 / hard 屏蔽（级联 L0） | 同 entity 相关记忆最多回显 10 条 + 总数 |
+| `memory_recall` | 检索记忆，支持时间窗、session 回放、按 id 整条展开 | `limit` 1–20（默认 10），被截断会标注"还有更多"；默认查询在向量路不可用时自动退化为字面子串匹配并标注"这是字面结果，不是语义结果" |
+| `memory_remember` | 显式记忆（进暂存区，`confirm` 可当场转正） | 可带 `userQuote` 用户原话证明来源（旧版标注 0.6.6 起） |
+| `memory_forget` | 归档 / hard 屏蔽（级联 L0） | 同 entity 相关记忆最多回显 10 条 + 总数；按 query 查候选时无向量也退化为字面匹配并标注 |
 | `soul_propose` | SOUL 提议（不落笔） | 必须带 `reason`；采纳前不生效；受日提议预算与三道内容检查 |
 
 自动带入的长期记忆行带 `[m_…]` 编号，模型可对刚看到的事实直接 forget / 纠错。工具之外你也可以在记忆页手动操作：停用 / 恢复、标为敏感、彻底隐藏（二次确认）、展开来源轮次（0.6.6）。
@@ -73,10 +73,10 @@ dsh plugin --profile <profile> add /path/to/neural-mind   # 或 github: 地址
 
 | 项 | 默认 | 说明 |
 |---|---|---|
-| `disabledWorkspaces` | `[]` | **停用记忆的工作区**（workspaceId 或其前缀；留空=全部启用）；命中则完全不写、不提炼、不召回、不注入 |
+| `disabledWorkspaces` | `[]` | **停用记忆的工作区**（workspaceId 或其前缀；留空=全部启用）；命中则完全不写、不提炼、不召回、不注入；**停用前已有的记忆也全局不再被自动召回 / 注入 / 工具检索（含按 id 直达）**，但管理页仍可查看与恢复 |
 | `autoRecall` | `true` | 自动召回注入总开关；关掉后**照常写记忆**，只是不在对话里自动注入（手动 `memory_recall` 仍可用） |
-| `privateWorkspaces` | `[]` | 隐私目录（含 L0 热缓冲）：记忆**只进内置推理、永不发往外部 embedding 端点**，跨工作区互相看不到；配置页里勾选即可。**分开目录才有隔离** |
-| `sensitiveNoCross` | `false` | 0.6.6 起默认**关**：自动敏感标记已停用；打开后，标了 `sensitive` 的条目才不跨 workspace 注入 |
+| `privateWorkspaces` | `[]` | 隐私目录（含 L0 热缓冲）：正文**不进入外部 embedding 端点**（向量只由内置推理生成；只配外部端点时这些记录没有向量），且不跨工作区召回 / 注入。**不保证内容不进 LLM**——提炼 / 概览会把正文发给当前或选定模型（可为云端，见「隐私与数据边界」）。配置页里勾选即可；**分开目录才有隔离**，linked worktree 要填该 worktree 自己的路径（realpath 口径） |
+| `sensitiveNoCross` | `false` | 默认**关**：敏感标记默认不自动产生（`sensitiveKeywords` 留空=不自动标；填词表即启用初筛）；打开后，标了 `sensitive` 的条目才不跨 workspace 注入 |
 | `semanticSearch` | 空 = 不召回 | 向量检索，**唯一召回入口**；可配 OpenAI 兼容端点、可填 `localModelPath` 走进程内推理，也可以两个都配（隐私工作区只走内置，公开外部优先）；**都没配就不召回**（每会话提示一次去配置），查询失败时这一轮提示"检索不可用" |
 | `extractEnabled` | `true` | 慢速通道（LLM 提炼）总开关 |
 | `injectMaxChars` | `1500` | 单轮注入总字符上限 |
@@ -86,9 +86,9 @@ dsh plugin --profile <profile> add /path/to/neural-mind   # 或 github: 地址
 | `soulEnabled` | `true` | SOUL 层总开关（注入 + 提议通道） |
 | `soulSelfEditEnabled` | `true` | 关掉后 `soul_propose` 拒绝（记忆页仍可改） |
 
-**高级层**：其余 59 项（注入治理 / 写入 / 检索 / 排序系数 / 生命周期 / 注入防御 / 模型路由 / 身份卡）全在 Config schema（`lib/config.js`），默认值即全场景起点；其中 `semanticSearch` 下的 4 个内置推理参数（`localModelPath` / `localModelId` / `contextSize` / `localGpu`）也属高级层，见下文「接入本地 embedding」。注意这是两回事**：「常用 / 高级」只是文档分层的说法；"能不能在记忆页直接改"由 `.volatile` 决定（共 41 项 = 配置卡 39 + SOUL 卡 2），两者不是一回事。全量清单与默认值见 [docs/design/10-config-ledger.md](docs/design/10-config-ledger.md)（`check:ledger` 与 schema 机械对账，加配置忘写文档会红）。
+**高级层**：其余 59 项（注入治理 / 写入 / 检索 / 排序系数 / 生命周期 / 注入防御 / 模型路由 / 身份卡）全在 Config schema（`lib/config.js`），默认值即全场景起点；其中 `semanticSearch` 下的 4 个内置推理参数（`localModelPath` / `localModelId` / `contextSize` / `localGpu`）也属高级层，见下文「接入本地 embedding」。注意这是两回事**：「常用 / 高级」只是文档分层的说法；"能不能在记忆页直接改"由 `.volatile` 决定（共 41 项 = 配置卡 39 + SOUL 卡 2），两者不是一回事。全量清单与默认值见 [docs/design/10-config-ledger.md](docs/design/10-config-ledger.md)（`check:ledger` **只机械对账键名**，不校验默认值 / 类型 / 语义；默认值与类型以 `lib/config.js` 为准，加配置忘写文档键名会红）。
 
-**提炼 / 概览用哪个模型**：默认分别跟随「当前会话的模型」与「DSH 默认模型」。想在记忆页直接指定，去「配置 → 提炼与概览模型」：两个下拉从 **DSH 已配置的 provider / 模型**里选（写进 `llm.extract` / `llm.overview`，值形如 `provider/model`；留空 = 跟随默认；提炼时对话原文会发送给所选模型）。**配了但不可用时不会偷偷换回默认模型**——格式不对、provider 不在、模型名不存在 / 凭据没配这类**配置问题**都算：提炼批次留给你改配置（不标死信、不烧重试额度），概览这批跳过、保留旧版并记审计。
+**提炼 / 概览用哪个模型**：默认分别跟随「当前会话的模型」与「DSH 默认模型」。想在记忆页直接指定，去「配置 → 提炼与概览模型」：两个下拉从 **DSH 已配置的 provider / 模型**里选（写进 `llm.extract` / `llm.overview`，值形如 `provider/model`；留空 = 跟随默认）。**提炼时对话原文、概览时已整理的事件会发送给所选模型——即使工作区在 `privateWorkspaces` 里也一样**（该配置只拦外部 embedding 与跨工作区召回，不拦 LLM）。**配了但不可用时不会偷偷换回默认模型**——格式不对、provider 不在、模型名不存在 / 凭据没配这类**配置问题**都算：提炼批次留给你改配置（不标死信、不烧重试额度；走默认 / 会话路由遇到同类配置错误也按同一口径退回待重试），概览这批跳过、保留旧版并记审计。
 
 **L1 用户画像**：唯一入口是文件（上表 `profileFile`），记忆页「画像」直接编辑同一份；手改后下一轮自动生效。这一层只放**关于你和项目的陈述性事实**；"你要怎么做"的规矩请写 `AGENTS.md`（DSH 原生注入），两边放同一句会注入两遍、造出两个权威。
 
@@ -96,6 +96,8 @@ dsh plugin --profile <profile> add /path/to/neural-mind   # 或 github: 地址
 <summary>接入本地 embedding（要召回就得配，三条路）</summary>
 
 **HTTP 端点**只要求一个 **OpenAI 兼容** `POST {baseUrl}/embeddings`，返回 `{"data":[{"embedding":[...]}]}`，与 `input` 数量一致。
+
+**总开关**：`semanticSearch.enabled=false` 时不加载内置模型、不调用 embedding 端点、也不写向量（`embed-route` 把对应后端置空）。唯一例外是你在记忆页显式点「测试连接」：它只发一条固定短文本探针，探针后自动检索 / 写入路径仍然关闭。
 
 **A. Ollama**（推荐，命令简单）：
 
@@ -108,7 +110,7 @@ ollama pull bge-m3                                  # 中文强，1024 维；小
 
 - **Qwen3-Embedding**：`qwen3-embedding:0.6b`（639MB、1024 维，与 bge-m3 同维；热 18–27ms/条）。配套把 `chunkPlainMaxChars` 从 8192 降到 3000（Ollama 给该模型默认上下文 4096 token，长记录会被静默截断）。中文短查询加官方指令前缀反而更差（裸文 0.4853 vs 前缀 0.4233），**不要加**。
 - **B. 自建 ONNX 服务**：`~/.venvs/embed` + `onnxruntime`，模型从 HF 镜像取（如 `bge-small-zh-v1.5` 量化版 24MB），暴露 `/v1/embeddings`，`baseUrl=http://127.0.0.1:18080/v1`、`modelId=bge-small-zh-v1.5`、`apiKeyOptional=✓`。
-- **C. 内置推理（进程内，不依赖外部服务）**：不用装 Ollama、不用跑自建服务，插件自己在进程里跑 llama.cpp。把自备的 **GGUF** 模型文件（llama.cpp 用的单文件模型格式，权重 / 词表 / 结构参数都在一个文件里）路径填进 `semanticSearch.localModelPath` 即可；填了它就不再走 `baseUrl`。
+- **C. 内置推理（进程内，不依赖外部服务）**：不用装 Ollama、不用跑自建服务，插件自己在进程里跑 llama.cpp。把自备的 **GGUF** 模型文件（llama.cpp 用的单文件模型格式，权重 / 词表 / 结构参数都在一个文件里）路径填进 `semanticSearch.localModelPath` 即启用。**`localModelPath` 与 `baseUrl` 是双后端并存，不是二选一**：公开工作区外部优先、失败回落内置，并且两套向量都写；隐私工作区只走内置（不会把正文发往外部端点）；只配一个时按单路工作。
   - `localModelId` 留空时取模型文件名，它同时是向量的分组键——**换模型必须换 `localModelId`**，否则新模型算出的向量会被当成旧模型的，表现是"静默变差"而不是报错。
   - `contextSize` 默认 `1024`（一次能一起读进去的 token 数）：长上下文模型不调小会吃掉几 GB 显存。
   - `localGpu` 默认 `true`：优先用 GPU，拿不到就自动回落 CPU。
@@ -120,33 +122,33 @@ ollama pull bge-m3                                  # 中文强，1024 维；小
     - 装完立刻可用，不用重启；卸载按钮会先二次确认。
 - **验证顺序**：HTTP 端点先 `curl` 确认维度与数量 → 填配置页 → 点「测试 embedding 连接」看模型 / 维度 / 延迟；内置推理直接点同一个按钮（它会报模型、维度、延迟与后端是 GPU 还是 CPU）。两条路都会在失败时写审计 `embed-degraded`，只是原因不同（HTTP 是 `timeout`/`error`，内置是 `local-missing`/`local-load-failed`/`local-error`/`dim-mismatch`）。
 - **凭据**：`apiKeyEnv` 是环境变量名，经 DSH credentials 服务解析（`~/.dsh/.credentials.yaml`），进程环境兜底；记忆页有只写不显示的 API Key 输入框。本地无鉴权端点打开 `apiKeyOptional` 即可留空。
-- **用不了会怎样**：语义检索每次最多等 150 毫秒（`timeoutMs` 可调），超时或报错就这一轮不召回（纯向量单路，没有关键词路可以兜底；注入侧会提示"记忆检索暂时不可用"）。换了模型导致向量维度变化时，记一条 `dim-mismatch`，这一次 embedding 作废、本轮不召回（新旧维度的分数绝不混在一起算），库里旧维度的向量跳过、后台重新算一遍；失败按原因汇总写审计。
+- **用不了会怎样**：语义检索每次最多等 150 毫秒（`timeoutMs` 可调；内置推理查询另有 `max(timeoutMs, 2×inlineBudgetMs)` 下限），超时或报错就这一轮不召回（自动注入是纯向量单路，没有关键词路兜底；手动 `memory_recall`/`memory_forget` 的 query 会退化为字面匹配并标注）。换了模型导致向量维度变化时，记一条 `dim-mismatch`，这一次 embedding 作废、本轮不召回（新旧维度的分数绝不混在一起算），库里旧维度的向量跳过、后台重新算一遍；失败按原因汇总写审计。
 - **托管生命周期（`autoStartCommand`）**：dsh 起时端口没人监听就拉起命令，dsh 关时收掉；端口已有人监听则完全不插手；看门狗挂在 stdin 管道上，正常退出 / Ctrl-C / `kill -9` 都能收尸；就绪后可预热（`autoStartWarmup`，默认关）——本地服务懒加载，不预热第一条检索会撞预算失败一次（那一轮不召回）。实测（WSL2 + 独立 GPU）dsh 起到向量路可用约 4.5–6.6 秒，预热后首次检索 ~21ms，预热异步、不拖慢启动。
 
 </details>
 
 ## 隐私与数据边界
 
-- **明文存储**，按"本机单人使用"设计（不做加密，也不假设有别的防线）；存储在 `$DSH_HOME/storages/neural_mind/`（目录与文件 0600），`$DSH_HOME/SOUL.md` 与 `$DSH_HOME/IDENTITY.md` 同样 0600。本机其他进程能读写这些文件，本插件不改变这一点。**改名迁移**：0.6.6 之前的数据在 `~/.dsh/storages/memory/`，新版本首次启动会把它补进新目录（只读旧域、旧目录保留，可回滚；迁移失败会留 stderr 并在下次启动重试）。
+- **明文存储**，按"本机单人使用"设计（不做加密，也不假设有别的防线）；存储在 `$DSH_HOME/storages/neural_mind/`（文件 0600），`$DSH_HOME/SOUL.md` 与 `$DSH_HOME/IDENTITY.md` 同样 0600。本机其他进程能读写这些文件，本插件不改变这一点。**旧域不迁移**：版本重置前的数据与旧目录 `~/.dsh/storages/memory*` 原样保留，但新版不读、不搬，新库从空开始（§16.14 清库）；升级不会把旧记忆带回来，需要保留遗忘保护时先用 `tools/export-hidden-ranges.mjs` 导出禁止区间。
 - **治理不是强制边界（如实声明）**：SOUL 的**提议额度与两个开关**只约束 `soul_propose` 工具通道（记忆页保存 / 采纳走用户通道，同样过密钥 / 注入特征 / 长度三关，但不受额度与开关限制），且 agent **已没有任何直接写 SOUL 的通道**（0.7.0 起只提议，落笔在记忆页）；手改文件是受支持入口、不受约束；agent 若同时具备 bash / 文件写入能力仍能绕过工具通道。**身份卡同理**：没有 agent 写入工具，页面保存过三关，但手改文件不受约束；本机 API 的同源校验只防浏览器跨站，没有 `Origin` 的非浏览器调用会放行，**不是鉴权**。这层防的是"手滑"与"外部内容注入"，不是"防 agent 越权"的铁门——真正的强制边界在 DSH 的沙箱与审批策略。
-- **隐私域**：`privateWorkspaces` 只进不出（含 L0）；敏感标记默认不再自动产生，打开 `sensitiveNoCross` 并手动标记后不跨 workspace 注入；`disabledWorkspaces` 可按工作区完全停用。**记忆页是你自己的视图**：隐私过滤约束注入与跨域检索，不约束你的管理页面。子代理的静态层默认不自动注入画像与身份卡，但那是默认可见性，不是访问控制（fork seed / 已有会话不追溯；子代理有文件 / 网络能力时仍可读 `$DSH_HOME/IDENTITY.md`、调本机 API）。
+- **隐私域（承诺边界）**：`privateWorkspaces` 只保证两件事——**正文不进入外部 embedding 端点**（向量只由内置推理生成）与**不跨工作区召回 / 注入**；它**不保证内容不进 LLM**：提炼会把对话原文、主题概览会把已整理的事件发给当前会话模型或 `llm.extract` / `llm.overview` 选定的模型（可以是云端）。记忆页主人视图仍能看到隐私区的记录。敏感标记默认不自动产生（填 `sensitiveKeywords` 可启用初筛），打开 `sensitiveNoCross` 并手动标记后不跨 workspace 注入；`disabledWorkspaces` 命中的工作区完全停用：不写、不提炼、不召回、不注入，**旧记忆也全局不再被自动召回 / 注入 / 工具检索（含按 id 直达）**，但管理页仍可查看与恢复。**linked worktree** 想设隐私，要把该 worktree 自己的路径（realpath 口径）填进 `privateWorkspaces`，之后它的新记录用 worktree 自己的 workspace id；修复前已经记在主仓 id 下的旧记录不会自动迁移或重嵌（不自动改写用户数据），需要的话手动导出 / 重新整理。子代理的静态层默认不自动注入画像与身份卡，但那是默认可见性，不是访问控制（fork seed / 已有会话不追溯；子代理有文件 / 网络能力时仍可读 `$DSH_HOME/IDENTITY.md`、调本机 API）。
 - **密钥形态拒绝落盘**（`sk-` / `glpat-` / `xoxb-` / `hf_` / AWS 密钥 / 内联私钥等）；自由文本口令不在覆盖内——任何凭据都不该写进记忆、SOUL 或身份卡。
-- **清除**：记忆不物理删除，只有归档与访问屏蔽；彻底隐藏会级联热缓冲副本与审计正文打码，但**原文仍在 DSH 会话日志里**。真删会话日志超出本插件职责。
+- **清除**：记忆条目不物理删除，只有归档与访问屏蔽；彻底隐藏会级联热缓冲副本与审计正文打码，但**原文仍在 DSH 会话日志里**。真删会话日志超出本插件职责。会被物理清理的只有会话日志的副本（L0 热缓冲，三处例外见 `DESIGN.md` §9 第 9 条与 FAQ）。
 
 ## FAQ
 
 - **会拖慢聊天吗？** 不会。注入有 300ms 内联预算，检索超时就这轮不带记忆；提炼、压缩、重嵌入都在后台，失败不影响对话。
-- **会丢数据吗？** 记忆只归档不物理删除；升级用固定 tarball 做 smoke（记忆保留且被新版读到）。唯一会物理删除的是"会话日志的副本"，且删前必须确认原文读得回。
+- **会丢数据吗？** 记忆条目不物理删除，只归档 / 屏蔽；升级用固定 tarball 做 smoke 验证 §16.14 清库契约（旧域原样保留但不读、不搬，新版新库从空开始并正常写入召回）。唯一会物理删除的是"会话日志的副本"（L0 热缓冲，共三处：已消化副本超 `hotBufferRetainDays` 物理删除、死信副本超 `hotBufferTtlHours` 删除、关掉提炼时未消化副本超 `hotBufferUndigestedTtlHours` 且确认原文可从会话日志读回后删除），删前必须确认原文读得回。
 - **关掉提炼会怎样？** 照常写热缓冲、照常检索注入，只是不生成长期记忆；未消化副本有 168 小时上限（0=不删），重新打开时会补做一次提炼。
-- **不配 embedding 能用吗？** 能记录和管理，但**不召回**：自动注入不带记忆，`memory_recall` / `memory_forget` 的检索会提示"需要配置 embedding 端点"（注入侧每会话提示一次）。2026-11-24 起检索是**纯向量单路**——关键词路（BM25）连辅路也去掉了，没有向量就不召回；要召回就按[配置](#配置)填 `semanticSearch`：要么给 OpenAI 兼容 `/embeddings` 端点，要么在记忆页「配置 → 本地模型」里装内核 + 下模型走内置推理。另一个代价：L0 里记下的思考块**按 id 展开仍能看到，按 query 搜不到**（思考块没有向量）。
-- **要联网吗？** 记忆本身不需要；只有你配置远程 LLM / embedding 端点时才需要。E2E 与门禁全部用本地 mock，零账号零网络。
-- **多工作区怎么隔离？** 把需要隔离的目录加进 `privateWorkspaces`（只进不出）；同一目录下的并行任务只能靠 entity 软性区分。
+- **不配 embedding 能用吗？** 能记录和管理，自动注入**不召回**（每会话提示一次去配置），但手动查不会完全卡死：`memory_recall`（及 `memory_forget` 的 query 模式）默认查询在向量路不可用时**自动退化为字面子串匹配**，并在结果里明确标注"这是字面结果，不是语义结果"；向量可用时仍只走向量（空结果不退化）。自动注入仍是**纯向量单路**，没有关键词路兜底（BM25 已移除）；要语义召回就按[配置](#配置)填 `semanticSearch`：给 OpenAI 兼容 `/embeddings` 端点，或在记忆页「配置 → 本地模型」装内核 + 下模型走内置推理，两者可并存。另一个代价：L0 里记下的思考块**按 id 展开仍能看到，按 query 搜不到**（思考块没有向量）。
+- **要联网吗？** 记录、按 id / 字面检索不需要联网；需要联网的是：配置远程 LLM（提炼 / 概览，云端）或远程 embedding 端点、从 npm registry 安装本地推理内核、从 HuggingFace / 镜像下载模型。E2E 与测试门禁默认用本地 mock，零账号零网络。
+- **多工作区怎么隔离？** 把需要隔离的目录加进 `privateWorkspaces`：正文不进外部 embedding、不跨工作区召回或注入（提炼 / 概览仍会发给 LLM）；同一目录下的并行任务只能靠 entity 软性区分。
 - **支持哪些 DSH 版本？** 见[兼容性](#兼容性)。
 
 ## 已知限制
 
 - **一次性 headless 任务**（`dsh --profile <p> "<task>"`）：进程在后台写入与提炼完成前退出，该回合可能不进记忆；`memory_remember` 显式记忆不受影响。长驻 profile（web / tui / acp）无此问题。
-- **不物理删除记忆**：只能归档 / 屏蔽 / 调证据分；两处例外只删会话日志副本（见上）。
+- **不物理删除记忆**：只能归档 / 屏蔽 / 调证据分；三处例外只删会话日志副本（L0 热缓冲：已消化副本到期、死信副本到期、关掉提炼且确认原文可读回后的超期未消化副本；见 `DESIGN.md` §9 第 9 条）。
 - **没有定时主动提醒**："提醒我"只能兑现为"下次开口时想起"。
 - **位置自然化不承诺**：记忆块作为新消息进入当 step，不会按时间戳穿插进历史。
 - **深夜长会话后期**推通道可能断供（会话注入总量上限），`memory_recall` 兜底。
@@ -169,33 +171,35 @@ ollama pull bge-m3                                  # 中文强，1024 维；小
 npm install
 npm run build:client  # **改过 lib/client/ 就必须跑**：把浏览器半打成宿主读的单文件 bundle（lib/client.js）
 npm test              # bundle 校验 + §10 配置账本 + DSH 接缝对账（12 项）+ 设计文档门禁 P0 + 操作队列（check:ops）+ 单测
+npm run test:unit:files  # 逐个测试文件独立子进程跑（先只读校验 bundle；失败时报告卡在哪个文件）
 npm run verify:release  # 全量发布门禁：host / shapes / conform / 设计 P1 strict / E2E / release-matrix
 ```
 
-改完自己跑一遍：本机 Windows 上**再跑 817 项**（其中 4 项按平台判据跳过；逐次总数与通过数以 [STATUS.md](STATUS.md) 为准）。4 项跳过都带判据：建 symlink 需开发者模式（3 项，探测而非猜平台）、边车看门狗依赖 POSIX shell（Windows 1 项，显式 SKIP），Linux / WSL / macOS 照常跑。
+改完自己跑一遍：本机 Windows 上**再跑 890 项**（其中 5 项按平台判据跳过；逐次总数与通过数以 [STATUS.md](STATUS.md) 为准）。5 项跳过都带判据：建 symlink 需开发者模式（4 项，探测而非猜平台）、边车看门狗依赖 POSIX shell（Windows 1 项，显式 SKIP），Linux / WSL / macOS 照常跑。
 
-**两条收口纪律**（`npm run check:conform` 机械守住）：① 故意吞掉失败必须走 `bestEffort`（可 grep、可数），要留痕的失败走 `fireAndForget` 或审计；② 未接线的配置项必须在 schema 描述里标 `[未实现]`，由 `check:ledger` 双向对账。
+**两条收口纪律**（`npm run check:conform` 做**静态文本约束**检查，只证明源码文本/默认值满足给定字面条件，不证明运行时行为）：① 故意吞掉失败必须走 `bestEffort`（可 grep、可数），要留痕的失败走 `fireAndForget` 或审计；② 未接线的配置项必须在 schema 描述里标 `[未实现]`，由 `check:ledger` 按属性名出现与否做启发式核对。
 
-`lib/client.js` 是**构建产物不是源码**：宿主把它当成品字节塞进 combo 响应、从不编译；源码在 `lib/client/`，由 `tools/build-client.mjs`（零依赖）生成，`pretest` 会核对一致性。
+`lib/client.js` 是**构建产物不是源码**：宿主把它当成品字节塞进 combo 响应、从不编译；源码在 `lib/client/`，由 `tools/build-client.mjs`（零依赖）生成，`pretest` 会核对一致性；`prepack` 同样只做 `--check` 校验，不会在打包时悄悄改写受控 bundle（改了客户端源码请先运行 `npm run build:client`）。
 
 ### 门禁与评估工具（`tools/`，只读、不改记忆池）
 
 ```sh
-node tools/check-config-ledger.mjs   # §10 配置账本 ↔ schema 机械对账（挂进 npm test；有差异退出码 1）
+node tools/check-config-ledger.mjs   # §10 配置账本 ↔ schema **键名**对账（挂进 npm test；不校验默认值/类型/语义；有差异退出码 1）
 node tools/check-seams.mjs           # DSH 接缝对账 12 项：volatile 可编辑面两侧闭合 + entry id 同源 + 浏览器半产物形态（挂进 npm test）
-node tools/check-design.mjs          # 设计文档门禁 P0：docs/design/ 的 front-matter + DESIGN 索引双向一致（挂进 npm test）；--history 查"代码改了、对应设计文档没改"的漂移（verify:release 用 --strict）
+node tools/check-design.mjs          # 设计文档门禁 P0：docs/design/ 的 front-matter + DESIGN 索引双向一致（挂进 npm test）；--history 查"代码改了、对应设计文档没改"的漂移（verify:release 用 --strict；基线须为 HEAD 祖先，拒绝非祖先基线）
 node tools/check-ops.mjs             # 操作队列门禁：OP 编号 / 定稿计划 / NEXT_STEPS 队列 / completed 完成登记四者一致（挂进 npm test）
 node tools/check-host-compat.mjs     # 宿主升级后跑：直接读实机 app.asar，断言插件消费的 51 条接缝 + 清单声明
 node tools/check-session-shapes.mjs  # 宿主升级后跑：把插件产出的会话消息喂给 live 宿主的 Session V4 编解码器
 node tools/e2e-conversation.mjs      # 对话链路 E2E：隔离 DSH + 本地 mock LLM，断言注入消息被持久化
 node tools/e2e-conversation.mjs --default-smoke  # 默认配置冒烟：extract/SOUL 开启
 node tools/default-extract-smoke.mjs # N1：SDK stdio 长驻 profile，默认批次 6，验证后台提炼
-node tools/release-matrix.mjs        # 发布门禁：真实 npm pack → 隔离安装 → E2E + 升级 smoke + 默认冒烟 + N1
+node tools/release-matrix.mjs        # 发布门禁：真实 npm pack → 隔离安装 → E2E + 升级 smoke + 默认冒烟 + N1；SHA256SUMS 默认只读比对，仅显式 --update-sums 才写
 node tools/upgrade-smoke.mjs         # 升级 smoke（§16.14 清库契约）：装上一版 → 写旧域记忆 → 覆盖装候选 → 断言旧域不迁移且原样保留、新版能写入并召回
 node tools/search-bench.mjs          # 确定性检索基准：单路检索的 p50/p95（不读真实池）
 node tools/eval-frozen.mjs           # 冻结评估集（frozen-v2：37 正例 / 13 负例，确定性 1024 维词袋替身）；同时报检索口径与注入口径
 node tools/eval-frozen.mjs --dataset frozen-v1   # 历史基线对照
-node tools/check-code-vs-docs.mjs    # §9 不做清单 + §4/§5/§7 行为性声明 ↔ 代码（check:conform）
+node tools/check-code-vs-docs.mjs    # §9 不做清单 + §4/§5/§7 的静态文本约束 ↔ 源码文本/默认值（check:conform；不证明运行时行为）
+node tools/run-unit-tests.mjs        # 逐个测试文件独立子进程跑单测（先只读校验 bundle；也可 npm run test:unit:files）
 node tools/export-hidden-ranges.mjs  # 清库第 2 步：直读存储 JSON 导出 hidden 区间（先加 --dry-run 看数）
 node tools/probe-api.mjs             # 真机端到端：探 `/neural-mind/api` 端点是否注册 + 同源防线
 node tools/inject-eval.mjs           # 真实注入路径：看余弦 → 系数 → topK 之后真正注入什么
@@ -250,5 +254,3 @@ UI 原型（记忆页 SOUL 卡的交互与尺寸，浏览器直接打开）：`p
 | Qwen3-Embedding-0.6B（Qwen） | Apache-2.0 |
 
 如果你把本项目改成**自己打包**这些二进制或模型文件，就变成了再分发者，需要在发布物里附上对应的版权声明与许可全文。
-
-

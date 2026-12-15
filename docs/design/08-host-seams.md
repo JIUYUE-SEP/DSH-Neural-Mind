@@ -117,9 +117,8 @@ code: [lib/index.js]
 
 **存储域从一个变四个。** `lib/store.js` 的 `openStore` 先打开主域 `neural_mind`,再依次打开三个附加域:批次答卷 `neural_mind_extract`、使用观测 `neural_mind_usage`、整理结果 `neural_mind_digest`(§16.8.3)。每个附加域各自套 `storageOpenTimeoutMs`(默认 5000)超时,**失败只降级那半边**:整理结果域打不开 → 本地归并/未决/归档/律法照常、主题概览跳过(水位进程内有效),事件写入与检索照常,记审计 `digest-domain-unavailable` + stderr 一行。`close()` 按打开顺序逐个关附加域,再关主域。
 
-**整理层的定时器与监听必须挂在 `ctx.effect` 的 disposer 上**（§16.8.2）：`lib/curate-schedule.js` 暴露 `dispose()`,热重建 / 卸载时解绑;写回记忆、行为律法、归档与"用户确认律法"共用 `withMemoryWrite` 那条串行链;失败只记审计 `curation-failed`,不影响写入与注入。**当前状态**:整理层（`lib/curate*.js`）尚未落地,`curation.enabled` 不挂任何定时器,事件写入与注入不依赖它。
+**整理层的定时器与监听必须挂在 `ctx.effect` 的 disposer 上**（§16.8.2）：`lib/curate-schedule.js` 暴露 `dispose()`,热重建 / 卸载时解绑;写回记忆、行为律法、归档与"用户确认律法"共用 `withMemoryWrite` 那条串行链;失败只记审计 `curation-failed`,不影响写入与注入。**当前状态**:整理层（`lib/curate*.js`）已落地,`curation.enabled=false` 时不挂定时器且手动入口返回不可用;事件写入与注入不依赖它。停用工作区（`disabledWorkspaces`）不参与整理,也不生成 / 刷新 / 自动归档其律法。
 
-**禁止区间（hard forget 的会话区间，§16.14.2）是启动路径上的独立一步**：`lib/hidden-ranges.js` 读 `$DSH_HOME/neural-mind-hidden.jsonl`（不在 `storages/` 下,清库带不走）,必须在 `extractor.flushAll()` **之前**加载完、且不受 `curation.enabled` 影响;文件存在但整份不可解析或超过 1000 条 → **fail-closed**（停提炼 + 健康告警）,不许"记一条审计继续跑"。**当前状态**:文件与加载器尚未落地（D 批）;落地时这个顺序不能变——晚于提炼生效,补提炼就会把用户明确忘掉的对话重新写成事件。
+**禁止区间（hard forget 的会话区间，§16.14.2）是启动路径上的独立一步**：`lib/hidden-ranges.js` 读 `$DSH_HOME/neural-mind-hidden.jsonl`（不在 `storages/` 下,清库带不走）,必须在 `extractor.flushAll()` **之前**加载完、且不受 `curation.enabled` 影响;文件存在但整份不可解析或超过 1000 条 → **fail-closed**（停提炼 + 健康告警）,不许"记一条审计继续跑"。**当前状态**:文件与加载器已落地;这个顺序不能变——晚于提炼生效,补提炼就会把用户明确忘掉的对话重新写成事件。整份坏文件停提炼;单行损坏只跳过该行并审计。导出工具 `tools/export-hidden-ranges.mjs` 合并旧目标并保留 `.bak` 备份。
 
 **旧库迁移失败快照与健康卡文案退场（§16.14.1）。** `store.migrationFailure`、`legacy-domain-migrate-failed` 审计、健康卡的"旧库迁移失败,数据仍在 <旧目录>"一起删除:清库之后启动不再读 `memory` / `memory_extract` 旧域,没有这种状态可报。总览响应里**已没有** `migration` 字段(客户端与 i18n 的旧迁移卡已删),也没有"读永远为 null 的死分支"残留。
-

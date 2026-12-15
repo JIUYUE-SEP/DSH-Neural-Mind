@@ -10,6 +10,7 @@ import { test } from 'node:test'
 import {
   DAY_MS, buildReviewBlock, collectSignals, ignoredHistory, isReviewDue, lastReviewTs, signalSpanDays,
 } from '../lib/soulreview.js'
+import { createAudit } from '../lib/audit.js'
 import { memoryTable } from './helpers.mjs'
 
 /** 固定在 UTC 正午:减几分钟不会跨日,"同一天"用例才稳定。 */
@@ -56,6 +57,42 @@ test('lastReviewTs:扫 audit 里 soul-review-run 的最大 ts,别的审计不算
   store.audit.put('a3', { id: 'a3', ts: isoOf(BASE + DAY_MS), kind: 'extract-batch-done', detail: '' })
   assert.equal(lastReviewTs(store), isoOf(BASE - DAY_MS))
   assert.equal(lastReviewTs({}), '', '没有 audit 表也不能炸')
+})
+
+test('周回顾频率锚点:审计超上限 prune 后,最新 soul-review-run 仍保留,间隔不会提前失效', async () => {
+  // 破坏点:把 lib/audit.js prune() 改回"无条件删最旧"(不钉最新一条 soul-review-run)→
+  // 锚点被裁,lastReviewTs 变 '',isReviewDue 变 true(提前重跑),红。
+  const store = { audit: memoryTable() }
+  const audit = createAudit({ store, logger: { info() {} } })
+  const lastReview = isoOf(BASE - 2 * DAY_MS)
+  const olderReview = isoOf(BASE - 10 * DAY_MS)
+  await audit.write('soul-review-run', '旧的周回顾', 's1')
+  await audit.write('soul-review-run', '最近一次周回顾', 's1')
+  const ids = [...store.audit.keys()]
+  await store.audit.update(ids[0], (cur) => ({ ...cur, ts: olderReview }))
+  await store.audit.update(ids[1], (cur) => ({ ...cur, ts: lastReview }))
+  // 之后灌入 2000 条更新的普通审计:旧的周回顾标记与锚点都在最老的一端。
+  for (let i = 0; i < 2000; i += 1) {
+    const id = `a_${String(i).padStart(4, '0')}`
+    await store.audit.put(id, { id, ts: new Date(BASE + i * 1000).toISOString(), kind: 'extract-batch-done', detail: '' })
+  }
+  assert.equal(store.audit.size, 2002)
+
+  await audit.prune()
+
+  assert.equal(store.audit.size, 2000, '只多留 1 条锚点,总量仍守上限')
+  assert.equal(store.audit.get(ids[0]), undefined, '更旧的周回顾标记照常随最旧一批裁掉')
+  assert.equal(store.audit.get(ids[1])?.kind, 'soul-review-run', '最新一条锚点永久保留')
+  assert.equal(store.audit.get('a_0000'), undefined, '普通旧审计照常裁掉')
+  assert.equal(store.audit.get('a_1999')?.kind, 'extract-batch-done', '新审计保留')
+  assert.equal(lastReviewTs(store), lastReview)
+  assert.equal(
+    isReviewDue({ lastRunTs: lastReviewTs(store), nowMs: BASE, intervalDays: 7 }),
+    false,
+    '2 天前刚回顾过 → prune 后仍不提前重跑',
+  )
+  // 满 7 天后照常到期(别把锚点钉成永久锁)
+  assert.equal(isReviewDue({ lastRunTs: lastReviewTs(store), nowMs: BASE + 5 * DAY_MS, intervalDays: 7 }), true)
 })
 
 test('collectSignals:只收保留期内的,按 ts 升序;0 天 = 不按时间裁剪', () => {

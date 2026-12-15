@@ -581,3 +581,36 @@ test('查询 deadline:timeoutMs 非正数视为不设 deadline(0 不能把内置
   hold.resolve()
   assert.deepEqual(await withTimeout(pending, 500), defaultVectorOf('慢查询'), '放行后拿到真实向量')
 })
+
+// ---------------------------------------------------------------------------
+// semanticSearch.enabled=false:不加载、不查询、不写入、不预热(模块级防御)
+// ---------------------------------------------------------------------------
+
+test('enabled=false:不 import 原生模块、不加载、不查询、不写向量;显式探针仍可测', async () => {
+  const fake = fakeModule()
+  const { embedder } = makeEmbedder({ cfg: localCfg({ enabled: false }), fake })
+  assert.equal(embedder.enabled, false, '后端要如实暴露自己已关闭,路由才不会把它当可用路')
+  assert.equal(await embedder.available(), false)
+  await embedder.load()
+  assert.equal(await embedder.retry(), false)
+  assert.equal(await embedder.warm(), false)
+  assert.equal(await embedder.embedQuery('关掉后不该推理的查询'), null)
+  assert.equal(await embedder.embedChunks('关掉后不该写入的正文'), undefined)
+  assert.equal(fake.calls.imports, 0, '关闭后连原生模块 import 都不发生')
+  assert.deepEqual(fake.calls.embeddings, [], '零推理')
+  assert.notEqual(embedder.describe().status, 'ready')
+
+  // 显式探针(用户点「测试连接」)是唯一例外:加载后跑固定预热 + 一条固定探针文本。
+  const probed = await embedder.probe()
+  assert.equal(probed.ok, true)
+  assert.equal(fake.calls.imports, 1)
+  assert.equal(embedder.describe().status, 'ready')
+  assert.deepEqual(fake.calls.embeddings.map((e) => e.text).slice(-1), ['memory embedding connectivity test'])
+  const seen = fake.calls.embeddings.length
+  // 即使实例已被探针加载成 ready,自动入口仍必须保持关闭。
+  assert.equal(await embedder.available(), false)
+  assert.equal(await embedder.warm(), false)
+  assert.equal(await embedder.embedQuery('探针后仍关闭'), null)
+  assert.equal(await embedder.embedChunks('探针后仍关闭'), undefined)
+  assert.equal(fake.calls.embeddings.length, seen, '探针之后自动入口不得再触发任何推理')
+})
