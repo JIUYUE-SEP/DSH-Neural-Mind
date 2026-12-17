@@ -59,7 +59,7 @@ code: [lib/curate.js, lib/curate-topic.js, lib/curate-digest.js, lib/curate-rule
 | `workspaceId` | ✔ | 归一后的工作区 | 不变;topic 合并只在同一个 `workspaceId` 内 |
 | `sessionId` | ✔ | 会话 id | 回原文的一号锚 |
 | `evidence` | ✔ | 数组(可空) | 只写 `reinforce`(重复出现/再次写入时加权);`challenge` 停写(B5=a)。律法**不写 evidence**——它不进检索、不参与打分 |
-| `lastActiveAt` | 可选 | ISO 时间 | **只有行为律法写**:用户首次采纳算一次,之后同一准则再次出现在新事件里算一次;§16.9 的 90 天无活动归档看它,没有该字段的旧记录退回 `createdAt` |
+| `lastActiveAt` | 可选 | ISO 时间 | **只有行为律法写**:用户首次采纳算一次,之后同一准则再次出现在新事件里算一次;控制台把已归档律法恢复为候选(`ruleRestore`)时刷新为当下;§16.9 的 active 90 天无活动归档与 staged 过期计龄都优先看它,没有该字段的旧记录退回 `createdAt` |
 | `status` | ✔ | `active` / `staged` / `archived` | 系统生命周期,不是业务状态 |
 | `createdAt` | ✔ | ISO 时间 | 整理层水位依据,**必须单调递增** |
 | `workspaceLabel` | ✔* | 显示名 | schema 里是 optional,但写路径必带;本文按必填对待(缺了页面显示成 ID,不崩) |
@@ -124,7 +124,7 @@ code: [lib/curate.js, lib/curate-topic.js, lib/curate-digest.js, lib/curate-rule
 
 整理层产出的 `rule` 落 `status='staged'`,记忆页「律法」页签里可采纳/忽略;采纳后 `status='active'`,进入常驻。**自动采纳不存在**。
 
-> 草案写的「人格」页签在记忆页里不存在——本设计定稿时的 7 个页签是 总览 / 记忆 / 召回 / 配置 / 画像 / SOUL / 审计（2026-12-06 起 §17 又在「画像」与「SOUL」之间加了「身份」，共 9 个）。本设计在 **「SOUL」之后、「审计」之前新增第 8 个页签「律法」**(tab id `rules`,i18n 键 `navRules`),里面两块:**待确认候选**(`status='staged'` 的行为律法,逐条采纳 / 忽略)与**已生效列表**(`status='active'` 的行为律法,可看、可删,删了即归档)。「画像」页签仍是 L1 手写画像的入口,与行为律法不共用页面(B1 已定,见 §16.10.1)。
+> 草案写的「人格」页签在记忆页里不存在——本设计定稿时的 7 个页签是 总览 / 记忆 / 召回 / 配置 / 画像 / SOUL / 审计（2026-12-06 起 §17 又在「画像」与「SOUL」之间加了「身份」，共 9 个）。本设计在 **「SOUL」之后、「审计」之前新增第 8 个页签「律法」**(tab id `rules`,i18n 键 `navRules`)。§18 控制台重构后，页面由 §18 管：分为候选 / 已生效 / 已归档三段；候选可采纳或忽略，已生效只能归档，已归档只能先恢复为候选、再次采纳才生效。本设计仍管律法记录的数据语义与整理层生成/过期规则；「画像」页签仍是 L1 手写画像的入口，与行为律法不共用页面(B1 已定,见 §16.10.1)。
 
 ## 16.5 提炼怎么改
 
@@ -306,14 +306,14 @@ topic 不是新的检索源。**本版落地的消费面**：
 |---|---|---|
 | `event` | 所属 topic 在 `curationIdleDays`(默认 90)天内没有新事件 | 活动时间 |
 | `pending` | 已决(§16.4.1),或 `2×curationIdleDays` 内没有后续事件 | 判定 + 活动时间 |
-| `rule` | `curationIdleDays`(默认 90)天没有 `lastActiveAt` 刷新(首次采纳算一次;之后同一准则再次出现在新事件里算一次),或用户删除 | 活动时间 / 用户 |
-| `rule` 候选(`staged`) | 超过 `stagingAutoArchiveDays`(默认 30)未被确认 | 既有 staged 规则 |
+| `rule` | `curationIdleDays`(默认 90)天没有 `lastActiveAt` 刷新(首次采纳算一次;之后同一准则再次出现在新事件里算一次),或用户归档(`ruleArchive`) | 活动时间 / 用户 |
+| `rule` 候选(`staged`) | 超过 `stagingAutoArchiveDays`(默认 30)未被确认；计龄优先看 `lastActiveAt`，缺失才退回 `createdAt`（新候选两者同为创建时刻，`ruleRestore` 会刷新 `lastActiveAt`，所以恢复为候选后重新获得完整窗口） | 既有 staged 规则 |
 | 旧规则(`E ≤ archiveThreshold` 连续 `archiveDurationDays` 天) | **代码路径保留,实际很少触发**:事件不再走它;行为律法不参与检索、不写 `evidence`(所以 E 恒为 0),SOUL 提议靠 `soulDecision` 收场 | `negativeSince` |
 
 - **事件不再写 `negativeSince`**,也不由它归档:事件本身没有"错"的概念,只有"旧";`rank.js` 里那条判定对事件短路。
-- `negativeSince` 机制**整条保留**(清零与算天数仍同处判),只是撤离事件。行为律法不进检索、不写 `evidence`(所以 E 恒为 0),它的活动时间记在 `lastActiveAt`(首次采纳算一次;之后同一准则再次出现在新事件里算一次),退场走 90 天无活动或用户删除;SOUL 提议靠 `soulDecision` 收场——代码路径都在,不删。
+- `negativeSince` 机制**整条保留**(清零与算天数仍同处判),只是撤离事件。行为律法不进检索、不写 `evidence`(所以 E 恒为 0),它的活动时间记在 `lastActiveAt`(首次采纳算一次;之后同一准则再次出现在新事件里算一次),退场走 90 天无活动或用户归档;SOUL 提议靠 `soulDecision` 收场——代码路径都在,不删。
 - **停用工作区不参与整理**:`disabledWorkspaces` 命中的工作区不生成律法候选、不刷新既有律法的活动时间、也不被自动归档;其已有记忆不再被其他工作区召回、注入或经工具检索,但管理页仍能查看与恢复(§2,D5 口径)。
-- 归档 = `status:'archived'`,不删数据;恢复只改回 `status`。
+- 归档 = `status:'archived'`,不删数据。律法的恢复不是直接改回 `active`：专用动作 `ruleRestore` 只把 `archived` 改回 `staged`，刷新 `lastActiveAt`、清除 `confirmedByUser` / `negativeSince`，并记审计 `rule-restored`；必须再走一次 `ruleAdopt` 才会生效。通用记忆的 `restore` 只接受 `event/pending`，不处理律法或 SOUL。
 - **同批必须改 §6**:§6 现在写的是"按连续时间算、各处统一"的 14 天规则,与本节冲突;不改的话,下一个读代码的人会照旧规则实现。
 
 ## 16.10 行为律法层
@@ -334,12 +334,12 @@ topic 不是新的检索源。**本版落地的消费面**：
 ### 16.10.2 生命周期
 
 ```
-整理层汇总 ruleHints(≥2 次) → status='staged' → 记忆页「律法」页签采纳/忽略
-  → status='active' → 常驻注入
-  → 用户删除 / 无活动 → 归档
+整理层汇总 ruleHints(≥2 次) → status='staged' → 律法页采纳/忽略
+  → status='active' → 受常驻预算约束注入
+  → 用户归档 / 无活动 → 已归档 → ruleRestore → 重新作为候选(staged) → 再次采纳才生效
 ```
 
-- 同一工作区里同一内容重复出现:去重,不新建；**去重与 `lastActiveAt` 刷新按工作区隔离**（跨工作区的同文规则各自独立，A 项目的规则/忽略记录不挡 B 项目候选，也不被 B 的事件刷新）；**不计数、不排序**——用户确认过的都该常驻。- **确认过的全部常驻**：不按条数截断，只受 `ruleBudgetChars`（默认 600 字，记忆页可调）约束；超出预算时按确认时间从新到旧保留，被挤掉的在注入段末标「另有 N 条未常驻」，记忆页同样显示。**不做静默截断。**
+- 同一工作区里同一内容重复出现:去重,不新建；**去重与 `lastActiveAt` 刷新按工作区隔离**（跨工作区的同文规则各自独立，A 项目的规则/忽略记录不挡 B 项目候选，也不被 B 的事件刷新）；**不计数、不排序**——用户确认过的都该常驻。- **确认过的全部常驻**：不按条数截断，只受 `ruleBudgetChars`（默认 600 字，记忆页可调）约束；超出预算时按 `createdAt` 从新到旧保留，被挤掉的在注入段末标「另有 N 条未常驻」，律法页同样显示常驻条数与“生效但未注入”的条目。**不做静默截断。**
 - **不进检索语料**：`kind='rule'` 在 `search.upsertMemory` 与 `eligible` 两处都要排除（现有代码只排除 `entity='soul'`）。否则 staged 规则会以“你之前说过…”的普通命中被注入，与“未确认不生效”冲突；active 规则也会重复出现一次、还占 `injectMaxChars`。
 - 候选写入前过 §16.6 同一道闸。
 
@@ -483,7 +483,7 @@ topic 不是新的检索源。**本版落地的消费面**：
 1. **停 dsh**(内存里仍是旧记录,删文件不重启无效)。
 2. **导出 hidden 区间——必须用“还没部署新代码”的当前版本跑**。此刻插件仍是 v4 schema,能正常读出 `fact/lesson/episode`;换成 v5 再去读旧域,旧记录会全部被判非法、搬进备份并跳过,**导出结果是 0 行**。
    - 先干跑看数:`node tools/export-hidden-ranges.mjs --dry-run`(只统计,不写文件);
-   - 再正式导出:`node tools/export-hidden-ranges.mjs`(写到 `$DSH_HOME/neural-mind-hidden.jsonl`,一行一条 `{sessionId,startSeq,endSeq}`,不含正文;旧文件自动备份为 `.bak`);
+   - 再正式导出:`node tools/export-hidden-ranges.mjs`(默认写到插件数据主目录的 `neural-mind-hidden.jsonl`,即 `~/.dsh-neural-mind/neural-mind-hidden.jsonl`;旧版/legacy 写到 `$DSH_HOME/neural-mind-hidden.jsonl`;一行一条 `{sessionId,startSeq,endSeq}`,不含正文;旧文件自动备份为 `.bak`);
    - 脚本直读 `storages/neural_mind/{memories,hotbuffer}` 的 JSON,不经过插件 schema,所以老数据也能读;有 `hidden` 却导出 0 条区间时**直接失败退出**,停在这里排查,不许进下一步。
 3. 改代码 + 测试全绿(`npm test`)。
 4. **删域**(清单见下)。
@@ -494,7 +494,7 @@ topic 不是新的检索源。**本版落地的消费面**：
 
 ### 16.14.1 删除清单
 
-路径一律按 `DSH_HOME` 解析(未设该环境变量时等于 `~/.dsh`):
+路径按插件数据主目录解析（默认 `~/.dsh-neural-mind`，旧版/`dataDir: legacy` 按 `DSH_HOME`）。下表是宿主固定域名及其旧位置；新装或迁移后 `$DSH_HOME/storages/neural_mind*` 是指向数据主目录 `storages/` 的目录链接，真实文件在链接目标处：
 
 | 目录 | 说明 |
 |---|---|
@@ -510,7 +510,7 @@ topic 不是新的检索源。**本版落地的消费面**：
 
 `hidden` 标记原本跟着被删的域一起消失,而会话日志还在——补提炼会把用户明确忘掉的对话重新写成事件。禁止区间就是补这个洞:
 
-- 存储:`$DSH_HOME/neural-mind-hidden.jsonl`,**不在 `storages/` 下**,所以清库不会带走它;再次清库也能重放。导出写入规则(2026-12-16 加固):目标文件已存在时**先读回旧清单并与本次导出合并去重**(旧清单里更早的会话区间不丢);旧清单有无法解析的行→**拒绝覆盖**;旧文件先经临时文件 + rename **原子备份为 `.bak`**;本次无新增区间时**保留原文件不重写**(不因当前库 0 条就写空覆盖);有新增时写同目录临时文件、**读回校验条数/格式**后 rename 原子替换。
+- 存储:默认 `~/.dsh-neural-mind/neural-mind-hidden.jsonl`（旧版 `$DSH_HOME/neural-mind-hidden.jsonl`；迁移时先复制校验，旧文件进备份）,**不在 `storages/` 下**,所以清库不会带走它;再次清库也能重放。独立目录迁移若最终状态未能持久记录、无法确认当前清单来源，`loadHiddenRanges` 接收 `forceBlockedReason` 后直接返回 `blocked:true`，与文件不可读同一 fail-closed 级别；复制/冲突失败的文件由迁移状态持续指回旧源并告警。导出写入规则(2026-12-16 加固):目标文件已存在时**先读回旧清单并与本次导出合并去重**(旧清单里更早的会话区间不丢);旧清单有无法解析的行→**拒绝覆盖**;旧文件先经临时文件 + rename **原子备份为 `.bak`**;本次无新增区间时**保留原文件不重写**(不因当前库 0 条就写空覆盖);有新增时写同目录临时文件、**读回校验条数/格式**后 rename 原子替换。
 - 生效点:提炼输入裁剪。回合包与区间相交(同 `sessionId`,`startSeq..endSeq` 有重叠)→ 该回合不进提炼,计数,首次审计 `hidden-range-suppressed`(按会话汇总,不刷屏);完全在区间外的照常。
 - **加载位置与顺序**:独立模块(不挂 `curate.js`、不受 `curationEnabled` 影响),在启动路径里**先于** `extractor.flushAll()`;整理层与提炼都只读它的内存快照(避免 `extract → curate` 反向依赖成环)。
 - **fail-closed**:文件存在但整份不可解析、或超过 1000 条(常量)→ **停提炼**并进健康告警,不许"记一条审计然后继续跑"——那等于没有保护。逐行解析,单行损坏只跳过该行并审计,不整份放弃。

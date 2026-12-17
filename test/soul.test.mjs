@@ -137,14 +137,16 @@ test('dailyUsed:按本地日界计"今天"(UTC 前一天 23:30 的提议不算�
   }
 }))
 
-test('路径解析:默认 $DSH_HOME/SOUL.md;支持 ~ 展开', () => {
+test('路径解析:默认插件独立目录的 SOUL.md；显式 legacy 保留旧位置；支持 ~ 展开', () => {
   // 期望值必须用 join() 构造:断言里写死 "/" 只在 POSIX 成立,Windows 上
   // resolveSoulPath 走 node:path 会产出反斜杠(曾把这两项判成"平台红的必然后果",
   // 实际是断言写死了分隔符——红的那一侧根本没测到东西)
   const home = join(tmpdir(), 'dsh-home')
-  assert.equal(defaultSoulPath({ DSH_HOME: home }), join(home, 'SOUL.md'))
-  assert.ok(defaultSoulPath({}).endsWith(join('.dsh', 'SOUL.md')), 'DSH_HOME 缺席回退 ~/.dsh')
-  assert.equal(resolveSoulPath('', { DSH_HOME: home }), join(home, 'SOUL.md'))
+  const independent = join(homedir(), '.dsh-neural-mind', 'SOUL.md')
+  assert.equal(defaultSoulPath({ DSH_HOME: home }), independent)
+  assert.equal(defaultSoulPath({}), independent)
+  assert.equal(resolveSoulPath('', { DSH_HOME: home }), independent)
+  assert.equal(defaultSoulPath({ DSH_HOME: home }, home), join(home, 'SOUL.md'), 'legacy 显式数据目录仍在 DSH_HOME')
   assert.equal(resolveSoulPath('~/x/SOUL.md', {}), join(homedir(), 'x/SOUL.md'))
   assert.equal(resolveSoulPath(join(tmpdir(), 'abs', 'SOUL.md'), {}), join(tmpdir(), 'abs', 'SOUL.md'))
 })
@@ -696,8 +698,9 @@ test('文件卫生:符号链接布局下,真实目标上的孤儿也能被清掉
 test('路径解析:光写 "~" 是非法取值(指家目录)→ 拒绝并回退默认(§4.4)', async () => {
   const home = join(tmpdir(), 'dsh-home-x')
   const env = { DSH_HOME: home }
-  assert.equal(resolveSoulPath('~', env), join(home, 'SOUL.md'), '拒绝该取值,回退默认')
-  assert.equal(resolveSoulPath('~/', env), join(home, 'SOUL.md'), '带斜杠的同样拒绝')
+  const fallback = join(homedir(), '.dsh-neural-mind', 'SOUL.md')
+  assert.equal(resolveSoulPath('~', env), fallback, '拒绝该取值,回退默认')
+  assert.equal(resolveSoulPath('~/', env), fallback, '带斜杠的同样拒绝')
   assert.equal(resolveSoulPath('~/SOUL.md', env), join(homedir(), 'SOUL.md'), '家目录要写全')
   assert.equal(isRejectedSoulFile('~'), true)
   assert.equal(isRejectedSoulFile('  ~  '), true, '两端空白不影响判定')
@@ -714,6 +717,7 @@ test('路径解析:光写 "~" 是非法取值(指家目录)→ 拒绝并回退�
       audit: { write: async () => {} },
       logger: { info: () => {} },
       env: { DSH_HOME: dir },
+      dataHome: dir,
     })
     const result = await soul.commit({ content: '我谨慎。', reason: 'r', author: 'user' })
     assert.equal(result.ok, true)

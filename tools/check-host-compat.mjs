@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * 宿主兼容性核查(DESIGN §8 v2.x 的机械复核;基线 DSH Desktop 0.2.3-alpha.2 / build ffe65ce6c62e,
- * 并保留 0.2.1-rc.3 / 0.2.2-rc.1 的写法兼容;Session 格式 V4)。
+ * 宿主兼容性核查(DESIGN §8 v2.x 的机械复核;现行认证基线 DSH Desktop 0.3.0-rc.4 / build 63fc956a03bd,
+ * 历史核验覆盖 0.2.3-alpha.2 起的发行版;Session 格式 V4)。
  *
  * 用途:DSH 每次更新(rc.x 滚动)后,一条命令回答"插件依赖的接缝还在不在、语义变没变"。
  * 它**不依赖** `.scratch/dsh-ref/` 的抽取物——所有断言都直接打在**实机 asar** 的代码上,
@@ -220,7 +220,7 @@ const SEAMS = [
   ['Session V4', '格式 catalog 的当前版本 = 4', 'sessionCatalog', /currentVersion: 4/],
   // 0.2.1 把 ui-slots 包删了,`slots` 服务改由 ui-renderer 提供(插件 dsh.client.inject 已据此更新)。
   ['ui-renderer', '`slots` 服务由 dsh-client-ui-renderer 提供', 'uiRenderer', /super\(ctx,\s*["'`]slots["'`]\)/],
-  // 0.2.1 新增的 DSH 版本兼容门禁(插件未声明 engines.dsh,因此放行;声明方式见 DESIGN §8.2)。
+  // 0.2.1 新增的 DSH 版本兼容门禁(本插件现已在 engines.dsh 声明范围;rc4 接受并保持 active,声明见 DESIGN §8.2)。
   ['plugin-manager', '版本兼容门禁:engines.dsh / DSH peer 依赖', 'appBoot', /engines\.dsh/],
   ['plugin-manager', '不兼容版本可被显式豁免(用户承担风险)', 'pluginManager', /incompatible-version/],
 ]

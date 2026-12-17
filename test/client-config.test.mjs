@@ -18,7 +18,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createHarness, collectText, collectByProp, makeFetchRouter } from './helpers-client.mjs'
 import { initRuntime } from '../lib/client/runtime.js'
-import { ConfigCard, GROUPS, diagnoseConfig } from '../lib/client/config-card.js'
+import { ConfigCard, GROUPS, diagnoseConfig, focusFieldIn } from '../lib/client/config-card.js'
 import { labelKeyOf, descKeyOf } from '../lib/client/config-fields.js'
 import { kernelErrorKeyOf } from '../lib/client/model-panel.js'
 import { zh as zhConfig, en as enConfig } from '../lib/client/i18n/config.js'
@@ -168,6 +168,7 @@ async function renderCard(options = {}) {
     form: options.noForm === true ? undefined : fixture.form,
     overview: options.overview,
     refreshKey: options.refreshKey ?? 0,
+    store: options.store,
   }))
   await harness.settle(4)
   const ctx = {
@@ -247,13 +248,44 @@ test('配置键闭合:GROUPS 恰好覆盖 SPEC §8 的 39 个键(含 curation / 
   assert.equal(typeof ConfigCard, 'function', 'ConfigCard 必须继续导出')
   assert.ok(Array.isArray(GROUPS), 'GROUPS 必须继续导出')
   assert.deepEqual(GROUPS.map((group) => group.id),
-    ['privacy', 'embedding', 'models', 'write', 'llm', 'inject', 'curation', 'profile', 'identity'],
-    '九个分组:隐私 / 向量 / 本地模型 / 写入 / 模型路由 / 注入 / 整理 / 画像 / 身份卡')
+    ['embedding', 'models', 'llm', 'write', 'inject', 'curation', 'privacy', 'profile', 'identity'],
+    '按任务排序:模型与检索(向量/本地模型与内核/提炼与概览模型)→ 记忆行为(写入/注入/整理)→ 隐私与工作区 → 文件位置(画像/身份卡)')
+  assert.deepEqual(GROUPS.map((group) => group.section),
+    ['models', 'models', 'models', 'memory', 'memory', 'memory', 'privacy', 'files', 'files'],
+    '每个分组归属一个任务分区')
+  assert.deepEqual(GROUPS.map((group) => group.sectionTitle),
+    ['cfgSectionModels', 'cfgSectionModels', 'cfgSectionModels', 'cfgSectionMemory', 'cfgSectionMemory', 'cfgSectionMemory', 'cfgSectionPrivacy', 'cfgSectionFiles', 'cfgSectionFiles'],
+    '每个分组带分区标题 key')
+  for (const key of ['cfgSectionModels', 'cfgSectionMemory', 'cfgSectionPrivacy', 'cfgSectionFiles']) {
+    assert.equal(typeof zhConfig[key], 'string', `zh 缺分区标题 ${key}`)
+    assert.equal(typeof enConfig[key], 'string', `en 缺分区标题 ${key}`)
+  }
 
   const fields = GROUPS.flatMap((group) => group.fields)
   assert.equal(fields.length, 39, '字段总数必须恰好 39(新增身份卡 3 项 + 子代理静态层)')
   assert.deepEqual(fields.map((field) => field.key).sort(), [...SPEC_KEYS].sort(), '键名与 SPEC §8 完全一致')
-  assert.deepEqual(GROUPS.map((group) => group.fields.length), [4, 9, 6, 6, 2, 6, 1, 2, 3], '各组字段数')
+  assert.deepEqual(GROUPS.map((group) => group.fields.length), [9, 6, 2, 6, 6, 1, 4, 2, 3], '各组字段数(随新顺序)')
+  for (const group of GROUPS) {
+    const expected = SPEC_KEYS.filter((key) => {
+      if (group.id === 'embedding') return key.startsWith('semanticSearch.') && ![
+        'semanticSearch.localModelPath', 'semanticSearch.localModelId', 'semanticSearch.contextSize',
+        'semanticSearch.localGpu', 'semanticSearch.modelDir', 'semanticSearch.modelMirror',
+      ].includes(key)
+      if (group.id === 'models') return [
+        'semanticSearch.localModelPath', 'semanticSearch.localModelId', 'semanticSearch.contextSize',
+        'semanticSearch.localGpu', 'semanticSearch.modelDir', 'semanticSearch.modelMirror',
+      ].includes(key)
+      if (group.id === 'llm') return key === 'llm.extract' || key === 'llm.overview'
+      if (group.id === 'write') return ['extractEnabled', 'extractBatchTurns', 'extractIdleMinutes', 'toolOutputStorage', 'toolOutputOverrides', 'failedToolOutputChars'].includes(key)
+      if (group.id === 'inject') return ['autoRecall', 'injectMaxItems', 'injectMaxChars', 'sessionInjectMaxChars', 'excerptChars', 'subagentStaticSections'].includes(key)
+      if (group.id === 'curation') return key === 'curation.ruleBudgetChars'
+      if (group.id === 'privacy') return ['privateWorkspaces', 'disabledWorkspaces', 'sensitiveNoCross', 'sensitiveKeywords'].includes(key)
+      if (group.id === 'profile') return key === 'profileFile' || key === 'profilePollSeconds'
+      if (group.id === 'identity') return key.startsWith('identity')
+      return false
+    }).sort()
+    assert.deepEqual(group.fields.map((field) => field.key).sort(), expected, `${group.id} 组的字段仍齐全`)
+  }
 
   // kinds must stay within the mapper check-seams ⑨ understands
   const KINDS = new Set(['toggle', 'text', 'number', 'lines', 'workspaces', 'dict', 'select', 'llmRoute'])
@@ -314,11 +346,11 @@ test('配置键闭合:GROUPS 恰好覆盖 SPEC §8 的 39 个键(含 curation / 
 
 // ── ② 折叠 / 全部展开收起 ─────────────────────────────────────────────────
 
-test('分组折叠:默认展开「向量检索 / 写入与提炼 / 模型路由」,点标题展开或收起', async () => {
+test('分组折叠:默认展开「向量检索 / 提炼与概览模型 / 写入与提炼」,点标题展开或收起', async () => {
   const ctx = await renderCard()
   try {
     let tree = ctx.tree()
-    // 默认展开:向量组 5 个非高级字段 + 写入组 6 个 + 模型路由 2 个 = 13 行
+    // 默认展开:向量组 5 个非高级字段 + 模型路由 2 个 + 写入组 6 个 = 13 行
     assert.equal(fieldRows(tree).length, 13, '默认只渲染默认展开组的字段')
     assert.equal(nodeBy(tree, 'data-group', 'embedding').props['aria-expanded'], true)
     assert.equal(nodeBy(tree, 'data-group', 'write').props['aria-expanded'], true)
@@ -395,6 +427,109 @@ test('向量高级选项:默认收起,单独展开后才出现 4 个高级字段
       assert.ok(fieldRows(tree).some((node) => node.props['data-field'] === key), `展开高级后出现 ${key}`)
     }
     assert.equal(fieldRows(tree).length, 17, '默认 13 + 高级 4')
+  } finally {
+    ctx.restore()
+  }
+})
+
+test('配置:页面按任务分区顺序渲染分组标题(模型与检索 → 记忆行为 → 隐私与工作区 → 文件位置)', async () => {
+  const ctx = await renderCard()
+  try {
+    const tree = ctx.tree()
+    assert.deepEqual(
+      collectByProp(tree, 'data-group').filter((node) => typeof node.props['data-group'] === 'string').map((node) => node.props['data-group']),
+      ['embedding', 'models', 'llm', 'write', 'inject', 'curation', 'privacy', 'profile', 'identity'],
+      '九个分组按任务顺序渲染',
+    )
+    assert.deepEqual(
+      collectByProp(tree, 'data-cfg-section').map((node) => [node.props['data-cfg-section'], collectText(node).join('')]),
+      [
+        ['models', 'cfgSectionModels'],
+        ['memory', 'cfgSectionMemory'],
+        ['privacy', 'cfgSectionPrivacy'],
+        ['files', 'cfgSectionFiles'],
+      ],
+      '四个任务分区标题按顺序各出现一次且走词典',
+    )
+    // 模型与检索分区内:向量检索仍在最前,提炼与概览模型紧随本地模型分组之后。
+    const ids = collectByProp(tree, 'data-group').map((node) => node.props['data-group']).filter((id) => typeof id === 'string')
+    assert.ok(ids.indexOf('embedding') < ids.indexOf('models') && ids.indexOf('models') < ids.indexOf('llm'))
+    assert.ok(ids.indexOf('llm') < ids.indexOf('write') && ids.indexOf('write') < ids.indexOf('inject') && ids.indexOf('inject') < ids.indexOf('curation'))
+    assert.ok(ids.indexOf('curation') < ids.indexOf('privacy') && ids.indexOf('privacy') < ids.indexOf('profile') && ids.indexOf('profile') < ids.indexOf('identity'))
+  } finally {
+    ctx.restore()
+  }
+})
+
+test('配置:高级选项按组独立展开;搜索命中强制展开对应组与高级项,清空搜索恢复原折叠决定', async () => {
+  const ctx = await renderCard()
+  try {
+    let tree = ctx.tree()
+    assert.equal(nodeBy(tree, 'data-advanced', 'embedding').props['aria-expanded'], false)
+    // 打开 models 组(默认收起)但不点它的高级选项:高级字段不可见。
+    tree = await openGroup(ctx, 'models')
+    assert.ok(!fieldRows(tree).some((node) => node.props['data-field'] === 'semanticSearch.modelDir'))
+
+    // 只展开 models 的高级选项:embedding 的高级选项不受影响。
+    tree = await clickNode(ctx, nodeBy(tree, 'data-advanced', 'models'))
+    assert.equal(nodeBy(tree, 'data-advanced', 'models').props['aria-expanded'], true)
+    for (const key of ['semanticSearch.modelDir', 'semanticSearch.modelMirror']) {
+      assert.ok(fieldRows(tree).some((node) => node.props['data-field'] === key), `展开 models 高级后出现 ${key}`)
+    }
+    assert.equal(nodeBy(tree, 'data-advanced', 'embedding').props['aria-expanded'], false, 'embedding 高级仍是收起')
+    assert.ok(!fieldRows(tree).some((node) => node.props['data-field'] === 'semanticSearch.timeoutMs'), '没有一组展开全页都展开')
+
+    // 再展开 embedding 的高级:两组各自保持展开。
+    tree = await clickNode(ctx, nodeBy(tree, 'data-advanced', 'embedding'))
+    assert.ok(fieldRows(tree).some((node) => node.props['data-field'] === 'semanticSearch.timeoutMs'))
+    assert.ok(fieldRows(tree).some((node) => node.props['data-field'] === 'semanticSearch.modelDir'))
+    // 收起 embedding 高级:models 高级仍然展开(按组状态,不是全局布尔)。
+    tree = await clickNode(ctx, nodeBy(tree, 'data-advanced', 'embedding'))
+    assert.ok(!fieldRows(tree).some((node) => node.props['data-field'] === 'semanticSearch.timeoutMs'))
+    assert.ok(fieldRows(tree).some((node) => node.props['data-field'] === 'semanticSearch.modelDir'), 'models 高级仍展开')
+
+    // 全部展开:所有组与所有高级选项都开;全部收起:全部复位。
+    tree = await clickNode(ctx, nodeBy(tree, 'data-action', 'expand'))
+    for (const key of ['semanticSearch.timeoutMs', 'semanticSearch.modelDir', 'semanticSearch.modelMirror']) {
+      assert.ok(fieldRows(tree).some((node) => node.props['data-field'] === key), `全部展开后 ${key} 可见`)
+    }
+    tree = await clickNode(ctx, nodeBy(tree, 'data-action', 'collapse'))
+    assert.equal(fieldRows(tree).length, 0)
+    tree = await openGroup(ctx, 'models')
+    assert.ok(!fieldRows(tree).some((node) => node.props['data-field'] === 'semanticSearch.modelDir'), '全部收起后高级状态复位')
+
+    // 搜索命中:即使所在组本来收起、高级本来关闭,也强制展开并显示命中的高级字段。
+    inputByPlaceholder(tree, 'cfgSearchPlaceholder').props.onChange({ target: { value: 'timeoutMs' } })
+    tree = await ctx.settle()
+    assert.deepEqual(fieldRows(tree).map((node) => node.props['data-field']), ['semanticSearch.timeoutMs'], '只显示命中的高级字段')
+    assert.equal(nodeBy(tree, 'data-group-wrap', 'embedding').props['data-group-open'], 'true', '搜索命中强制展开所在分组')
+    assert.equal(nodeBy(tree, 'data-advanced', 'embedding').props['aria-expanded'], true, '搜索命中的高级项强制展开')
+
+    // 清空搜索:恢复原折叠决定 —— embedding 仍收起,models 仍开着且它的高级仍收起。
+    inputByPlaceholder(ctx.tree(), 'cfgSearchPlaceholder').props.onChange({ target: { value: '' } })
+    tree = await ctx.settle()
+    assert.equal(nodeBy(tree, 'data-group-wrap', 'embedding').props['data-group-open'], 'false', '清空搜索后 embedding 恢复收起')
+    assert.equal(nodeBy(tree, 'data-group-wrap', 'models').props['data-group-open'], 'true', '清空搜索后 models 仍保持之前打开的决策')
+    assert.ok(fieldRow(tree, 'semanticSearch.localModelPath') !== undefined)
+    assert.ok(!fieldRows(tree).some((node) => node.props['data-field'] === 'semanticSearch.modelDir'), 'models 高级仍按原决策收起')
+    // llm / write 在全部收起时已关闭,清空搜索后不因搜索恢复成展开。
+    assert.equal(nodeBy(tree, 'data-group-wrap', 'llm').props['data-group-open'], 'false')
+    assert.equal(nodeBy(tree, 'data-group-wrap', 'write').props['data-group-open'], 'false')
+
+    // 展开 embedding 及其高级选项后再搜索 semanticSearch.:models 被强制展开高级项;清空后
+    // 恢复 embedding 打开且高级打开、models 高级仍关闭的原状态。
+    tree = await openGroup(ctx, 'embedding')
+    tree = await clickNode(ctx, nodeBy(tree, 'data-advanced', 'embedding'))
+    assert.ok(fieldRows(tree).some((node) => node.props['data-field'] === 'semanticSearch.timeoutMs'))
+    inputByPlaceholder(tree, 'cfgSearchPlaceholder').props.onChange({ target: { value: 'semanticSearch.' } })
+    tree = await ctx.settle()
+    assert.equal(fieldRows(tree).length, 15, 'semanticSearch. 命中向量组 9 项 + 本地模型组 6 项')
+    assert.ok(fieldRows(tree).some((node) => node.props['data-field'] === 'semanticSearch.modelDir'), 'models 高级项在搜索时强制展开')
+    inputByPlaceholder(tree, 'cfgSearchPlaceholder').props.onChange({ target: { value: '' } })
+    tree = await ctx.settle()
+    assert.ok(fieldRows(tree).some((node) => node.props['data-field'] === 'semanticSearch.timeoutMs'), '清空后 embedding 高级仍展开')
+    assert.equal(nodeBy(tree, 'data-group-wrap', 'models').props['data-group-open'], 'true')
+    assert.ok(!fieldRows(tree).some((node) => node.props['data-field'] === 'semanticSearch.modelDir'), '清空后 models 高级回到关闭')
   } finally {
     ctx.restore()
   }
@@ -568,6 +703,194 @@ test('诊断纯函数:无配置不抛错,警告在前、提示在后', () => {
     profileFile: '/p.md',
   }, { stats: { persisted: true, health: { state: 'ready' } }, workspaces: { total: 4 } })
   assert.equal(ready.some((item) => item.id === 'boot-failed'), false, 'ready 时不误报')
+})
+
+test('配置:诊断「去设置」清空搜索、展开目标组并请求聚焦/高亮目标字段', async () => {
+  const ctx = await renderCard({
+    value: {
+      semanticSearch: { enabled: true, baseUrl: 'http://127.0.0.1:11434/v1', modelId: 'bge-m3', apiKeyEnv: 'K' },
+      autoRecall: false,
+      extractEnabled: true,
+      disabledWorkspaces: ['/repo/x'],
+      profileFile: '/p.md',
+    },
+  })
+  try {
+    let tree = ctx.tree()
+    assert.ok(!fieldRows(tree).some((node) => node.props['data-field'] === 'autoRecall'), '目标字段在收起的 inject 组里')
+    // 诊断按钮可观察地带上目标字段。
+    const jump = nodeBy(tree, 'data-diag-jump', 'inject')
+    assert.equal(jump.props['data-diag-target'], 'autoRecall')
+
+    tree = await clickNode(ctx, jump)
+    assert.equal(nodeBy(tree, 'data-group-wrap', 'inject').props['data-group-open'], 'true', '展开目标组 inject')
+    const recallRow = fieldRow(tree, 'autoRecall')
+    assert.equal(recallRow.props['data-highlighted'], 'true', '目标字段带高亮标记')
+    assert.equal(String(recallRow.props.className).includes('cfg-field-target'), true, '目标字段带高亮类')
+    assert.equal(nodeBy(tree, 'data-focus-request', 'autoRecall').props['data-focus-request'], 'autoRecall', '根节点带可观察的焦点请求')
+
+    // 再点另一个诊断:展开 privacy 并高亮 disabledWorkspaces,旧高亮移除。
+    tree = await clickNode(ctx, nodeBy(tree, 'data-diag-jump', 'privacy'))
+    assert.equal(nodeBy(tree, 'data-group-wrap', 'privacy').props['data-group-open'], 'true', '展开目标组 privacy')
+    assert.equal(fieldRow(tree, 'disabledWorkspaces').props['data-highlighted'], 'true')
+    assert.equal(nodeBy(tree, 'data-focus-request', 'disabledWorkspaces').props['data-focus-request'], 'disabledWorkspaces')
+    assert.notEqual(fieldRow(tree, 'autoRecall').props['data-highlighted'], 'true', '旧目标不再高亮')
+
+    // 正在搜索时点「去设置」:清空搜索并展开/高亮目标字段(不被搜索过滤挡住)。
+    inputByPlaceholder(tree, 'cfgSearchPlaceholder').props.onChange({ target: { value: 'baseUrl' } })
+    tree = await ctx.settle()
+    assert.deepEqual(fieldRows(tree).map((node) => node.props['data-field']), ['semanticSearch.baseUrl'])
+    tree = await clickNode(ctx, nodeBy(ctx.tree(), 'data-diag-jump', 'privacy'))
+    assert.equal(inputByPlaceholder(tree, 'cfgSearchPlaceholder').props.value, '', '去设置清空搜索词')
+    assert.equal(nodeBy(tree, 'data-group-wrap', 'privacy').props['data-group-open'], 'true')
+    assert.equal(fieldRow(tree, 'disabledWorkspaces').props['data-highlighted'], 'true')
+
+    // 搜索词变化会清掉旧高亮请求(不再让过期目标保持高亮)。
+    inputByPlaceholder(tree, 'cfgSearchPlaceholder').props.onChange({ target: { value: 'autoRecall' } })
+    tree = await ctx.settle()
+    assert.equal(collectByProp(tree, 'data-focus-request').length, 0, '搜索变化后焦点请求清空')
+  } finally {
+    ctx.restore()
+  }
+})
+
+test('配置:诊断去设置经真实 effect 与字段 ref 聚焦并滚动目标,不触碰其他字段', async () => {
+  const ctx = await renderCard({
+    value: {
+      semanticSearch: { enabled: true, baseUrl: 'http://127.0.0.1:11434/v1', modelId: 'bge-m3', apiKeyEnv: 'K' },
+      autoRecall: false,
+      extractEnabled: true,
+      disabledWorkspaces: ['/repo/x'],
+      profileFile: '/p.md',
+    },
+  })
+  try {
+    let tree = ctx.tree()
+    // 先把目标组正常展开（使字段真实挂载），再模拟 React commit 阶段把 DOM 节点交给回调 ref。
+    tree = await clickNode(ctx, nodeBy(tree, 'data-group', 'inject'))
+    tree = await clickNode(ctx, nodeBy(ctx.tree(), 'data-group', 'privacy'))
+    let committed = 0
+    const calls = []
+    for (const row of fieldRows(tree)) {
+      if (typeof row.props.ref !== 'function') continue
+      const id = row.props['data-field']
+      row.props.ref({
+        focus() { calls.push('focus:' + id) },
+        scrollIntoView(options) { calls.push('scroll:' + id + ':' + options.block + ':' + options.behavior) },
+      })
+      committed += 1
+    }
+    assert.ok(committed >= 5 && calls.length === 0, '仅提交 ref 不触发行副作用')
+
+    // 真正点击「去设置」：组件 effect 必须通过 ref 盒子拿到节点并调用 focus + scrollIntoView。
+    tree = await clickNode(ctx, nodeBy(tree, 'data-diag-jump', 'inject'))
+    assert.equal(nodeBy(tree, 'data-focus-request', 'autoRecall').props['data-focus-request'], 'autoRecall')
+    assert.deepEqual(calls, ['focus:autoRecall', 'scroll:autoRecall:center:smooth'], '目标字段被真实聚焦并滚动到中间')
+
+    calls.length = 0
+    tree = await clickNode(ctx, nodeBy(ctx.tree(), 'data-diag-jump', 'privacy'))
+    assert.deepEqual(calls, ['focus:disabledWorkspaces', 'scroll:disabledWorkspaces:center:smooth'], '换目标后旧字段不再被调用')
+  } finally {
+    ctx.restore()
+  }
+})
+
+test('配置:focusFieldIn 对字段节点调用 focus 与 scrollIntoView,方法缺省/无元素时安全跳过', () => {
+  const calls = []
+  const el = {
+    focus() { calls.push('focus') },
+    scrollIntoView(options) { calls.push(options) },
+  }
+  assert.equal(focusFieldIn({ els: new Map([['autoRecall', el]]) }, 'autoRecall'), true)
+  assert.equal(calls[0], 'focus', '调用了 focus')
+  assert.deepEqual(calls[1], { block: 'center', behavior: 'smooth' }, '调用了 scrollIntoView 滚到目标字段')
+
+  // 只有 focus 没有 scrollIntoView(或反之)也不抛错。
+  assert.equal(focusFieldIn({ els: new Map([['a', { focus() { calls.push('focus-only') } }]]) }, 'a'), true)
+  assert.equal(focusFieldIn({ els: new Map([['b', { scrollIntoView() { calls.push('scroll-only') } }]]) }, 'b'), true)
+  assert.equal(calls.includes('focus-only') && calls.includes('scroll-only'), true)
+  assert.equal(focusFieldIn({ els: new Map([['c', {}]]) }, 'c'), true)
+  assert.equal(focusFieldIn({ els: new Map() }, 'missing'), false)
+  assert.equal(focusFieldIn(null, 'a'), false)
+  assert.equal(focusFieldIn({ els: new Map([['d', el]]) }, ''), false)
+})
+
+test('配置:诊断开关与向量失败口径跟随 overview 实时健康(不再总览说开、配置说关)', () => {
+  const t = (key, vars) => (vars === undefined ? key : key + JSON.stringify(vars))
+  const base = {
+    semanticSearch: { enabled: true, baseUrl: 'http://x/v1', modelId: 'm', apiKeyEnv: 'K' },
+    autoRecall: true,
+    extractEnabled: true,
+    profileFile: '/p.md',
+  }
+  const live = {
+    stats: { persisted: true },
+    workspaces: { total: 2 },
+    embedding: { enabled: true, available: true, configured: true, lanes: { local: null, external: null } },
+    injection: { autoRecall: true },
+    extract: { enabled: true },
+  }
+  // 表单快照旧的 false 与 overview 实时的 true 冲突:以 overview 为准,配置诊断不唱反调。
+  assert.deepEqual(
+    diagnoseConfig(t, { ...base, autoRecall: false, extractEnabled: false }, live).map((item) => item.id),
+    [],
+    'overview 说开着时配置诊断不再报关闭',
+  )
+  // 反过来 overview 说关了:配置诊断同步报,并给出目标字段。
+  const offItems = diagnoseConfig(t, base, { ...live, injection: { autoRecall: false }, extract: { enabled: false } })
+  const recallOff = offItems.find((item) => item.id === 'recall-off')
+  assert.ok(recallOff !== undefined, 'overview 关闭自动召回时配置也提示')
+  assert.equal(recallOff.field, 'autoRecall', '去设置目标 = autoRecall')
+  const extractOff = offItems.find((item) => item.id === 'extract-off')
+  assert.ok(extractOff !== undefined, 'overview 关闭提炼时配置也提示')
+  assert.equal(extractOff.field, 'extractEnabled')
+
+  // 向量路:overview 的 lanes 报内核/依赖缺失 → 与总览 vectorState 同口径报 vector-failed,带原因。
+  const broken = diagnoseConfig(t, base, {
+    ...live,
+    embedding: {
+      enabled: true,
+      available: false,
+      configured: true,
+      lastFailure: '',
+      lanes: { local: { status: 'failed', failure: 'Cannot find module node-llama-cpp' }, external: null },
+    },
+  })
+  const failed = broken.find((item) => item.id === 'vector-failed')
+  assert.ok(failed !== undefined, 'overview 报内核加载失败时配置也提示')
+  assert.ok(failed.title.includes('Cannot find module node-llama-cpp'), '失败原因来自 overview lanes')
+  assert.equal(failed.field, 'semanticSearch.baseUrl')
+
+  // overview 说向量就绪(available=true):旧的 lastFailure 不再误报(健康口径一致)。
+  const ready = diagnoseConfig(t, base, {
+    ...live,
+    embedding: { enabled: true, available: true, configured: true, lastFailure: 'stale old failure', lanes: null },
+  })
+  assert.equal(ready.some((item) => item.id === 'vector-failed'), false, 'overview 可用时不以陈旧失败报错')
+
+  // overview 说向量关闭:以 overview 为准统一报关闭,字段指向开关。
+  const offVector = diagnoseConfig(t, base, {
+    ...live,
+    embedding: { enabled: false, available: false, configured: false, lastFailure: '' },
+  })
+  const vectorOff = offVector.find((item) => item.id === 'vector-off')
+  assert.ok(vectorOff !== undefined, 'overview 关闭向量路时配置也报关闭')
+  assert.equal(vectorOff.field, 'semanticSearch.enabled')
+  assert.equal(offVector.some((item) => item.id === 'vector-failed'), false)
+
+  // 没有 overview 时仍按配置值本地判断,字段目标指向真正缺的那一项。
+  const noOverview = diagnoseConfig(t, { semanticSearch: { enabled: true } }, null)
+  assert.equal(noOverview[0].id, 'vector-incomplete')
+  assert.equal(noOverview[0].field, 'semanticSearch.baseUrl', 'baseUrl 与 modelId 都缺时先指向 baseUrl')
+  const onlyModel = diagnoseConfig(t, { semanticSearch: { enabled: true, baseUrl: 'http://x' } }, null)
+  assert.equal(onlyModel[0].field, 'semanticSearch.modelId')
+  const keyMissing = diagnoseConfig(t, {
+    semanticSearch: { enabled: true, baseUrl: 'http://x', modelId: 'm', apiKeyEnv: '' },
+    autoRecall: true, extractEnabled: true, profileFile: '/p.md',
+  }, null)
+  assert.equal(keyMissing.find((item) => item.id === 'vector-key').field, 'semanticSearch.apiKeyEnv')
+  const profileEmpty = diagnoseConfig(t, { autoRecall: true, extractEnabled: true }, null).find((item) => item.id === 'profile-empty')
+  assert.equal(profileEmpty.field, 'profileFile')
 })
 
 // ── ⑤ 字段行:已覆盖 / 重置 / 数字校验 ────────────────────────────────────
@@ -1162,6 +1485,78 @@ test('写入失败:横幅如实提示,不谎报成功', async () => {
   }
 })
 
+test('配置:mutate 被宿主接受后调用 store.scheduleOverviewRefresh;拒绝/抛错时不调用', async () => {
+  // ① 接受:每次成功写入都调度一次总览刷新(防抖由 store 负责,这里只断言被调用)。
+  let acceptedCalls = 0
+  const accepted = await renderCard({
+    value: { extractEnabled: true },
+    store: { scheduleOverviewRefresh: () => { acceptedCalls += 1 } },
+  })
+  try {
+    collectByProp(fieldRow(accepted.tree(), 'extractEnabled'), 'data-toggle')[0]
+      .props.onChange({ target: { checked: false } })
+    await accepted.settle()
+    assert.equal(accepted.mutations.length, 1, '写入确实发生')
+    assert.equal(acceptedCalls, 1, '接受后调用 scheduleOverviewRefresh 一次')
+    collectByProp(fieldRow(accepted.tree(), 'extractEnabled'), 'data-toggle')[0]
+      .props.onChange({ target: { checked: true } })
+    await accepted.settle()
+    assert.equal(acceptedCalls, 2, '第二次接受再调度一次')
+  } finally {
+    accepted.restore()
+  }
+
+  // ② 拒绝(mutate 返回 false):不调度总览刷新。
+  let rejectedCalls = 0
+  const rejected = await renderCard({
+    value: { extractEnabled: true },
+    reject: true,
+    store: { scheduleOverviewRefresh: () => { rejectedCalls += 1 } },
+  })
+  try {
+    collectByProp(fieldRow(rejected.tree(), 'extractEnabled'), 'data-toggle')[0]
+      .props.onChange({ target: { checked: false } })
+    await rejected.settle()
+    assert.equal(rejected.mutations.length, 0)
+    assert.equal(rejectedCalls, 0, '被拒绝不得调度总览刷新')
+    assert.ok(collectText(rejected.tree()).includes('configWriteFailed'))
+  } finally {
+    rejected.restore()
+  }
+
+  // ③ 抛错:不调度总览刷新,错误照旧上屏。
+  let thrownCalls = 0
+  const thrown = await renderCard({
+    value: { extractEnabled: true },
+    throwError: new Error('boom-store'),
+    store: { scheduleOverviewRefresh: () => { thrownCalls += 1 } },
+  })
+  try {
+    collectByProp(fieldRow(thrown.tree(), 'extractEnabled'), 'data-toggle')[0]
+      .props.onChange({ target: { checked: false } })
+    await thrown.settle()
+    assert.equal(thrownCalls, 0, '写入异常不得调度总览刷新')
+    assert.ok(collectText(thrown.tree()).some((text) => String(text).includes('boom-store')))
+  } finally {
+    thrown.restore()
+  }
+
+  // ④ store 没有 scheduleOverviewRefresh 或是旧调用方不传 store:写入仍正常成功,不抛错。
+  const legacy = await renderCard({
+    value: { extractEnabled: true },
+    store: { scheduleOverviewRefresh: 'not-a-function' },
+  })
+  try {
+    collectByProp(fieldRow(legacy.tree(), 'extractEnabled'), 'data-toggle')[0]
+      .props.onChange({ target: { checked: false } })
+    await legacy.settle()
+    assert.equal(legacy.mutations.length, 1, '没有可用的调度函数时写入照常成功')
+    assert.equal(collectText(legacy.tree()).includes('configWriteFailed'), false)
+  } finally {
+    legacy.restore()
+  }
+})
+
 // ── ⑨ 向量检索:密钥管理 + 连接测试 ───────────────────────────────────────
 
 test('向量检索:密钥只写不显示(保存/清除),连接测试展示 model / dim / 延迟', async () => {
@@ -1227,6 +1622,71 @@ test('推理内核接口报 unknown action 时,提示指向"宿主半没重载"�
   assert.equal(kernelErrorKeyOf('fetch failed'), 'kernelErrorHint')
   assert.equal(kernelErrorKeyOf(''), 'kernelErrorHint')
   assert.equal(kernelErrorKeyOf(undefined), 'kernelErrorHint')
+})
+
+test('配置:卸载推理内核为原地两步确认,不用 window.confirm;取消不卸载,确认后才 runtimeRemove', async () => {
+  const confirmCalls = []
+  const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  // 即使环境里存在 window.confirm,新实现也必须完全不用它;这里放一个会记账的替身。
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: { confirm: (message) => { confirmCalls.push(message); return true } },
+  })
+  const ctx = await renderCard({
+    payloads: {
+      runtimeStatus: {
+        ok: true, installed: true, supported: true, version: '1.2.3',
+        dir: 'C:/rt', entry: 'C:/rt/index.js', job: null,
+      },
+      runtimeRemove: { ok: true, removed: true },
+      models: { ok: true, dir: 'C:/models', mirror: '', rows: [], job: null, embedder: null },
+    },
+  })
+  try {
+    let tree = await openGroup(ctx, 'models')
+    assert.ok(nodeBy(tree, 'data-kernel-action', 'remove') !== undefined, '已安装内核给卸载按钮')
+    const statusCallsBefore = ctx.router.calls.filter((call) => call.action === 'runtimeStatus').length
+    assert.ok(statusCallsBefore >= 1, '打开模型组后读取内核状态')
+
+    // 第一次点击:只进入确认态,不调用原生 confirm,也不发 runtimeRemove。
+    tree = await clickNode(ctx, nodeBy(tree, 'data-kernel-action', 'remove'))
+    assert.equal(confirmCalls.length, 0, '绝不调用原生 window.confirm')
+    assert.equal(ctx.router.calls.some((call) => call.action === 'runtimeRemove'), false, '第一次点击只进入确认态,不卸载')
+    const hint = collectByProp(tree, 'data-kernel-confirm')[0]
+    assert.ok(hint !== undefined, '原地展示卸载后果说明')
+    assert.ok(collectText(hint).join('').includes('kernelRemoveConfirm'), '后果说明走词典')
+    const confirmButton = nodeBy(tree, 'data-kernel-action', 'remove-confirm')
+    const cancelButton = nodeBy(tree, 'data-kernel-action', 'remove-cancel')
+    assert.ok(confirmButton !== undefined && cancelButton !== undefined, '确认态给出确认/取消')
+    assert.equal(collectByProp(tree, 'data-kernel-action').some((node) => node.props['data-kernel-action'] === 'remove'), false, '确认态里原卸载按钮被替换')
+
+    // 取消:不发请求,回到原按钮。
+    tree = await clickNode(ctx, cancelButton)
+    assert.equal(ctx.router.calls.some((call) => call.action === 'runtimeRemove'), false, '取消不卸载')
+    assert.equal(collectByProp(tree, 'data-kernel-confirm').length, 0, '取消后收起确认条')
+    assert.ok(nodeBy(tree, 'data-kernel-action', 'remove') !== undefined, '取消后回到卸载按钮')
+
+    // 再点卸载并确认:这时才发 runtimeRemove;成功后重新读取状态并给反馈。
+    tree = await clickNode(ctx, nodeBy(tree, 'data-kernel-action', 'remove'))
+    assert.equal(ctx.router.calls.some((call) => call.action === 'runtimeRemove'), false, '第二次首点同样只进入确认态')
+    tree = await clickNode(ctx, nodeBy(tree, 'data-kernel-action', 'remove-confirm'))
+    assert.equal(ctx.router.calls.filter((call) => call.action === 'runtimeRemove').length, 1, '确认后调用 runtimeRemove 一次')
+    assert.equal(confirmCalls.length, 0, '全程没有调用原生 window.confirm')
+    const note = collectByProp(tree, 'data-kernel-note').find((node) => node.props['data-kernel-note'] === 'ok')
+    assert.ok(note !== undefined, '卸载成功给 role=status 反馈')
+    assert.ok(collectText(note).join('').includes('kernelRemoved'))
+    const statusCallsAfter = ctx.router.calls.filter((call) => call.action === 'runtimeStatus').length
+    assert.ok(statusCallsAfter > statusCallsBefore, '卸载后重新读取内核状态(轮询状态机保留)')
+    // 词典双语都有新确认文案。
+    for (const dict of [zhConfig, enConfig]) {
+      assert.equal(typeof dict.kernelRemoveConfirm, 'string')
+      assert.equal(typeof dict.kernelRemoveConfirmOk, 'string')
+    }
+  } finally {
+    ctx.restore()
+    if (previousWindow === undefined) delete globalThis.window
+    else Object.defineProperty(globalThis, 'window', previousWindow)
+  }
 })
 
 test('本地模型面板显示「当前推理」:GPU/CPU 与维度来自宿主快照,缺字段就不渲染', async () => {
@@ -1399,12 +1859,32 @@ test('本地模型:校验失败后就地给出「重新下载」,点击真的再
     const row = collectByProp(ctx.tree(), 'data-model-row').find((node) => node.props['data-model-row'] === 'fake-model')
     assert.match(collectText(row).join(' '), /modelVerifyFailed/)
 
-    await clickNode(ctx, redownload)
+    // 重新下载会删掉现有文件:第一次点击只原地进入两步确认态,不发 modelDownload。
+    let tree = await clickNode(ctx, redownload)
+    assert.equal(ctx.router.calls.some((call) => call.action === 'modelDownload'), false, '第一次点击只进入确认态,不开始下载')
+    const confirmHint = collectByProp(tree, 'data-model-confirm').find((node) => node.props['data-model-confirm'] === 'redownload')
+    assert.ok(confirmHint !== undefined, '原地展示重新下载的后果说明')
+    assert.equal(confirmHint.props['data-model-id'], 'fake-model')
+    assert.match(collectText(confirmHint).join(''), /modelRedownloadConfirm/, '后果文案走词典')
+    const confirmButton = byAction('redownload-confirm')
+    const cancelButton = byAction('redownload-cancel')
+    assert.ok(confirmButton !== undefined, '确认态给出确认按钮')
+    assert.ok(cancelButton !== undefined, '确认态给出取消按钮')
+    // 取消:不下载,回到常态按钮。
+    tree = await clickNode(ctx, cancelButton)
+    assert.equal(ctx.router.calls.some((call) => call.action === 'modelDownload'), false, '取消不下载')
+    assert.equal(collectByProp(tree, 'data-model-confirm').length, 0, '取消后收起确认条')
+    assert.ok(byAction('redownload') !== undefined, '取消后回到「重新下载」按钮')
+    // 再次点击并确认:才真的发下载请求。
+    tree = await clickNode(ctx, byAction('redownload'))
+    assert.equal(ctx.router.calls.some((call) => call.action === 'modelDownload'), false, '再次点击仍只进入确认态')
+    tree = await clickNode(ctx, byAction('redownload-confirm'))
     const downloadCall = ctx.router.calls.find((call) => call.action === 'modelDownload')
-    assert.ok(downloadCall !== undefined, '点「重新下载」必须真的发下载请求')
+    assert.ok(downloadCall !== undefined, '确认后才真的发下载请求')
     assert.equal(downloadCall.body.id, 'fake-model')
     // 已经开始重下:坏文件正在被替换,按钮不该留在界面上让人重复点。
     assert.equal(byAction('redownload'), undefined, '重下开始后收起「重新下载」')
+    assert.equal(collectByProp(ctx.tree(), 'data-model-confirm').length, 0, '确认后收起确认条')
   } finally {
     ctx.restore()
   }
@@ -1414,6 +1894,8 @@ test('本地模型:校验失败后就地给出「重新下载」,点击真的再
     assert.equal(typeof dict.modelRedownload, 'string')
     assert.ok(dict.modelRedownload.length > 0)
     assert.equal(typeof dict.modelRedownloadHint, 'string')
+    assert.equal(typeof dict.modelRedownloadConfirm, 'string')
+    assert.equal(typeof dict.modelRedownloadConfirmOk, 'string')
   }
 })
 
@@ -1479,45 +1961,31 @@ test('配置:工具输出存法的下拉显示词典文案,不把 summary / head
   }
 })
 
-// ── 运行日志面板:路径 / 复制 / 查看最近日志(0.7.0)──────────────────────────
-test('配置页:显示运行日志路径,可复制路径,按需拉取最近日志', async () => {
+// ── 运行日志已移入「审计 → 运行日志」子视图:配置页不再渲染/拉取 ──────────────
+test('配置页:不再渲染运行日志面板,也不在配置页拉取 log 动作(日志归审计页)', async () => {
   const logPath = 'A:/dsh/neural-mind.log'
   const logLine = 'memory: 启动失败,记忆插件未生效: tools boom'
-  const writes = []
-  const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
-  Object.defineProperty(globalThis, 'navigator', {
-    configurable: true,
-    value: { clipboard: { writeText: async (text) => { writes.push(text) } } },
-  })
   const ctx = await renderCard({
     overview: { data: { log: { path: logPath, rotatedPath: logPath + '.1', maxBytes: 2097152 } } },
-    payloads: { log: { ok: true, available: true, path: logPath, limit: 40, lines: [logLine] } },
+    payloads: { log: { ok: true, available: true, path: logPath, limit: 200, lines: [logLine] } },
   })
   try {
-    // 展开「向量检索」组不是必须的:日志面板在状态卡里,默认就可见。
     let tree = ctx.tree()
-    assert.ok(collectText(tree).includes(logPath), '显示日志文件路径');
-    assert.ok(collectText(tree).includes('cfgLogTitle'), '有「运行日志」标题');
-
-    const copy = nodeBy(tree, 'data-action', 'copy-log-path')
-    copy.props.onClick()
-    await ctx.settle()
-    assert.deepEqual(writes, [logPath], '「复制路径」把完整路径写进剪贴板')
-    assert.ok(collectText(ctx.tree()).includes('commonCopied'), '复制成功有反馈')
-
-    assert.equal(ctx.router.calls.some((call) => call.action === 'log'), false, '没点「查看」不发请求')
-    const view = nodeBy(ctx.tree(), 'data-action', 'view-log')
-    view.props.onClick()
-    await ctx.settle()
-    const call = ctx.router.calls.find((entry) => entry.action === 'log')
-    assert.ok(call !== undefined, '点「查看最近日志」才请求 log 动作')
-    assert.equal(call.body.limit, 40, '只取末尾 40 行')
-    const texts = collectText(ctx.tree())
-    assert.ok(texts.includes(logLine), '日志行显示在面板里')
-    assert.ok(texts.includes('cfgLogTail'), '标注只显示末尾 N 行')
+    // 默认展开的组、全部展开后都不能再出现运行日志面板/路径/旧 action。
+    for (const state of [tree, await clickNode(ctx, nodeBy(tree, 'data-action', 'expand'))]) {
+      const texts = collectText(state)
+      assert.equal(texts.includes(logPath), false, '配置页不再显示日志路径')
+      assert.equal(texts.includes('cfgLogTitle'), false, '配置页不再有运行日志标题')
+      assert.equal(collectByProp(state, 'data-action').some((node) => ['copy-log-path', 'view-log'].includes(node.props['data-action'])), false,
+        '配置页不再有日志复制/查看按钮')
+    }
+    assert.equal(ctx.router.calls.some((call) => call.action === 'log'), false, '配置页不请求 log 动作')
+    // 旧配置词典里的 cfgLog* 已移除,日志文案改由审计词典(auLog*)负责。
+    for (const dict of [zhConfig, enConfig]) {
+      assert.equal('cfgLogTitle' in dict, false)
+      assert.equal('cfgLogHint' in dict, false)
+    }
   } finally {
     ctx.restore()
-    if (previousNavigator === undefined) delete globalThis.navigator
-    else Object.defineProperty(globalThis, 'navigator', previousNavigator)
   }
 })

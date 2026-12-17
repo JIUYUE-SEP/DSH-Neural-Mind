@@ -91,7 +91,10 @@ test('导出:没有 hidden → 写空文件,不生成 .bak', () => {
   const home = makeHome({
     memories: { 'm1.json': stored({ id: 'm1', sessionId: 's1', sourceRange: { startSeq: 1, endSeq: 2 } }) },
   })
-  const result = runExport({ home })
+  const targetHome = join(home, 'independent-plugin-home')
+  mkdirSync(targetHome, { recursive: true })
+  const result = runExport({ home, targetHome })
+  assert.equal(result.out, join(targetHome, 'neural-mind-hidden.jsonl'), '独立数据主目录时目标在插件目录，不写回旧 DSH_HOME')
   assert.equal(result.written, 0)
   assert.ok(existsSync(result.out))
   assert.equal(readFileSync(result.out, 'utf8'), '')

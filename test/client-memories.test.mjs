@@ -1,754 +1,760 @@
 /**
- * 记忆管理台(v1.15)客户端行为:
- *  - 列表默认请求参数(状态/类型/工作区/sort/offset/limit)与 facets 计数;
- *  - 搜索 250ms 防抖、筛选/排序立即重拉;
- *  - 点行进详情(api detail)、返回列表;暂存确认/拒绝后刷新;
- *  - 三态空态、错误横幅 + 重试、加载更多、复制 ID。
- *
- * 渲染走 `test/helpers-client.mjs` 的迷你 hooks 运行时(带状态、effect 按依赖比较);
- * t 返回 key,断言稳定。
+ * 记忆页(§18)：长期记忆主从、只读热缓冲、按主题、仅 event/pending 作用域与就地反馈。
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { mountMemoryPage, collectByProp, collectText, findByText, clickTab } from './helpers-client.mjs'
+import { collectText, collectByProp, mountMemoryPage, clickTab } from './helpers-client.mjs'
+import { healthyOverview } from './helpers-console-fixtures.mjs'
 
-const overview = {
-  ok: true,
-  stats: { active: 2, staged: 1, archived: 1, hotTotal: 0, hotUndigested: 0, outboxPending: 0, outboxDead: 0, persisted: true },
-  kinds: { event: 1, pending: 1, rule: 1, soul: 0 },
-  embedded: { records: 0, total: 4 },
-  workspaces: { total: 1, enabled: 1, disabled: 0 },
-  embedding: { enabled: false, configured: false, available: false },
-  gate: { enabled: true },
-  extract: { enabled: true },
-  injection: { autoRecall: true, recent: [], counts: {} },
-  soul: { enabled: true, chars: 0, versions: 0 },
-  profile: { configured: false },
-  audit: { recent: [] },
+const byClass = (tree, cls) => collectByProp(tree, 'className').filter((n) => String(n.props.className).split(/\s+/).includes(cls))
+const byAction = (tree, action) => collectByProp(tree, 'data-action').filter((n) => n.props['data-action'] === action)
+const textOf = (node) => collectText(node).join('')
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+const now = Date.now()
+const eventRow = {
+  id: 'm_event', kind: 'event', status: 'active', content: '发布前先读设计合同，再改代码。', workspaceId: 'ws1', workspaceLabel: 'dsh-memory',
+  topic: '发布流程', entity: 'neural-mind', source: 'user', createdAt: new Date(now - 3600000).toISOString(), eventTime: new Date(now - 3700000).toISOString(),
+  importance: 7, confidence: 0.86, sessionId: 'sess_abcdefghijkl', sourceRange: { startSeq: 3, endSeq: 5 }, turn: 12, sourceExpandable: true,
 }
-
-const rows = [
-  {
-    id: 'm_alpha', content: '用 pnpm 管理 workspace 依赖', kind: 'event', source: 'user', status: 'active',
-    importance: 7, topic: '依赖管理', entity: 'repo', workspaceId: 'ws-a', workspaceLabel: 'proj-a',
-    eventTime: '2026-11-05T08:00:00.000Z', createdAt: '2026-11-05T08:00:00.000Z',
+const pendingRow = {
+  id: 'm_pending', kind: 'pending', status: 'staged', content: '要不要把新的校验步骤写进发布清单？', workspaceId: 'ws1', workspaceLabel: 'dsh-memory',
+  topic: '发布流程', createdAt: new Date(now - 7200000).toISOString(), importance: 5,
+}
+const facetsOf = (rows) => ({
+  status: {
+    active: rows.filter((r) => r.status === 'active').length,
+    staged: rows.filter((r) => r.status === 'staged').length,
+    archived: rows.filter((r) => r.status === 'archived').length,
   },
-  {
-    id: 'm_beta', content: '提交前先跑全量测试', kind: 'pending', source: 'assistant', status: 'staged',
-    importance: 5, workspaceId: 'ws-a', workspaceLabel: 'proj-a',
-    eventTime: '2026-11-06T08:00:00.000Z', createdAt: '2026-11-06T08:00:00.000Z',
+  kinds: {
+    event: rows.filter((r) => r.kind === 'event').length,
+    pending: rows.filter((r) => r.kind === 'pending').length,
   },
-  {
-    id: 'm_gamma', content: '旧的项目结构', kind: 'rule', source: 'user', status: 'archived',
-    importance: 2, hidden: true, private: true, sensitive: true,
-    workspaceId: 'ws-b', workspaceLabel: 'proj-b',
-    eventTime: '2026-10-01T08:00:00.000Z', createdAt: '2026-10-01T08:00:00.000Z',
-  },
-]
+  workspaces: [{ id: 'ws1', label: 'dsh-memory', count: rows.length }],
+})
 
-const facets = {
-  status: { active: 2, staged: 1, archived: 1 },
-  kinds: { event: 1, pending: 1, rule: 1, soul: 0 },
-  workspaces: [{ id: 'ws-a', label: 'proj-a', count: 2 }, { id: 'ws-b', label: 'proj-b', count: 1 }],
+function listPayload(rows) {
+  return { ok: true, rows: rows.map((r) => ({ ...r })), total: rows.length, facets: facetsOf(rows) }
 }
 
-function listPayload(body) {
-  let picked = rows
-  if (body.status === 'staged') picked = rows.filter((row) => row.status === 'staged')
-  else if (body.status === 'active') picked = rows.filter((row) => row.status === 'active')
-  else if (body.status === 'archived') picked = rows.filter((row) => row.status === 'archived')
-  if (body.kind !== undefined) picked = picked.filter((row) => row.kind === body.kind)
-  if (body.workspaceId !== undefined) picked = picked.filter((row) => row.workspaceId === body.workspaceId)
-  if (body.query !== undefined) picked = picked.filter((row) => row.content.includes(body.query))
-  return { ok: true, total: picked.length, rows: picked, facets }
+async function openMemories(payloads = {}, options = {}) {
+  const mounted = await mountMemoryPage({ payloads: { overview: healthyOverview(), ...payloads }, ...options })
+  const tree = await clickTab(mounted.harness, mounted.harness.rerender(), 'memories')
+  return { ...mounted, tree }
 }
 
-async function openMemories(payloads = {}) {
-  const mounted = await mountMemoryPage({ payloads: { overview, list: listPayload, ...payloads } })
-  await clickTab(mounted.harness, mounted.tree, 'memories')
-  return mounted
-}
-
-test('记忆:列表默认参数(全部/最新/50)与 facets 计数,行内徽章与元数据', async () => {
-  const mounted = await openMemories()
+test('记忆:长期记忆默认只请求 scope=memory;分面/徽章/时间可见;筛选、排序、语义搜索都带作用域', async () => {
+  const rows = [eventRow, pendingRow]
+  const semanticRow = { ...eventRow, id: 'm_semantic', content: '语义命中的预算经验', score: 0.91 }
+  const mounted = await openMemories({
+    list: (body) => {
+      if (body.semantic !== undefined) throw new Error('list 不该收到 semantic')
+      return listPayload(rows.filter((r) => (!body.status || r.status === body.status) && (!body.kind || r.kind === body.kind) && (!body.workspaceId || r.workspaceId === body.workspaceId)))
+    },
+    search: { ok: true, matchedBy: 'semantic', semanticAvailable: true, rows: [semanticRow] },
+  })
   try {
-    const listCalls = mounted.calls.filter((call) => call.action === 'list')
-    assert.equal(listCalls.length, 1, '挂载即拉一次列表')
-    assert.deepEqual(listCalls[0].body, { action: 'list', sort: 'new', offset: 0, limit: 50 }, '默认:全部状态/不筛类型/不筛工作区/最新在前/50 条')
-    const texts = collectText(mounted.harness.rerender())
-    assert.ok(texts.includes('m_alpha') === false, '正文里没有 id')
-    assert.ok(texts.some((text) => text.includes('pnpm')), '渲染了正文')
-    assert.ok(texts.includes('memTitle'), '卡片标题')
-    assert.ok(texts.includes('memCount'), '总数文案')
-    // §16.3.1:列表行类型走新枚举码表(旧 fact/lesson/episode 已退役);若 KIND_TABS 没换,这里会红。
-    assert.ok(texts.includes('memKindEvent'), '事件类型走词典')
-    assert.ok(texts.includes('memKindPending'), '未决类型走词典')
-    assert.ok(texts.includes('memKindRule'), '律法类型走词典')
-    // facets 计数进了筛选按钮:逐个状态核对数字,不能只要求"某个按钮里出现 2"。
-    const statusButtons = collectByProp(mounted.harness.rerender(), 'data-filter-status')
-    assert.equal(statusButtons.length, 4, '4 个状态筛选')
-    const countText = (status) => collectText(statusButtons.find((button) => button.props['data-filter-status'] === status)).join('')
-    assert.ok(countText('all').includes('4'), '全部计数 = 2+1+1')
-    assert.ok(countText('active').includes('2'), '活跃计数 2')
-    assert.ok(countText('staged').includes('1'), '暂存计数 1')
-    assert.ok(countText('archived').includes('1'), '归档计数 1')
-  } finally {
-    await new Promise((resolve) => setTimeout(resolve, 300)) // 等可能的防抖 timer,避免串用例
-    mounted.restore()
-  }
-})
+    let tree = mounted.tree
+    let listCalls = mounted.calls.filter((c) => c.action === 'list')
+    assert.equal(listCalls.length, 1)
+    assert.equal(listCalls[0].body.scope, 'memory', '长期记忆列表显式限定普通记忆作用域')
+    assert.equal(listCalls[0].body.sort, 'new')
+    assert.equal(listCalls[0].body.offset, 0)
+    assert.equal(listCalls[0].body.limit, 50)
+    for (const key of ['status', 'kind', 'workspaceId', 'topic', 'query']) assert.equal(listCalls[0].body[key], undefined)
+    let items = collectByProp(tree, 'data-memory-id')
+    assert.deepEqual(items.map((n) => n.props['data-memory-id']), ['m_event', 'm_pending'])
+    assert.ok(textOf(items[0]).includes('发布前先读设计合同'))
+    assert.ok(textOf(items[0]).includes('memKindEvent'))
+    assert.ok(textOf(items[0]).includes('memActive'))
+    assert.ok(textOf(items[1]).includes('memStaged'))
+    assert.ok(textOf(items[0]).includes('dsh-memory'))
+    assert.ok(byClass(tree, 'mem-item-actions').length === 0 && byClass(tree, 'mem-item').every((n) => collectByProp(n, 'data-action').length === 0), '列表行不再内嵌确认/拒绝等写按钮')
+    // 详情区空态提示从列表选一条
+    assert.ok(textOf(tree).includes('memSelectDetail'))
 
-test('记忆:状态/类型/工作区筛选各自带对参数,并立即重拉', async () => {
-  const mounted = await openMemories()
-  try {
-    let tree = mounted.harness.rerender()
-    collectByProp(tree, 'data-filter-status').find((node) => node.props['data-filter-status'] === 'staged').props.onClick()
-    await mounted.harness.tick()
+    // 状态、类型、工作区、排序各带参数
+    collectByProp(tree, 'data-filter-status').find((n) => n.props['data-filter-status'] === 'staged').props.onClick()
+    await mounted.harness.settle(6)
+    assert.equal(mounted.calls.filter((c) => c.action === 'list').at(-1).body.status, 'staged')
     tree = mounted.harness.rerender()
-    assert.equal(mounted.calls.filter((call) => call.action === 'list').pop().body.status, 'staged')
-
-    collectByProp(tree, 'data-filter-kind').find((node) => node.props['data-filter-kind'] === 'event').props.onClick()
-    await mounted.harness.tick()
+    collectByProp(tree, 'data-filter-kind').find((n) => n.props['data-filter-kind'] === 'pending').props.onClick()
+    await mounted.harness.settle(6)
+    assert.equal(mounted.calls.filter((c) => c.action === 'list').at(-1).body.kind, 'pending')
     tree = mounted.harness.rerender()
-    const afterKind = mounted.calls.filter((call) => call.action === 'list').pop().body
-    assert.equal(afterKind.kind, 'event')
-    assert.equal(afterKind.status, 'staged', '筛选叠加,不互相清空')
-
-    collectByProp(tree, 'data-filter-workspace')[0].props.onChange({ target: { value: 'ws-b' } })
-    await mounted.harness.tick()
-    const afterWorkspace = mounted.calls.filter((call) => call.action === 'list').pop().body
-    assert.equal(afterWorkspace.workspaceId, 'ws-b')
-  } finally {
-    await new Promise((resolve) => setTimeout(resolve, 300))
-    mounted.restore()
-  }
-})
-
-test('记忆:排序下拉改变 sort 参数', async () => {
-  const mounted = await openMemories()
-  try {
-    const tree = mounted.harness.rerender()
-    const sort = collectByProp(tree, 'aria-label').find((node) => node.props['aria-label'] === 'memSortLabel')
-    assert.ok(sort !== undefined, '排序控件在')
-    sort.props.onChange({ target: { value: 'importance' } })
-    await mounted.harness.tick()
-    assert.equal(mounted.calls.filter((call) => call.action === 'list').pop().body.sort, 'importance')
-  } finally {
-    await new Promise((resolve) => setTimeout(resolve, 300))
-    mounted.restore()
-  }
-})
-
-test('记忆:搜索 250ms 防抖后才请求,带 query', async () => {
-  const mounted = await openMemories()
-  try {
-    let tree = mounted.harness.rerender()
-    const input = collectByProp(tree, 'className').find((node) => node.props.className === 'mem-search-input')
-    const before = mounted.calls.filter((call) => call.action === 'list').length
-    input.props.onChange({ target: { value: 'pnpm' } })
+    const workspaceSelect = collectByProp(tree, 'data-filter-workspace').find((n) => n.props['data-filter-workspace'] === 'long-select')
+    workspaceSelect.props.onChange({ target: { value: 'ws1' } })
+    await mounted.harness.settle(6)
+    assert.equal(mounted.calls.filter((c) => c.action === 'list').at(-1).body.workspaceId, 'ws1')
     tree = mounted.harness.rerender()
-    assert.equal(mounted.calls.filter((call) => call.action === 'list').length, before, '防抖窗口内不请求')
-    await new Promise((resolve) => setTimeout(resolve, 280))
-    await mounted.harness.tick()
-    const body = mounted.calls.filter((call) => call.action === 'list').pop().body
-    assert.equal(body.query, 'pnpm')
-    assert.equal(body.offset, 0, '搜索回到第一页')
+    const sortSelect = collectByProp(tree, 'data-sort')[0]
+    sortSelect.props.onChange({ target: { value: 'importance' } })
+    await mounted.harness.settle(6)
+    assert.equal(mounted.calls.filter((c) => c.action === 'list').at(-1).body.sort, 'importance')
+    // 请求始终只带普通记忆 scope
+    assert.ok(mounted.calls.filter((c) => c.action === 'list').every((c) => c.body.scope === 'memory'))
+
+    // 语义模式 + 空搜索框:一个请求都不发，只显示提示
+    tree = mounted.harness.rerender()
+    const listCount = mounted.calls.filter((c) => c.action === 'list').length
+    collectByProp(tree, 'data-semantic-toggle')[0].props.onClick()
+    await mounted.harness.settle(8)
+    tree = mounted.harness.rerender()
+    assert.equal(collectByProp(tree, 'data-semantic-toggle')[0].props['aria-pressed'], true)
+    assert.equal(mounted.calls.filter((c) => c.action === 'list').length, listCount, '语义模式空词不退回字面请求')
+    assert.ok(collectText(tree).includes('memSemanticIdleEmptyTitle'))
+    assert.ok(collectByProp(tree, 'data-filter-status').every((n) => n.props.disabled === true), '语义模式下状态筛选禁用，不静默忽略')
+    assert.equal(collectByProp(tree, 'data-filter-workspace').find((n) => n.props['data-filter-workspace'] === 'long-select').props.disabled, true)
+    assert.equal(collectByProp(tree, 'data-sort')[0].props.disabled, true)
+    byClass(tree, 'mem-search-input')[0].props.onChange({ target: { value: '预算' } })
+    await sleep(280)
+    await mounted.harness.settle(8)
+    tree = mounted.harness.rerender()
+    const searchCall = mounted.calls.find((c) => c.action === 'search')
+    assert.ok(searchCall, '语义模式发 search')
+    assert.deepEqual(searchCall.body, { action: 'search', query: '预算', limit: 50, scope: 'memory' })
+    items = collectByProp(tree, 'data-memory-id')
+    assert.equal(items[0].props['data-memory-id'], 'm_semantic')
+    assert.ok(textOf(items[0]).includes('memScore'))
+    assert.ok(collectText(tree).includes('memSemanticHits'))
   } finally {
-    await new Promise((resolve) => setTimeout(resolve, 300))
+    mounted.harness.unmount()
     mounted.restore()
   }
 })
 
-test('记忆:点行进入详情(api detail),证据时间线与字段齐全;返回列表', async () => {
-  const detailPayload = {
-    ok: true,
-    row: {
-      ...rows[1],
+test('记忆:搜索防抖 250ms;语义不可用时保留服务端理由并标明是字面回退,不冒充语义命中', async () => {
+  const t = (key, vars) => (vars === undefined ? key : key + JSON.stringify(vars))
+  const mounted = await openMemories({
+    list: () => listPayload([]),
+    search: { ok: true, matchedBy: 'literal', semanticAvailable: false, semanticBlockedReason: '存在隐私工作区，记忆页不外发', rows: [{ ...eventRow, id: 'm_literal', content: '字面命中的经历' }] },
+  }, { t })
+  try {
+    let tree = mounted.tree
+    collectByProp(tree, 'data-semantic-toggle')[0].props.onClick()
+    await mounted.harness.settle(4)
+    tree = mounted.harness.rerender()
+    byClass(tree, 'mem-search-input')[0].props.onChange({ target: { value: '合同' } })
+    await sleep(100)
+    assert.equal(mounted.calls.some((c) => c.action === 'search'), false, '250ms 内不请求')
+    await sleep(190)
+    await mounted.harness.settle(8)
+    tree = mounted.harness.rerender()
+    assert.equal(mounted.calls.filter((c) => c.action === 'search').length, 1)
+    assert.equal(mounted.calls.find((c) => c.action === 'search').body.scope, 'memory')
+    assert.ok(collectByProp(tree, 'aria-label').some((n) => n.props['aria-label'] === 'commonClear'), '搜索框非空时有走词典的清除按钮')
+    const joined = collectText(tree).join(' ')
+    assert.ok(joined.includes('memSemanticFallback') === false, '整条语义不可用时不说成普通回退')
+    assert.ok(joined.includes('memSemanticUnavailable'))
+    assert.ok(joined.includes('存在隐私工作区，记忆页不外发'), '服务端理由原文展示')
+    assert.equal(collectText(tree).includes('memSemanticHits'), false, '不能把字面兜底说成语义命中')
+    assert.ok(collectText(tree).includes('字面命中的经历'))
+  } finally {
+    mounted.harness.unmount()
+    mounted.restore()
+  }
+})
+
+test('记忆:语义可用但仅字面命中时如实说回退;清除搜索框不发空语义请求', async () => {
+  const t = (key, vars) => (vars === undefined ? key : key + JSON.stringify(vars))
+  let searches = 0
+  const mounted = await openMemories({
+    list: () => listPayload([]),
+    search: { ok: true, matchedBy: 'literal', semanticAvailable: true, rows: [{ ...eventRow, id: 'm_literal_ok', content: '字面命中的回退结果' }] },
+  }, { t })
+  try {
+    let tree = mounted.tree
+    collectByProp(tree, 'data-semantic-toggle')[0].props.onClick()
+    await mounted.harness.settle(4)
+    tree = mounted.harness.rerender()
+    byClass(tree, 'mem-search-input')[0].props.onChange({ target: { value: '合同' } })
+    await sleep(280)
+    await mounted.harness.settle(8)
+    tree = mounted.harness.rerender()
+    searches = mounted.calls.filter((c) => c.action === 'search').length
+    assert.equal(searches, 1)
+    assert.equal(mounted.calls.find((c) => c.action === 'search').body.scope, 'memory')
+    assert.ok(textOf(tree).includes('memSemanticFallback'), '语义路可用但没有语义命中时明说是字面回退')
+    assert.equal(textOf(tree).includes('memSemanticUnavailable'), false)
+    assert.equal(textOf(tree).includes('memSemanticHits'), false, '字面回退不得挂语义命中徽章')
+    assert.ok(textOf(tree).includes('字面命中的回退结果'))
+    // 清除搜索框：回到语义空词提示，定时器到期也不再发 search
+    collectByProp(tree, 'aria-label').find((n) => n.props['aria-label'] === 'commonClear').props.onClick()
+    tree = mounted.harness.rerender()
+    assert.equal(byClass(tree, 'mem-search-input')[0].props.value, '')
+    await sleep(280)
+    await mounted.harness.settle(8)
+    assert.equal(mounted.calls.filter((c) => c.action === 'search').length, searches, '清除后不残留旧搜索定时器')
+    assert.ok(textOf(mounted.harness.rerender()).includes('memSemanticIdleEmptyTitle'))
+  } finally {
+    mounted.harness.unmount()
+    mounted.restore()
+  }
+})
+
+test('记忆:列表失败保留旧结果并标明是上次数据;首次失败可重试;空态区分池空/筛选无结果', async () => {
+  let mode = 'fail-first'
+  let l = 0
+  const mounted = await openMemories({
+    list: () => {
+      l += 1
+      if (l === 1) return new Error('磁盘忙')
+      if (mode === 'ok') return listPayload([eventRow])
+      if (mode === 'fail-refresh') return new Error('依旧忙')
+      return listPayload([])
+    },
+  })
+  try {
+    let tree = mounted.tree
+    assert.ok(collectText(tree).includes('磁盘忙'))
+    assert.equal(byClass(tree, 'mem-item').length, 0)
+    mode = 'ok'
+    byAction(tree, 'memories-retry')[0].props.onClick()
+    await mounted.harness.settle(8)
+    tree = mounted.harness.rerender()
+    assert.equal(byClass(tree, 'mem-item').length, 1, '重试成功显示一条')
+    mode = 'fail-refresh'
+    // 页头刷新触发二次拉取失败:旧行仍在 + 就地提示旧数据
+    byAction(tree, 'header-refresh')[0].props.onClick()
+    await mounted.harness.settle(10)
+    tree = mounted.harness.rerender()
+    assert.equal(byClass(tree, 'mem-item').length, 1, '刷新失败不清空旧结果')
+    assert.ok(collectText(tree).includes('memListStale'))
+    assert.ok(textOf(byClass(tree, 'mem-item')[0]).includes('发布前先读设计合同'))
+    // 空池态:筛选无结果
+    mode = 'empty'
+    byAction(tree, 'memories-retry')[0].props.onClick()
+    await mounted.harness.settle(8)
+    tree = mounted.harness.rerender()
+    assert.ok(collectText(tree).includes('memPoolEmptyTitle'), '无筛选的空列表说明池子为空')
+    collectByProp(tree, 'data-filter-status').find((n) => n.props['data-filter-status'] === 'archived').props.onClick()
+    await mounted.harness.settle(8)
+    tree = mounted.harness.rerender()
+    assert.ok(collectText(tree).includes('memNoFilterTitle'), '筛选后为空提示放宽条件')
+  } finally {
+    mounted.harness.unmount()
+    mounted.restore()
+  }
+})
+
+test('记忆:长期记忆加载更多按 rows.length 带 offset 追加;失败保留已有行并可重试', async () => {
+  const rows = [eventRow, pendingRow]
+  const third = { ...eventRow, id: 'm_third', content: '第三页载入的一条' }
+  let mode = 'first'
+  const mounted = await openMemories({
+    list: (body) => {
+      if (body.offset === 0) return { ok: true, rows, total: 3, facets: facetsOf(rows) }
+      if (mode === 'fail-more') return new Error('下一页读取失败')
+      return { ok: true, rows: [third], total: 3, facets: facetsOf(rows) }
+    },
+  })
+  try {
+    let tree = mounted.tree
+    assert.deepEqual(byAction(tree, 'memories-load-more').map((n) => n.props['data-action']), ['memories-load-more'])
+    mode = 'fail-more'
+    byAction(tree, 'memories-load-more')[0].props.onClick()
+    await mounted.harness.settle(8)
+    tree = mounted.harness.rerender()
+    let listCalls = mounted.calls.filter((c) => c.action === 'list')
+    assert.equal(listCalls.at(-1).body.offset, 2, '下一页 offset 是当前已加载行数')
+    assert.equal(listCalls.at(-1).body.scope, 'memory')
+    assert.equal(byClass(tree, 'mem-item').length, 2, '加载更多失败保留已有两行')
+    assert.ok(textOf(tree).includes('memHotLoadMoreFailed'), '失败提示在分页区域可见')
+    assert.equal(byAction(tree, 'memories-load-more').length, 1, '仍可再次加载更多')
+    mode = 'ok'
+    byAction(tree, 'memories-load-more')[0].props.onClick()
+    await mounted.harness.settle(8)
+    tree = mounted.harness.rerender()
+    assert.deepEqual(collectByProp(tree, 'data-memory-id').map((n) => n.props['data-memory-id']), ['m_event', 'm_pending', 'm_third'])
+    assert.ok(textOf(tree).includes('第三页载入的一条'))
+    assert.equal(byAction(tree, 'memories-load-more').length, 0, '达到 total 后不再给加载更多')
+    assert.equal(textOf(tree).includes('memHotLoadMoreFailed'), false, '重试成功清掉分页错误')
+    listCalls = mounted.calls.filter((c) => c.action === 'list')
+    assert.deepEqual(listCalls.map((c) => c.body.offset), [0, 2, 2])
+  } finally {
+    mounted.harness.unmount()
+    mounted.restore()
+  }
+})
+
+test('记忆:详情主从、来源/证据/技术折叠、复制、可访问性;写操作后刷新详情+列表+共享总览;失败只在详情就地显示', async () => {
+  const state = {
+    rows: [{ ...eventRow }, { ...pendingRow }, { ...pendingRow, id: 'm_pending_2', content: '另一条暂存待确认' }],
+    detailFails: false,
+    actionFails: false,
+    fullDetail: {
+      ...eventRow,
       evidence: [
-        { ts: '2026-11-06T09:00:00.000Z', weight: 1, kind: 'reinforce' },
-        { ts: '2026-11-06T10:00:00.000Z', weight: 0.5, kind: 'challenge' },
+        { at: new Date(now - 3000000).toISOString(), kind: 'reinforce', weight: 1.2 },
+        { at: new Date(now - 2800000).toISOString(), kind: 'challenge', weight: 0.4 },
       ],
       filePaths: ['src/app.js'],
-      confidence: 0.9,
       chunkCount: 2,
     },
   }
-  const mounted = await openMemories({ detail: detailPayload })
-  try {
-    let tree = mounted.harness.rerender()
-    const row = collectByProp(tree, 'data-memory').find((node) => node.props['data-memory'] === 'm_beta')
-    row.props.onClick()
-    await mounted.harness.tick()
-    await mounted.harness.settle(3)
-    tree = mounted.harness.rerender()
-    const detailCalls = mounted.calls.filter((call) => call.action === 'detail')
-    assert.deepEqual(detailCalls[0].body, { action: 'detail', id: 'm_beta' })
-    const texts = collectText(tree)
-    assert.ok(texts.includes('memDetailTitle'), '详情标题')
-    assert.ok(texts.includes('memFieldId'), '字段网格')
-    assert.ok(texts.includes('memEvidenceTitle'), '证据时间线')
-    assert.ok(texts.includes('memEvidenceReinforce') && texts.includes('memEvidenceChallenge'), '两类证据都在')
-    assert.ok(texts.includes('src/app.js'), '文件锚展示')
-    // §16.3.1:详情里的 temporal / validUntil 字段已删除,不再渲染空行。
-    assert.equal(texts.includes('memFieldTemporal'), false, '时间语义字段已删除')
-    assert.equal(texts.includes('memFieldValidUntil'), false, '有效期字段已删除')
-
-    // 返回列表
-    const back = findByText(tree, '← memBack').pop() ?? collectByProp(tree, 'className').find((node) => node.props.className === 'mem-back')
-    back.props.onClick()
-    tree = mounted.harness.rerender()
-    assert.ok(collectText(tree).includes('memTitle'), '回到列表')
-  } finally {
-    await new Promise((resolve) => setTimeout(resolve, 300))
-    mounted.restore()
-  }
-})
-
-test('记忆:暂存行「拒绝」调 api reject,成功后关闭详情并刷新列表', async () => {
-  const mounted = await openMemories({ reject: { ok: true, row: { ...rows[1], status: 'archived' } } })
-  try {
-    let tree = mounted.harness.rerender()
-    const row = collectByProp(tree, 'data-memory').find((node) => node.props['data-memory'] === 'm_beta')
-    row.props.onClick()
-    await mounted.harness.tick()
-    await mounted.harness.settle(3)
-    tree = mounted.harness.rerender()
-    const reject = findByText(tree, 'memReject').pop()
-    assert.ok(reject !== undefined, '暂存行有拒绝按钮')
-    const listBefore = mounted.calls.filter((call) => call.action === 'list').length
-    reject.props.onClick({ stopPropagation() {} })
-    await mounted.harness.tick()
-    await mounted.harness.settle(3)
-    assert.deepEqual(mounted.calls.filter((call) => call.action === 'reject')[0].body, { action: 'reject', id: 'm_beta' })
-    assert.equal(mounted.calls.filter((call) => call.action === 'list').length > listBefore, true, '操作成功后刷新列表')
-  } finally {
-    await new Promise((resolve) => setTimeout(resolve, 300))
-    mounted.restore()
-  }
-})
-
-test('记忆:三态空态(池空 / 搜索无结果 / 筛选无记忆)', async () => {
-  const emptyFacets = { status: { active: 0, staged: 0, archived: 0 }, kinds: { event: 0, pending: 0, rule: 0, soul: 0 }, workspaces: [] }
-  // ① 池空
-  const poolEmpty = await openMemories({ list: { ok: true, total: 0, rows: [], facets: emptyFacets } })
-  try {
-    let tree = poolEmpty.harness.rerender()
-    assert.ok(collectText(tree).includes('memPoolEmptyTitle'), '池空文案')
-    await poolEmpty.restore()
-  } finally {
-    await new Promise((resolve) => setTimeout(resolve, 300))
-  }
-  // ② 搜索无结果(池子有数据,facets 合计 0 也可以)
-  const searchEmpty = await mountMemoryPage({
-    payloads: { overview, list: (body) => (body.query === undefined ? listPayload(body) : { ok: true, total: 0, rows: [], facets: emptyFacets }) },
-  })
-  try {
-    await clickTab(searchEmpty.harness, searchEmpty.tree, 'memories')
-    let tree = searchEmpty.harness.rerender()
-    const input = collectByProp(tree, 'className').find((node) => node.props.className === 'mem-search-input')
-    input.props.onChange({ target: { value: '不存在' } })
-    await new Promise((resolve) => setTimeout(resolve, 280))
-    await searchEmpty.harness.tick()
-    await searchEmpty.harness.settle(3)
-    tree = searchEmpty.harness.rerender()
-    assert.ok(collectText(tree).includes('memNoSearchTitle'), '搜索无结果文案')
-  } finally {
-    await new Promise((resolve) => setTimeout(resolve, 300))
-    await searchEmpty.restore()
-  }
-  // ③ 筛选无记忆
-  const filterEmpty = await mountMemoryPage({
-    payloads: { overview, list: (body) => (body.status === undefined ? listPayload(body) : { ok: true, total: 0, rows: [], facets }) },
-  })
-  try {
-    await clickTab(filterEmpty.harness, filterEmpty.tree, 'memories')
-    let tree = filterEmpty.harness.rerender()
-    collectByProp(tree, 'data-filter-status').find((node) => node.props['data-filter-status'] === 'archived').props.onClick()
-    await filterEmpty.harness.tick()
-    await filterEmpty.harness.settle(3)
-    tree = filterEmpty.harness.rerender()
-    assert.ok(collectText(tree).includes('memNoFilterTitle'), '筛选无记忆文案')
-  } finally {
-    await new Promise((resolve) => setTimeout(resolve, 300))
-    await filterEmpty.restore()
-  }
-})
-
-test('记忆:列表失败显示错误横幅,重试后恢复', async () => {
-  let attempts = 0
-  const mounted = await mountMemoryPage({
-    payloads: {
-      overview,
-      list: (body) => {
-        attempts += 1
-        if (attempts === 1) return new Error('list boom')
-        return listPayload(body)
-      },
-    },
-  })
-  try {
-    await clickTab(mounted.harness, mounted.tree, 'memories')
-    let tree = mounted.harness.rerender()
-    assert.ok(collectText(tree).some((text) => text === 'list boom'), '错误原因如实展示')
-    const retry = findByText(tree, 'commonRetry').pop()
-    retry.props.onClick()
-    await mounted.harness.tick()
-    await mounted.harness.settle(3)
-    tree = mounted.harness.rerender()
-    assert.ok(collectText(tree).some((text) => text.includes('pnpm')), '恢复后列出记忆')
-  } finally {
-    await new Promise((resolve) => setTimeout(resolve, 300))
-    mounted.restore()
-  }
-})
-
-test('记忆:加载更多带 offset 并追加行', async () => {
-  const many = Array.from({ length: 60 }, (_, index) => ({
-    ...rows[0],
-    id: `m_${index}`,
-    content: `memory ${index}`,
-    status: 'active',
-  }))
-  const mounted = await mountMemoryPage({
-    payloads: {
-      overview,
-      list: (body) => {
-        const offset = body.offset ?? 0
-        return { ok: true, total: 60, rows: many.slice(offset, offset + 50), facets }
-      },
-    },
-  })
-  try {
-    await clickTab(mounted.harness, mounted.tree, 'memories')
-    let tree = mounted.harness.rerender()
-    assert.equal(collectByProp(tree, 'data-memory').length, 50, '首屏 50 条')
-    const more = collectByProp(tree, 'className').find((node) => String(node.props.className).includes('mem-load-more'))
-    assert.ok(more !== undefined, '有加载更多按钮')
-    more.props.onClick()
-    await mounted.harness.tick()
-    await mounted.harness.settle(3)
-    tree = mounted.harness.rerender()
-    assert.equal(collectByProp(tree, 'data-memory').length, 60, '追加后 60 条')
-    assert.equal(mounted.calls.filter((call) => call.action === 'list').pop().body.offset, 50)
-  } finally {
-    await new Promise((resolve) => setTimeout(resolve, 300))
-    mounted.restore()
-  }
-})
-
-test('记忆:详情可停用/恢复/改敏感标记,操作后留在详情并刷新(R1a)', async () => {
-  const base = { ...rows[0], sessionId: 'sess-a', sourceRange: { startSeq: 0, endSeq: 3 }, sourceExpandable: true };
-  let archived = false;
-  let sensitive = false;
-  const payloads = {
-    detail: () => ({ ok: true, row: { ...base, status: archived ? 'archived' : 'active', sensitive } }),
-    archive: () => { archived = true; return { ok: true, row: { ...base, status: 'archived' } }; },
-    restore: () => { archived = false; return { ok: true, row: { ...base, status: 'active' } }; },
-    sensitive: (body) => { sensitive = body.sensitive === true; return { ok: true, row: { ...base, sensitive } }; },
-  };
-  const mounted = await openMemories(payloads);
-  try {
-    let tree = mounted.harness.rerender();
-    collectByProp(tree, 'data-memory').find((node) => node.props['data-memory'] === 'm_alpha').props.onClick();
-    await mounted.harness.tick();
-    await mounted.harness.settle(3);
-
-    // 停用:调 archive,成功后留在详情并重新拉 detail
-    tree = mounted.harness.rerender();
-    const archive = collectByProp(tree, 'data-action').find((node) => node.props['data-action'] === 'memory-archive');
-    assert.ok(archive !== undefined, '活跃记忆有「停用」按钮');
-    archive.props.onClick();
-    await mounted.harness.tick();
-    await mounted.harness.settle(3);
-    assert.deepEqual(mounted.calls.filter((call) => call.action === 'archive')[0].body, { action: 'archive', id: 'm_alpha' });
-    assert.ok(mounted.calls.filter((call) => call.action === 'detail').length >= 2, '操作后刷新详情');
-    tree = mounted.harness.rerender();
-    assert.ok(collectByProp(tree, 'data-action').some((node) => node.props['data-action'] === 'memory-restore'), '归档后出现「恢复」');
-
-    // 恢复
-    collectByProp(tree, 'data-action').find((node) => node.props['data-action'] === 'memory-restore').props.onClick();
-    await mounted.harness.tick();
-    await mounted.harness.settle(3);
-    assert.deepEqual(mounted.calls.filter((call) => call.action === 'restore')[0].body, { action: 'restore', id: 'm_alpha' });
-    tree = mounted.harness.rerender();
-    assert.ok(collectByProp(tree, 'data-action').some((node) => node.props['data-action'] === 'memory-archive'), '恢复后又能停用');
-
-    // 改敏感标记(标为敏感 → 按钮变「标为不敏感」)
-    collectByProp(tree, 'data-action').find((node) => node.props['data-action'] === 'memory-sensitive').props.onClick();
-    await mounted.harness.tick();
-    await mounted.harness.settle(3);
-    assert.deepEqual(mounted.calls.filter((call) => call.action === 'sensitive')[0].body, { action: 'sensitive', id: 'm_alpha', sensitive: true });
-    tree = mounted.harness.rerender();
-    assert.ok(collectText(tree).includes('memUnmarkSensitive'), '已标敏感 → 按钮改成「标为不敏感」');
-  } finally {
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    mounted.restore();
-  }
-});
-
-test('记忆:彻底隐藏要二次确认,隐藏后按钮收起并标已屏蔽(R1a)', async () => {
-  const base = { ...rows[0], sessionId: 'sess-a', sourceRange: { startSeq: 0, endSeq: 3 }, sourceExpandable: true };
-  let hidden = false;
-  const payloads = {
-    detail: () => ({ ok: true, row: { ...base, status: hidden ? 'archived' : 'active', hidden } }),
-    hide: () => { hidden = true; return { ok: true, hidden: true, row: { ...base, status: 'archived', hidden: true } }; },
-  };
-  const mounted = await openMemories(payloads);
-  try {
-    let tree = mounted.harness.rerender();
-    collectByProp(tree, 'data-memory').find((node) => node.props['data-memory'] === 'm_alpha').props.onClick();
-    await mounted.harness.tick();
-    await mounted.harness.settle(3);
-    tree = mounted.harness.rerender();
-
-    const hide = collectByProp(tree, 'data-action').find((node) => node.props['data-action'] === 'memory-hide');
-    assert.ok(hide !== undefined, '有「彻底隐藏」按钮');
-    hide.props.onClick();
-    await mounted.harness.tick();
-    await mounted.harness.settle(2);
-    assert.equal(mounted.calls.filter((call) => call.action === 'hide').length, 0, '第一次点击只进入确认态,不直接执行');
-    tree = mounted.harness.rerender();
-    const confirm = collectByProp(tree, 'data-action').find((node) => node.props['data-action'] === 'memory-hide');
-    assert.equal(collectText(confirm).join(''), 'memHideConfirm', '按钮文案变成"再点一次确认"');
-    confirm.props.onClick();
-    await mounted.harness.tick();
-    await mounted.harness.settle(3);
-    assert.deepEqual(mounted.calls.filter((call) => call.action === 'hide')[0].body, { action: 'hide', id: 'm_alpha' });
-
-    tree = mounted.harness.rerender();
-    assert.ok(collectText(tree).includes('memBadgeHidden'), '详情标出已屏蔽');
-    const actions = collectByProp(tree, 'data-action').map((node) => node.props['data-action']);
-    assert.ok(!actions.includes('memory-archive') && !actions.includes('memory-sensitive') && !actions.includes('memory-hide'), '隐藏后不再给这些操作');
-  } finally {
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    mounted.restore();
-  }
-});
-
-test('记忆:展开来源轮次成功显示原文,失败如实提示(R1a)', async () => {
-  const detailRow = { ...rows[0], sessionId: 'sess-a', sourceRange: { startSeq: 0, endSeq: 3 }, sourceExpandable: true };
-  const mounted = await openMemories({
-    detail: { ok: true, row: detailRow },
-    expandSource: { ok: true, sessionId: 'sess-a', sourceRange: { startSeq: 0, endSeq: 3 }, text: '[用户] 我们用 pnpm 管理依赖\n[助手] 好的' },
-  });
-  try {
-    let tree = mounted.harness.rerender();
-    collectByProp(tree, 'data-memory').find((node) => node.props['data-memory'] === 'm_alpha').props.onClick();
-    await mounted.harness.tick();
-    await mounted.harness.settle(3);
-    tree = mounted.harness.rerender();
-    const expand = collectByProp(tree, 'data-action').find((node) => node.props['data-action'] === 'memory-expand');
-    assert.ok(expand !== undefined, '有「展开来源轮次」按钮');
-    expand.props.onClick();
-    await mounted.harness.tick();
-    await mounted.harness.settle(3);
-    assert.deepEqual(mounted.calls.filter((call) => call.action === 'expandSource')[0].body, { action: 'expandSource', id: 'm_alpha' });
-    tree = mounted.harness.rerender();
-    assert.ok(collectText(tree).some((text) => text.includes('我们用 pnpm 管理依赖')), '原文展示出来');
-    assert.ok(collectText(tree).includes('memExpandedHint'), '提示"旧内容,以当前为准"');
-
-    // 失败:如实提示读不回来
-    const failing = await openMemories({
-      detail: { ok: true, row: detailRow },
-      expandSource: { ok: false, error: '来源区间读不回来' },
-    });
-    try {
-      let failedTree = failing.harness.rerender();
-      collectByProp(failedTree, 'data-memory').find((node) => node.props['data-memory'] === 'm_alpha').props.onClick();
-      await failing.harness.tick();
-      await failing.harness.settle(3);
-      failedTree = failing.harness.rerender();
-      collectByProp(failedTree, 'data-action').find((node) => node.props['data-action'] === 'memory-expand').props.onClick();
-      await failing.harness.tick();
-      await failing.harness.settle(3);
-      failedTree = failing.harness.rerender();
-      assert.ok(collectText(failedTree).some((text) => text.includes('来源区间读不回来')), '失败原因如实展示');
-    } finally {
-      await new Promise((resolve) => setTimeout(resolve, 300));
-      failing.restore();
-    }
-  } finally {
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    mounted.restore();
-  }
-});
-
-test('记忆:热缓冲条目详情只读,可展开来源轮次(R1a)', async () => {
-  const hotRow = {
-    id: 'hb_aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
-    content: '[用户] 一段还没消化的原文',
-    kind: 'hot',
-    status: 'hot',
-    hidden: false,
-    readOnly: true,
-    sessionId: 'sess-a',
-    sourceRange: { startSeq: 0, endSeq: 3 },
-    sourceExpandable: true,
-    workspaceId: 'ws-a',
-    workspaceLabel: 'proj-a',
-    createdAt: '2026-11-05T08:00:00.000Z',
-  };
-  const mounted = await openMemories({
-    list: { ok: true, total: 1, rows: [hotRow], facets },
-    detail: { ok: true, row: hotRow },
-  });
-  try {
-    let tree = mounted.harness.rerender();
-    collectByProp(tree, 'data-memory').find((node) => node.props['data-memory'] === hotRow.id).props.onClick();
-    await mounted.harness.tick();
-    await mounted.harness.settle(3);
-    tree = mounted.harness.rerender();
-    const texts = collectText(tree);
-    assert.ok(texts.includes('memBadgeHot'), '详情标出热缓冲状态');
-    assert.ok(texts.includes('memReadOnlyHint'), '说明只读');
-    const actions = collectByProp(tree, 'data-action').map((node) => node.props['data-action']);
-    assert.ok(!actions.includes('memory-archive') && !actions.includes('memory-hide'), '热缓冲不给停用/隐藏');
-    assert.ok(actions.includes('memory-expand'), '但仍可展开来源轮次');
-  } finally {
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    mounted.restore();
-  }
-});
-
-test('记忆:详情里「复制 ID」写入剪贴板并给反馈', async () => {
   let clipped = ''
-  Object.defineProperty(globalThis, 'navigator', {
-    configurable: true,
-    value: { clipboard: { writeText: async (value) => { clipped = value } } },
-  })
-  const mounted = await openMemories({ detail: { ok: true, row: { ...rows[0], evidence: [], chunkCount: 0 } } })
-  try {
-    let tree = mounted.harness.rerender()
-    collectByProp(tree, 'data-memory').find((node) => node.props['data-memory'] === 'm_alpha').props.onClick()
-    await mounted.harness.tick()
-    await mounted.harness.settle(3)
-    tree = mounted.harness.rerender()
-    const copy = findByText(tree, 'memCopyId').pop()
-    copy.props.onClick()
-    await mounted.harness.settle(2)
-    tree = mounted.harness.rerender()
-    assert.equal(clipped, 'm_alpha', '复制的是该条记忆 id')
-    assert.ok(collectText(tree).includes('memCopied'), '按钮反馈「已复制」')
-  } finally {
-    await new Promise((resolve) => setTimeout(resolve, 300))
-    mounted.restore()
-  }
-})
-
-test('记忆:语义模式 + 空搜索框一个请求都不发,只显示提示(不退回字面列表)', async () => {
-  // 空词走字面列表有两个别扭:筛选按钮灰着却仍按已选值生效;拉回来的字面结果容易被
-  // 读成"语义搜到的"。空词就是没得搜——不发请求,也不显示"没有匹配"。
-  const mounted = await openMemories()
-  try {
-    let tree = mounted.harness.rerender()
-    const toggle = collectByProp(tree, 'data-semantic-toggle')[0]
-    assert.ok(toggle, '搜索框旁应有语义开关')
-    toggle.props.onClick()
-    await mounted.harness.tick()
-    await mounted.harness.settle(4)
-    tree = mounted.harness.rerender()
-    const afterToggle = mounted.calls.length
-    const listCalls = mounted.calls.filter((call) => call.action === 'list')
-    const searchCalls = mounted.calls.filter((call) => call.action === 'search')
-    assert.equal(searchCalls.length, 0, '空词不调语义接口')
-    const texts = collectText(tree)
-    assert.ok(texts.includes('memSemanticIdleHint'), '显示"需要关键词"的提示')
-    assert.ok(texts.includes('memSemanticIdleEmptyTitle'), '空态换成"输入关键词开始语义搜索"')
-    assert.ok(!texts.includes('memNoFilterTitle'), '不能显示"筛选无结果"——那会被读成搜过了')
-    assert.equal(mounted.calls.length, afterToggle, '切到语义模式后没有新增请求')
-    assert.ok(listCalls.length >= 1, '切模式前的那次列表请求仍在,只是空词后不再发')
-  } finally {
-    await new Promise((resolve) => setTimeout(resolve, 300))
-    mounted.restore()
-  }
-})
-
-test('记忆:语义整条路不可用 → 横幅用服务端理由原文,且不出现"语义命中"徽章(T5)', async () => {
-  // 服务端在两种情况下都会回 matchedBy:'literal':语义跑了没命中(semanticAvailable:true)、
-  // 语义根本没跑(semanticAvailable:false,可带 semanticBlockedReason)。界面必须按后者换成
-  // "不可用"横幅并**原样带上服务端理由**,不能统一说成"语义没有找到匹配"——那会让用户
-  // 以为再换个说法就能搜到,而实际上这条路根本没通。
-  const REASON = '配了隐私工作区时,记忆页语义搜索不外发;请配内置推理,或到具体工作区的召回页使用'
-  const mounted = await mountMemoryPage({
-    payloads: {
-      overview,
-      list: listPayload,
-      search: {
-        ok: true,
-        matchedBy: 'literal',
-        semanticAvailable: false,
-        semanticBlocked: true,
-        semanticBlockedReason: REASON,
-        rows: [{ ...rows[0], score: 1 }],
-      },
-    },
-    // 只把带 reason 的那条文案展开:这样断言的是"服务端理由原文真的进了渲染树",
-    // 而不是只证明某个 i18n key 被调用过。
-    t: (key, vars) => (typeof vars?.reason === 'string' ? `${key}:${vars.reason}` : key),
-  })
-  try {
-    await clickTab(mounted.harness, mounted.tree, 'memories')
-    let tree = mounted.harness.rerender()
-    const toggle = collectByProp(tree, 'data-semantic-toggle')[0]
-    assert.ok(toggle, '搜索框旁应有语义开关')
-    toggle.props.onClick()
-    await mounted.harness.tick()
-    tree = mounted.harness.rerender()
-    const input = collectByProp(tree, 'className').find((node) => node.props.className === 'mem-search-input')
-    input.props.onChange({ target: { value: 'pnpm' } })
-    await new Promise((resolve) => setTimeout(resolve, 280)) // 搜索防抖窗口
-    await mounted.harness.tick()
-    await mounted.harness.settle(4)
-
-    tree = mounted.harness.rerender()
-    const searchCalls = mounted.calls.filter((call) => call.action === 'search')
-    assert.equal(searchCalls.length, 1, '语义模式下输词只发一次 search')
-    assert.equal(searchCalls[0].body.query, 'pnpm')
-    const texts = collectText(tree)
-    assert.ok(
-      texts.some((text) => text === `memSemanticUnavailable:${REASON}`),
-      `横幅要带上服务端给的理由原文,实际:${JSON.stringify(texts)}`,
-    )
-    assert.equal(texts.includes('memSemanticHits'), false, '整条路不可用时不能出现"语义命中"徽章')
-    assert.equal(texts.includes('memSemanticFallback'), false, '"没命中"与"不可用"是两种结果,不能混用文案')
-    assert.ok(texts.some((text) => text.includes('pnpm')), '字面兜底结果照常展示')
-  } finally {
-    await new Promise((resolve) => setTimeout(resolve, 300))
-    mounted.restore()
-  }
-})
-
-// ── 复审 P2:界面问题回归 ───────────────────────────────────────────────────
-
-const activeDetail = () => ({ ok: true, row: { ...rows[0], status: 'active', hidden: false, sourceExpandable: false } })
-
-/** 打开 m_alpha 详情并返回当前树。 */
-async function openDetailTree(mounted) {
-  let tree = mounted.harness.rerender()
-  collectByProp(tree, 'data-memory').find((node) => node.props['data-memory'] === 'm_alpha').props.onClick()
-  await mounted.harness.tick()
-  await mounted.harness.settle(3)
-  return mounted.harness.rerender()
-}
-
-test('记忆:彻底隐藏确认态写清"不可恢复 + 原文仍在会话日志",可取消;点别处 / Esc 解除', async () => {
-  const mounted = await openMemories({ detail: activeDetail() })
+  const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
   const previousDocument = Object.getOwnPropertyDescriptor(globalThis, 'document')
   const keyListeners = new Set()
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { clipboard: { writeText: async (v) => { clipped = v } } } })
   Object.defineProperty(globalThis, 'document', {
     configurable: true,
     value: {
       addEventListener: (type, fn) => { if (type === 'keydown') keyListeners.add(fn) },
       removeEventListener: (type, fn) => { if (type === 'keydown') keyListeners.delete(fn) },
+      querySelector: () => null,
+      createElement: () => ({ dataset: {} }),
+      head: { appendChild: () => {} },
     },
   })
+  const mounted = await openMemories({
+    list: () => listPayload(state.rows),
+    detail: (body) => {
+      if (state.detailFails) return new Error('详情读取失败')
+      const base = state.rows.find((r) => r.id === body.id) ?? state.fullDetail
+      return { ok: true, row: { ...(body.id === 'm_event' ? state.fullDetail : base), ...(state.rows.find((r) => r.id === body.id) ?? {}) } }
+    },
+    archive: (body) => {
+      if (state.actionFails) return { ok: false, error: '归档被拒绝：仍然需要', code: 'archive-denied' }
+      const row = state.rows.find((r) => r.id === body.id); row.status = 'archived'
+      return { ok: true }
+    },
+    restore: (body) => { state.rows.find((r) => r.id === body.id).status = 'active'; return { ok: true } },
+    confirm: (body) => { state.rows.find((r) => r.id === body.id).status = 'active'; return { ok: true } },
+    sensitive: (body) => {
+      if (state.actionFails) return new Error('标记失败：网络中断')
+      const row = state.rows.find((r) => r.id === body.id); row.sensitive = body.sensitive
+      return { ok: true }
+    },
+    hide: (body) => { state.rows = state.rows.filter((r) => r.id !== body.id); return { ok: true } },
+    reject: (body) => { const row = state.rows.find((r) => r.id === body.id); row.status = 'archived'; return { ok: true } },
+    expandSource: { ok: true, text: '原始会话里的一段原文' },
+  })
   try {
-    let tree = await openDetailTree(mounted)
-    const hideAction = () => collectByProp(tree, 'data-action').find((node) => node.props['data-action'] === 'memory-hide')
-    const armedTexts = () => collectText(tree)
+    let tree = mounted.tree
+    const beforeOverview = mounted.calls.filter((c) => c.action === 'overview').length
+    byClass(tree, 'mem-item')[0].props.onClick()
+    await mounted.harness.settle(8)
+    tree = mounted.harness.rerender()
+    assert.equal(mounted.calls.filter((c) => c.action === 'detail').at(-1).body.id, 'm_event')
+    assert.ok(byClass(tree, 'mem-detail').length === 1)
+    assert.ok(textOf(byClass(tree, 'mem-detail')).includes('发布前先读设计合同'))
+    const details = collectByProp(tree, 'open') // none should be forced open
+    assert.equal(details.length, 0, '证据/技术细节默认不强制展开')
+    assert.ok(textOf(tree).includes('memEvidenceTitle'))
+    assert.ok(textOf(tree).includes('memTechDetails'))
+    assert.ok(textOf(tree).includes('memSourceTitle'))
+    const evidenceTexts = collectText(tree).map(String)
+    assert.ok(evidenceTexts.includes('memEvidenceReinforce') && evidenceTexts.includes('memEvidenceChallenge'), '已知证据 kind 翻译成词典标签')
+    assert.equal(evidenceTexts.includes('reinforce') || evidenceTexts.includes('challenge'), false, '不把内部英文枚举原样上屏')
+    assert.ok(evidenceTexts.join(' ').includes('memEvidenceWeight 1.2') && evidenceTexts.join(' ').includes('memEvidenceWeight 0.4'), '证据权重值真实展示')
+    const joinedDetail = evidenceTexts.join(' ')
+    assert.ok(joinedDetail.includes('src/app.js') && joinedDetail.includes('2 memChunks'), '文件锚与 chunk 数可见')
+    // 复制 ID
+    byAction(tree, 'memory-copy-id')[0].props.onClick()
+    await mounted.harness.settle(4)
+    assert.equal(clipped, 'm_event')
+    tree = mounted.harness.rerender()
+    assert.ok(textOf(byAction(tree, 'memory-copy-id')[0]).includes('commonCopied'))
+    // 展开来源成功
+    byAction(tree, 'memory-expand')[0].props.onClick()
+    await mounted.harness.settle(8)
+    tree = mounted.harness.rerender()
+    assert.ok(textOf(tree).includes('原始会话里的一段原文'))
 
-    hideAction().props.onClick()
-    await mounted.harness.tick()
-    await mounted.harness.settle(2)
+    // 归档失败:错误出现在详情内，不在列表顶；按钮恢复可点
+    state.actionFails = true
+    byAction(tree, 'memory-archive')[0].props.onClick()
+    await mounted.harness.settle(8)
     tree = mounted.harness.rerender()
-    assert.equal(mounted.calls.filter((call) => call.action === 'hide').length, 0, '第一次点击只 arm,不发请求')
-    // 旧实现把后果只写在 title 里,可见文本里没有这句话。
-    assert.ok(armedTexts().includes('memHideHint'), '确认态把"不可恢复 / 原文仍在会话日志"写在可见位置')
-    assert.equal(hideAction() === undefined, false, '确认按钮仍在')
-    assert.ok(collectByProp(tree, 'data-action').some((node) => node.props['data-action'] === 'memory-hide-cancel'),
-      '确认态必须有「取消」')
+    assert.ok(byClass(tree, 'mem-detail').some((n) => textOf(n).includes('归档被拒绝：仍然需要')), '详情内就地显示失败原因')
+    assert.equal(collectByProp(tree, 'role').some((n) => n.props.role === 'alert' && textOf(n).includes('归档被拒绝')), true)
+    // 不在列表区域重复报错:列表列中没有错误提示节点
+    assert.equal(byClass(tree, 'mem-list-column-error').length, 0)
 
-    // 取消:回到未 arm,不发请求
-    collectByProp(tree, 'data-action').find((node) => node.props['data-action'] === 'memory-hide-cancel').props.onClick()
+    // 归档成功:保持选中并重读详情/列表，并通知共享总览
+    state.actionFails = false
+    byAction(tree, 'memory-archive')[0].props.onClick()
+    await mounted.harness.settle(12)
     tree = mounted.harness.rerender()
-    assert.equal(armedTexts().includes('memHideHint'), false, '取消后确认提示消失')
-    assert.equal(mounted.calls.filter((call) => call.action === 'hide').length, 0, '取消不发请求')
+    const calls = mounted.calls
+    assert.equal(calls.filter((c) => c.action === 'archive').length, 2)
+    assert.ok(calls.filter((c) => c.action === 'detail').length >= 2, '写后重读详情')
+    assert.ok(calls.filter((c) => c.action === 'list').length >= 2, '写后重载列表')
+    assert.equal(calls.filter((c) => c.action === 'overview').length, beforeOverview + 1, '写后失效共享总览')
+    assert.ok(textOf(byClass(tree, 'mem-detail')).includes('memArchived'))
+    assert.ok(byAction(tree, 'memory-restore').length === 1, '归档后给恢复动作')
 
-    // 点别处:详情根节点解除 armed
-    hideAction().props.onClick()
+    // 恢复：真的发 restore，成功后详情回到 active 且归档按钮重新出现
+    byAction(tree, 'memory-restore')[0].props.onClick()
+    await mounted.harness.settle(12)
     tree = mounted.harness.rerender()
-    const detailRoot = collectByProp(tree, 'className').find((node) => node.props.className === 'mem-detail')
-    assert.ok(detailRoot !== undefined, '详情根节点在')
-    assert.equal(typeof detailRoot.props.onClick, 'function', 'armed 时详情根节点负责"点别处解除"')
-    detailRoot.props.onClick()
-    tree = mounted.harness.rerender()
-    assert.equal(armedTexts().includes('memHideHint'), false, '点别处解除确认态')
-    assert.equal(mounted.calls.filter((call) => call.action === 'hide').length, 0, '点别处不执行隐藏')
+    assert.deepEqual(mounted.calls.filter((c) => c.action === 'restore').map((c) => c.body), [{ action: 'restore', id: 'm_event' }])
+    assert.ok(textOf(byClass(tree, 'mem-detail')).includes('memActive'))
+    assert.equal(byAction(tree, 'memory-archive').length, 1)
+    assert.equal(byAction(tree, 'memory-restore').length, 0)
 
-    // Esc:document 上的监听解除 armed(键盘焦点可能不在按钮上)
-    hideAction().props.onClick()
+    // 敏感标记带 boolean
+    byAction(tree, 'memory-sensitive')[0].props.onClick()
+    await mounted.harness.settle(10)
+    assert.deepEqual(mounted.calls.filter((c) => c.action === 'sensitive').at(-1).body, { action: 'sensitive', id: 'm_event', sensitive: true })
+
+    // 暂存项：确认/拒绝与暂存说明
     tree = mounted.harness.rerender()
-    // 迷你渲染器不执行 effect 的 cleanup,所以这里只断言"挂上了 keydown 监听",
-    // 调最后一个注册的;旧实现一个都没有。
-    assert.ok(keyListeners.size >= 1, 'armed 后挂了 keydown 监听')
-    Array.from(keyListeners).at(-1)({ key: 'Escape' })
+    byClass(tree, 'mem-item')[1].props.onClick()
+    await mounted.harness.settle(8)
     tree = mounted.harness.rerender()
-    assert.equal(armedTexts().includes('memHideHint'), false, 'Esc 解除确认态')
-    assert.equal(mounted.calls.filter((call) => call.action === 'hide').length, 0, 'Esc 不执行隐藏')
+    assert.ok(textOf(byClass(tree, 'mem-detail')).includes('memStagedHint'))
+    assert.equal(byAction(tree, 'memory-confirm').length, 1)
+    assert.equal(byAction(tree, 'memory-reject').length, 1)
+    // 确认：真的发 confirm，成功后留在详情并变成 active
+    byAction(tree, 'memory-confirm')[0].props.onClick()
+    await mounted.harness.settle(12)
+    tree = mounted.harness.rerender()
+    assert.deepEqual(mounted.calls.filter((c) => c.action === 'confirm').map((c) => c.body), [{ action: 'confirm', id: 'm_pending' }])
+    assert.ok(textOf(byClass(tree, 'mem-detail')).includes('memActive'))
+    assert.equal(byAction(tree, 'memory-confirm').length, 0)
+    // 第二条暂存：拒绝也真的发 reject，成功后归档
+    byClass(tree, 'mem-item')[2].props.onClick()
+    await mounted.harness.settle(8)
+    tree = mounted.harness.rerender()
+    assert.ok(textOf(byClass(tree, 'mem-detail')).includes('memStagedHint'))
+    byAction(tree, 'memory-reject')[0].props.onClick()
+    await mounted.harness.settle(12)
+    tree = mounted.harness.rerender()
+    assert.deepEqual(mounted.calls.filter((c) => c.action === 'reject').map((c) => c.body), [{ action: 'reject', id: 'm_pending_2' }])
+    assert.ok(textOf(byClass(tree, 'mem-detail')).includes('memArchived'))
+
+    // 彻底隐藏:两步确认、按钮可取消、Esc 解除、确认后关闭详情;不存在普通确认框
+    byClass(tree, 'mem-item')[0].props.onClick()
+    await mounted.harness.settle(8)
+    tree = mounted.harness.rerender()
+    byAction(tree, 'memory-hide')[0].props.onClick()
+    tree = mounted.harness.rerender()
+    assert.equal(mounted.calls.some((c) => c.action === 'hide'), false, '第一下只进入确认态')
+    assert.ok(textOf(tree).includes('memHideHint'))
+    assert.equal(byAction(tree, 'memory-hide-confirm').length, 1)
+    byAction(tree, 'memory-hide-cancel')[0].props.onClick()
+    tree = mounted.harness.rerender()
+    assert.equal(byAction(tree, 'memory-hide-confirm').length, 0)
+    byAction(tree, 'memory-hide')[0].props.onClick()
+    tree = mounted.harness.rerender()
+    assert.equal(keyListeners.size, 1, '进入彻底隐藏确认态才挂 keydown')
+    for (const fn of [...keyListeners]) fn({ key: 'Escape' })
+    tree = mounted.harness.rerender()
+    assert.equal(byAction(tree, 'memory-hide-confirm').length, 0, 'Esc 解除确认态')
+    assert.equal(keyListeners.size, 0, '解除后摘掉 keydown')
+    assert.equal(mounted.calls.some((c) => c.action === 'hide'), false)
+    byAction(tree, 'memory-hide')[0].props.onClick()
+    tree = mounted.harness.rerender()
+    byAction(tree, 'memory-hide-confirm')[0].props.onClick()
+    await mounted.harness.settle(12)
+    tree = mounted.harness.rerender()
+    assert.deepEqual(mounted.calls.filter((c) => c.action === 'hide').map((c) => c.body), [{ action: 'hide', id: 'm_event' }])
+    assert.equal(byClass(tree, 'mem-detail').length, 0, '隐藏成功后回到列表')
+    assert.equal(byClass(tree, 'mem-item').some((n) => n.props['data-memory-id'] === 'm_event'), false)
   } finally {
+    mounted.harness.unmount()
+    mounted.restore()
+    if (previousNavigator === undefined) delete globalThis.navigator
+    else Object.defineProperty(globalThis, 'navigator', previousNavigator)
     if (previousDocument === undefined) delete globalThis.document
     else Object.defineProperty(globalThis, 'document', previousDocument)
-    await new Promise((resolve) => setTimeout(resolve, 300))
-    mounted.restore()
   }
 })
 
-test('记忆:列表请求失败清空旧结果(与语义分支一致,不留上一轮的行)', async () => {
-  let listCalls = 0
-  const mounted = await mountMemoryPage({
-    payloads: {
-      overview,
-      list: (body) => {
-        listCalls += 1
-        return listCalls === 1 ? listPayload(body) : new Error('list boom')
-      },
-    },
-    t: (key, vars) => (vars === undefined ? key : key + JSON.stringify(vars)),
+test('记忆:风险标记与详情加载失败可见,可重试恢复;来源展开失败如实显示', async () => {
+  const risky = { ...eventRow, suspect: true }
+  let fail = true
+  const mounted = await openMemories({
+    list: () => listPayload([risky]),
+    detail: () => (fail ? new Error('读取超时') : { ok: true, row: { ...risky, sourceExpandable: true, evidence: [] } }),
+    expandSource: new Error('来源已被清理'),
   })
   try {
-    await clickTab(mounted.harness, mounted.tree, 'memories')
-    let tree = mounted.harness.rerender()
-    assert.ok(collectText(tree).some((text) => String(text).includes('pnpm')), '首屏有旧结果')
-
-    // 切筛选触发第二轮 list:失败
-    collectByProp(tree, 'data-filter-status').find((node) => node.props['data-filter-status'] === 'staged').props.onClick()
-    await mounted.harness.tick()
-    await mounted.harness.settle(3)
+    let tree = mounted.tree
+    byClass(tree, 'mem-item')[0].props.onClick()
+    await mounted.harness.settle(8)
     tree = mounted.harness.rerender()
-    const texts = collectText(tree)
-    assert.ok(texts.includes('commonError'), '错误横幅照常显示')
-    assert.equal(texts.some((text) => String(text).includes('pnpm')), false, '失败后不得保留上一轮的行')
-    assert.equal(texts.some((text) => String(text).startsWith('memCount')), false, '失败后不再显示旧总数')
+    assert.ok(textOf(byClass(tree, 'mem-detail')).includes('读取超时'), '详情加载失败在详情栏显示')
+    assert.equal(byAction(tree, 'memory-detail-retry').length, 1)
+    fail = false
+    byAction(tree, 'memory-detail-retry')[0].props.onClick()
+    await mounted.harness.settle(8)
+    tree = mounted.harness.rerender()
+    const detailNode = byClass(tree, 'mem-detail')[0]
+    const joined = textOf(detailNode)
+    assert.ok(joined.includes('读取超时') === false, '重试成功清掉加载错误')
+    assert.ok(joined.includes('memRiskSuspect'), '风险徽章可见')
+    assert.ok(joined.includes('memSuspectTitle') && joined.includes('memSuspectHint'), '风险解释正文可见')
+    byAction(tree, 'memory-expand')[0].props.onClick()
+    await mounted.harness.settle(8)
+    tree = mounted.harness.rerender()
+    assert.ok(textOf(tree).includes('来源已被清理'), '来源展开失败就地显示')
+    assert.ok(textOf(tree).includes('memExpandedError'))
   } finally {
-    await new Promise((resolve) => setTimeout(resolve, 300))
+    mounted.harness.unmount()
     mounted.restore()
   }
 })
 
-test('记忆:敏感徽章走词典(不再直接打印内部枚举 sensitive)', async () => {
-  const mounted = await openMemories()
+test('记忆:刚说过的话只读列表;未切换不请求;筛选带 query/workspaceId/since;点开只读详情;加载更多追加', async () => {
+  const hotRows = Array.from({ length: 25 }, (_, i) => ({
+    id: `hb_${i}`, excerpt: i === 3 ? '关于预算的原文摘录' : `刚刚说过的原文 ${i}`, workspaceId: 'ws1', workspaceLabel: 'dsh-memory',
+    sessionId: 's1', turn: i + 1, createdAt: new Date(now - i * 60000).toISOString(), digested: i % 2 === 0, sensitive: i === 0,
+  }))
+  const mounted = await openMemories({
+    hotList: (body) => {
+      let pool = hotRows
+      if (body.query) pool = pool.filter((r) => r.excerpt.includes(body.query))
+      if (body.workspaceId) pool = pool.filter((r) => r.workspaceId === body.workspaceId)
+      const offset = Number(body.offset) || 0
+      const limit = Number(body.limit) || 20
+      return { ok: true, total: pool.length, rows: pool.slice(offset, offset + limit) }
+    },
+    detail: (body) => ({ ok: true, row: { ...hotRows.find((r) => r.id === body.id), content: '这是热缓冲里的完整原文，只读。', kind: 'hot', readOnly: true, sourceExpandable: true } }),
+    expandSource: { ok: true, text: '热缓冲的来源轮次原文' },
+  })
   try {
-    const texts = collectText(mounted.harness.rerender())
-    assert.ok(texts.includes('memBadgeSensitive'), '敏感徽章走 t("memBadgeSensitive")')
-    assert.equal(texts.includes('sensitive'), false, '不得再出现内部枚举原文')
+    let tree = mounted.tree
+    assert.equal(mounted.calls.some((c) => c.action === 'hotList'), false, '默认长期视图不拉热缓冲')
+    collectByProp(tree, 'data-mem-view').find((n) => n.props['data-mem-view'] === 'hot').props.onClick()
+    await mounted.harness.settle(8)
+    tree = mounted.harness.rerender()
+    let hotCalls = mounted.calls.filter((c) => c.action === 'hotList')
+    assert.equal(hotCalls.length, 1)
+    assert.deepEqual(hotCalls[0].body, { action: 'hotList', limit: 20, offset: 0 })
+    let hotItems = collectByProp(tree, 'data-hot-id')
+    assert.equal(hotItems.length, 20)
+    assert.equal(hotItems[0].props['data-hot-id'], 'hb_0')
+    assert.ok(textOf(hotItems[0]).includes('memBadgeHot') && textOf(hotItems[0]).includes('memHotDigested'))
+    assert.ok(textOf(hotItems[1]).includes('memHotUndigested'))
+    assert.ok(textOf(hotItems[0]).includes('memBadgeSensitive'))
+    assert.equal(byAction(tree, 'hot-load-more').length, 1)
+    // 加载更多 offset=20 并追加
+    byAction(tree, 'hot-load-more')[0].props.onClick()
+    await mounted.harness.settle(8)
+    tree = mounted.harness.rerender()
+    hotCalls = mounted.calls.filter((c) => c.action === 'hotList')
+    assert.equal(hotCalls.at(-1).body.offset, 20)
+    assert.equal(collectByProp(tree, 'data-hot-id').length, 25, '追加到 25 条')
+
+    // 点开详情:只读、正文、没有任何写按钮
+    collectByProp(tree, 'data-hot-id').find((n) => n.props['data-hot-id'] === 'hb_3').props.onClick()
+    await mounted.harness.settle(8)
+    tree = mounted.harness.rerender()
+    const detail = byClass(tree, 'mem-detail')[0]
+    assert.ok(textOf(detail).includes('这是热缓冲里的完整原文，只读。'))
+    assert.ok(textOf(detail).includes('memHotReadOnly'))
+    assert.equal(collectByProp(detail, 'data-action').some((n) => ['memory-hide', 'memory-archive', 'memory-restore', 'memory-sensitive', 'memory-confirm', 'memory-reject'].includes(n.props['data-action'])), false, '热缓冲只读，无写按钮')
+    // 只读不等于不能回看来源：来源轮次仍可展开，且只发只读 expandSource
+    assert.equal(byAction(detail, 'memory-expand').length, 1)
+    byAction(detail, 'memory-expand')[0].props.onClick()
+    await mounted.harness.settle(8)
+    tree = mounted.harness.rerender()
+    assert.deepEqual(mounted.calls.filter((c) => c.action === 'expandSource').map((c) => c.body), [{ action: 'expandSource', id: 'hb_3' }])
+    assert.ok(textOf(byClass(tree, 'mem-detail')[0]).includes('热缓冲的来源轮次原文'))
+
+    // 返回列表后改筛选:query 防抖 200ms,range 映射 since,workspaceId 原样
+    byAction(tree, 'memory-back')[0].props.onClick()
+    tree = mounted.harness.rerender()
+    byClass(tree, 'mem-search-input')[0].props.onChange({ target: { value: '预算' } })
+    await sleep(240)
+    await mounted.harness.settle(8)
+    tree = mounted.harness.rerender()
+    hotCalls = mounted.calls.filter((c) => c.action === 'hotList')
+    assert.equal(hotCalls.at(-1).body.query, '预算')
+    assert.equal(collectByProp(tree, 'data-hot-id').length, 1)
+    assert.ok(textOf(collectByProp(tree, 'data-hot-id')[0]).includes('关于预算的原文摘录'))
+    collectByProp(tree, 'data-filter-range').find((n) => n.props['data-filter-range'] === 'hot').props.onChange({ target: { value: '7' } })
+    await sleep(230)
+    await mounted.harness.settle(8)
+    hotCalls = mounted.calls.filter((c) => c.action === 'hotList')
+    const since = Date.parse(hotCalls.at(-1).body.since)
+    assert.ok(Math.abs((Date.now() - since) - 7 * 86400000) < 5000, '近 7 天映射为 ISO since')
+    tree = mounted.harness.rerender()
+    collectByProp(tree, 'data-filter-workspace').find((n) => n.props['data-filter-workspace'] === 'hot-select').props.onChange({ target: { value: 'ws1' } })
+    await sleep(230)
+    await mounted.harness.settle(8)
+    assert.equal(mounted.calls.filter((c) => c.action === 'hotList').at(-1).body.workspaceId, 'ws1')
   } finally {
-    await new Promise((resolve) => setTimeout(resolve, 300))
+    mounted.harness.unmount()
     mounted.restore()
   }
 })
 
-test('记忆:搜索框清除按钮的无障碍名称走 commonClear', async () => {
-  const mounted = await openMemories()
+test('记忆竞态:切换记录后迟到的来源展开/归档成功不得污染当前详情,也不得多刷旧详情', async () => {
+  const rows = [
+    { ...eventRow, id: 'mA', content: '记忆 A 的正文' },
+    { ...eventRow, id: 'mB', content: '记忆 B 的正文' },
+  ]
+  const hotRows = [
+    { id: 'hb_a', excerpt: '热缓冲 A', workspaceId: 'ws1', workspaceLabel: 'dsh-memory', sessionId: 's1', turn: 1, createdAt: new Date(now - 20000).toISOString(), digested: false, sensitive: false },
+    { id: 'hb_b', excerpt: '热缓冲 B', workspaceId: 'ws1', workspaceLabel: 'dsh-memory', sessionId: 's1', turn: 2, createdAt: new Date(now - 10000).toISOString(), digested: false, sensitive: false },
+  ]
+  const expandResolvers = []
+  const archiveResolvers = []
+  const mounted = await openMemories({
+    list: () => listPayload(rows),
+    hotList: { ok: true, total: 2, rows: hotRows },
+    detail: (body) => {
+      const hotRow = hotRows.find((r) => r.id === body.id)
+      if (hotRow) return { ok: true, row: { ...hotRow, content: '热缓冲正文 ' + hotRow.id, sourceExpandable: true } }
+      const row = rows.find((r) => r.id === body.id)
+      return { ok: true, row: { ...row, sourceExpandable: true } }
+    },
+    expandSource: () => new Promise((resolve) => { expandResolvers.push(resolve) }),
+    archive: () => new Promise((resolve) => { archiveResolvers.push(resolve) }),
+  })
   try {
-    let tree = mounted.harness.rerender()
-    const input = collectByProp(tree, 'className').find((node) => node.props.className === 'mem-search-input')
-    input.props.onChange({ target: { value: 'pnpm' } })
+    let tree = mounted.tree
+    byClass(tree, 'mem-item')[0].props.onClick()
+    await mounted.harness.settle(6)
     tree = mounted.harness.rerender()
-    const clear = collectByProp(tree, 'className').find((node) => node.props.className === 'mem-search-clear')
-    assert.ok(clear !== undefined, '有清除按钮')
-    assert.equal(clear.props['aria-label'], 'commonClear', 'aria-label 用 commonClear(旧实现是字面量 clear)')
+    byAction(byClass(tree, 'mem-detail')[0], 'memory-expand')[0].props.onClick()
+    await mounted.harness.settle(2)
+    assert.equal(expandResolvers.length, 1, 'A 来源展开请求已发出且在途')
+    // 尚未返回就切到 B
+    byClass(tree, 'mem-item')[1].props.onClick()
+    await mounted.harness.settle(6)
+    tree = mounted.harness.rerender()
+    assert.ok(textOf(byClass(tree, 'mem-detail')[0]).includes('记忆 B 的正文'))
+    expandResolvers[0]({ ok: true, text: 'A 的原始来源不应出现在 B 详情' })
+    await mounted.harness.settle(8)
+    tree = mounted.harness.rerender()
+    assert.equal(textOf(tree).includes('A 的原始来源不应出现在 B 详情'), false, '迟到的 A 来源正文不得污染 B')
+    assert.ok(textOf(byClass(tree, 'mem-detail')[0]).includes('记忆 B 的正文'))
+    assert.equal(byAction(byClass(tree, 'mem-detail')[0], 'memory-expand')[0].props['aria-expanded'], false, 'B 的展开区保持关闭')
+
+    // A 的归档在途时切到 B，随后 A 成功返回
+    byClass(tree, 'mem-item')[0].props.onClick()
+    await mounted.harness.settle(6)
+    tree = mounted.harness.rerender()
+    byAction(byClass(tree, 'mem-detail')[0], 'memory-archive')[0].props.onClick()
+    await mounted.harness.settle(2)
+    assert.equal(archiveResolvers.length, 1, 'A 归档请求已发出且在途')
+    byClass(tree, 'mem-item')[1].props.onClick()
+    await mounted.harness.settle(6)
+    tree = mounted.harness.rerender()
+    const detailCallsBefore = mounted.calls.filter((c) => c.action === 'detail').length
+    const listBefore = mounted.calls.filter((c) => c.action === 'list').length
+    archiveResolvers[0]({ ok: true })
+    await mounted.harness.settle(10)
+    tree = mounted.harness.rerender()
+    assert.ok(textOf(byClass(tree, 'mem-detail')[0]).includes('记忆 B 的正文'), 'A 的迟到成功不得把选中项改回 A')
+    assert.equal(mounted.calls.filter((c) => c.action === 'detail').length, detailCallsBefore, '已切到 B 后不得再按 A 的旧闭包追加刷新详情')
+    assert.ok(mounted.calls.filter((c) => c.action === 'list').length > listBefore, '写成功仍应重载列表')
+    assert.ok(mounted.calls.filter((c) => c.action === 'overview').length >= 2, '写成功仍通知共享总览')
+
+    // 热缓冲同样验证展开串页
+    collectByProp(tree, 'data-mem-view').find((n) => n.props['data-mem-view'] === 'hot').props.onClick()
+    await mounted.harness.settle(8)
+    tree = mounted.harness.rerender()
+    collectByProp(tree, 'data-hot-id').find((n) => n.props['data-hot-id'] === 'hb_a').props.onClick()
+    await mounted.harness.settle(6)
+    tree = mounted.harness.rerender()
+    assert.ok(textOf(byClass(tree, 'mem-detail')[0]).includes('热缓冲正文 hb_a'))
+    byAction(byClass(tree, 'mem-detail')[0], 'memory-expand')[0].props.onClick()
+    await mounted.harness.settle(2)
+    assert.equal(expandResolvers.length, 2, 'hb_a 展开请求在途')
+    collectByProp(tree, 'data-hot-id').find((n) => n.props['data-hot-id'] === 'hb_b').props.onClick()
+    await mounted.harness.settle(6)
+    tree = mounted.harness.rerender()
+    assert.ok(textOf(byClass(tree, 'mem-detail')[0]).includes('热缓冲正文 hb_b'))
+    expandResolvers[1]({ ok: true, text: '热缓冲 A 的原始来源不应串到 B' })
+    await mounted.harness.settle(8)
+    tree = mounted.harness.rerender()
+    assert.equal(textOf(tree).includes('热缓冲 A 的原始来源不应串到 B'), false, '迟到的热缓冲来源不得污染当前只读详情')
+    assert.ok(textOf(byClass(tree, 'mem-detail')[0]).includes('热缓冲正文 hb_b'))
+    assert.equal(byAction(byClass(tree, 'mem-detail')[0], 'memory-expand')[0].props['aria-expanded'], false)
   } finally {
-    await new Promise((resolve) => setTimeout(resolve, 300))
+    mounted.harness.unmount()
+    mounted.restore()
+  }
+})
+
+test('记忆:按主题读总览里的概览;点主题带精确 topic+workspaceId 跳长期记忆;可清除主题筛选', async () => {
+  const topics = {
+    total: 2,
+    rows: [
+      { id: 't1', name: '发布流程', workspaceId: 'ws_alpha', workspaceLabel: 'alpha', eventCount: 2, latestAt: new Date(now - 60000).toISOString(), overview: '最近在收口发布前的检查。' },
+      { id: 't2', name: '预算治理', workspaceId: 'ws_beta', workspaceLabel: '', eventCount: 5, latestAt: new Date(now - 3600000).toISOString(), overview: '' },
+    ],
+  }
+  const mounted = await openMemories({
+    overview: healthyOverview({ topics }),
+    list: (body) => listPayload(body.topic ? [{ ...eventRow, id: 'm_topic', topic: body.topic, workspaceId: body.workspaceId }] : []),
+  })
+  try {
+    let tree = mounted.tree
+    assert.equal(mounted.calls.some((c) => c.action === 'hotList'), false)
+    collectByProp(tree, 'data-mem-view').find((n) => n.props['data-mem-view'] === 'topics').props.onClick()
+    await mounted.harness.settle(4)
+    tree = mounted.harness.rerender()
+    let items = collectByProp(tree, 'data-topic')
+    assert.deepEqual(items.map((n) => n.props['data-topic']), ['发布流程', '预算治理'])
+    assert.ok(textOf(items[0]).includes('最近在收口发布前的检查。'))
+    assert.ok(textOf(items[0]).includes('alpha'))
+    assert.ok(textOf(items[0]).includes('memTopicCount'))
+    assert.equal(textOf(items[1]).includes('memTopicOpen'), true, '没有概览也显示进入提示，不编造正文')
+    items[0].props.onClick()
+    await mounted.harness.settle(10)
+    tree = mounted.harness.rerender()
+    const topicCall = mounted.calls.filter((c) => c.action === 'list').at(-1)
+    assert.equal(topicCall.body.scope, 'memory')
+    assert.equal(topicCall.body.topic, '发布流程')
+    assert.equal(topicCall.body.workspaceId, 'ws_alpha')
+    assert.equal(topicCall.body.query, undefined)
+    assert.equal(topicCall.body.status, undefined)
+    assert.equal(collectByProp(tree, 'data-topic-filter')[0].props['data-topic-filter'], '发布流程')
+    assert.ok(collectByProp(tree, 'data-memory-id').some((n) => n.props['data-memory-id'] === 'm_topic'))
+    // 清除主题筛选:不再带 topic，但保留工作区范围，不跨域
+    collectByProp(tree, 'aria-label').find((n) => n.props['aria-label'] === 'memTopicFilterClear').props.onClick()
+    await mounted.harness.settle(8)
+    const cleared = mounted.calls.filter((c) => c.action === 'list').at(-1)
+    assert.equal(cleared.body.topic, undefined)
+    assert.equal(cleared.body.workspaceId, 'ws_alpha')
+  } finally {
+    mounted.harness.unmount()
+    mounted.restore()
+  }
+})
+
+test('记忆:主题为空给中性引导;未切换按主题不请求;热缓冲空/无匹配说明原因', async () => {
+  let hotCalls = 0
+  const mounted = await openMemories({
+    overview: healthyOverview({ topics: { total: 0, rows: [] } }),
+    hotList: () => {
+      hotCalls += 1
+      return hotCalls === 1 ? new Error('热缓冲首次读取失败') : { ok: true, total: 0, rows: [] }
+    },
+  })
+  try {
+    let tree = mounted.tree
+    const longCalls = mounted.calls.filter((c) => c.action === 'list').length
+    collectByProp(tree, 'data-mem-view').find((n) => n.props['data-mem-view'] === 'topics').props.onClick()
+    await mounted.harness.settle(4)
+    tree = mounted.harness.rerender()
+    assert.ok(collectText(tree).includes('memTopicEmptyTitle'))
+    assert.equal(mounted.calls.filter((c) => c.action === 'list').length, longCalls, '空主题不影响长期记忆已有请求')
+    collectByProp(tree, 'data-mem-view').find((n) => n.props['data-mem-view'] === 'hot').props.onClick()
+    await mounted.harness.settle(8)
+    tree = mounted.harness.rerender()
+    assert.ok(collectText(tree).includes('热缓冲首次读取失败'), '热缓冲读取失败如实显示错误')
+    assert.equal(byAction(tree, 'hot-retry').length, 1)
+    byAction(tree, 'hot-retry')[0].props.onClick()
+    await mounted.harness.settle(8)
+    tree = mounted.harness.rerender()
+    assert.equal(hotCalls, 2, '重试重新拉取')
+    assert.ok(collectText(tree).includes('memHotEmptyTitle'))
+    byClass(tree, 'mem-search-input')[0].props.onChange({ target: { value: '不存在的词' } })
+    await sleep(240)
+    await mounted.harness.settle(8)
+    tree = mounted.harness.rerender()
+    assert.ok(collectText(tree).includes('memHotNoMatchTitle'))
+  } finally {
+    mounted.harness.unmount()
     mounted.restore()
   }
 })

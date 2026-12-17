@@ -71,7 +71,10 @@ async function withBootHome(fileContent, fn) {
   return await withTempDir(async (dir) => {
     await writeFile(join(dir, HIDDEN_RANGES_FILE), fileContent, 'utf8')
     const previousHome = process.env.DSH_HOME
+    const previousPluginHome = process.env.NEURAL_MIND_HOME
     process.env.DSH_HOME = dir
+    // 测试夹具使用临时目录里的旧布局；不设置它就会按新默认去真实用户目录找隐藏范围文件。
+    process.env.NEURAL_MIND_HOME = dir
     const savedStderrWrite = process.stderr.write
     const stderr = []
     process.stderr.write = (chunk) => {
@@ -84,18 +87,21 @@ async function withBootHome(fileContent, fn) {
       process.stderr.write = savedStderrWrite
       if (previousHome === undefined) delete process.env.DSH_HOME
       else process.env.DSH_HOME = previousHome
+      if (previousPluginHome === undefined) delete process.env.NEURAL_MIND_HOME
+      else process.env.NEURAL_MIND_HOME = previousPluginHome
     }
   })
 }
 
 // ── 单元:加载与校验 ───────────────────────────────────────────────────────────
 
-test('禁止区间:文件不存在 = 0 条(不是错误),路径按 DSH_HOME 解析', async () => {
+test('禁止区间:文件不存在 = 0 条(不是错误),默认随独立数据目录,显式 legacy 保留旧位置', async () => {
   // 破坏点:把 loadHiddenRanges 的 `if (error?.code === 'ENOENT')` 分支删掉(或改成 blocked)→
   // blocked/count/审计三处断言全红。
   await withTempDir(async (dir) => {
     const file = join(dir, HIDDEN_RANGES_FILE)
-    assert.equal(hiddenRangesPath({ DSH_HOME: dir }), file, '路径固定在 $DSH_HOME 根下(不在 storages)')
+    assert.equal(hiddenRangesPath({ DSH_HOME: dir }, dir), file, 'legacy 数据目录 = 旧 $DSH_HOME 根下(不在 storages)')
+    assert.ok(hiddenRangesPath({ DSH_HOME: dir }).endsWith(join('.dsh-neural-mind', 'neural-mind-hidden.jsonl')), '默认改到独立数据目录，不落 DSH_HOME')
     const audit = auditSpy()
     const snapshot = await loadHiddenRanges(file, { audit })
 

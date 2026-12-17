@@ -13,7 +13,7 @@ import { test } from 'node:test'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { createLogSink, logPathOf, LOG_MAX_BYTES, wrapLogger } from '../lib/logfile.js'
 
 async function withTempDir(fn) {
@@ -60,12 +60,12 @@ test('日志落地:超过上限轮转成 .1,当前文件只留新行', async () 
   })
 })
 
-test('日志落地:默认单文件上限 2 MB、默认路径在 DSH_HOME 同层', () => {
+test('日志落地:默认单文件上限 2 MB、默认在独立数据目录，显式 legacy 保留旧路径', () => {
   assert.equal(LOG_MAX_BYTES, 2 * 1024 * 1024, '需求口径:单文件上限 2 MB')
   const sink = createLogSink({ path: join('x', 'neural-mind.log') })
   assert.equal(sink.limitBytes, LOG_MAX_BYTES, '未显式传上限时用 2 MB')
-  assert.equal(logPathOf({ DSH_HOME: join('A:', 'dsh-home') }), join('A:', 'dsh-home', 'neural-mind.log'),
-    '与 neural-mind-models 同层:${DSH_HOME}/neural-mind.log')
+  assert.equal(logPathOf({ DSH_HOME: join('A:', 'dsh-home') }), join(homedir(), '.dsh-neural-mind', 'logs', 'neural-mind.log'), '默认独立目录的 logs 子目录')
+  assert.equal(logPathOf({ DSH_HOME: join('A:', 'dsh-home') }, join('A:', 'dsh-home')), join('A:', 'dsh-home', 'neural-mind.log'), 'legacy 数据目录保留旧文件名')
 })
 
 test('日志落地:enabled=false 时完全不写(测试进程默认,不污染真实 DSH_HOME)', async () => {

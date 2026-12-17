@@ -13,7 +13,7 @@
  * 为什么不再断言"记忆还在"：§16.14 决定清库、不迁移旧域。旧版记忆留在旧目录里供人工取回，
  * 候选版不读它、也不往新域搬；升级是否成功只看"新版自己能不能正常工作"。
  *
- * 全程隔离 DSH_HOME；不碰真实 profile；不 push / 不建 release。
+ * 全程隔离 DSH_HOME 与插件独立数据主目录 NEURAL_MIND_HOME；不碰真实 profile 或真实记忆库；不 push / 不建 release。
  *
  * 候选包默认 = **当前仓库 `npm pack` 产物**（隔离临时目录），不再从 artifacts 里挑"最新"：
  * artifacts 里最新的是 0.6.8，它还带旧域迁移逻辑；拿它当"新版"验出来的结论不是当前代码的。
@@ -139,11 +139,15 @@ const workspace = join(home, 'workspace')
 const mockLog = join(home, 'mock.log')
 mkdirSync(workspace, { recursive: true })
 writeFileSync(mockLog, '', 'utf8')
+// 候选新版把自有数据放进独立主目录；仅 DSH_HOME 临时化会漏到真实 ~/.dsh-neural-mind。
+// 旧版不认识该环境变量，仍全落在临时 DSH_HOME 的旧域，两条路径互不干扰。
+const dataHome = join(home, 'neural-mind-home')
 
 const env = {
   ...process.env,
   ELECTRON_RUN_AS_NODE: '1',
   DSH_HOME: home,
+  NEURAL_MIND_HOME: dataHome,
   DSH_MOCK_LLM_LOG: mockLog,
 }
 const commands = []
@@ -225,7 +229,7 @@ async function startEmbedEndpoint() {
 
 // ── 旧域/新域、日志与会话读取的小工具 ───────────────────────────────────────────
 const legacyDomains = [join(home, 'storages', 'memory'), join(home, 'storages', 'memory_extract')]
-const newMemoriesDir = join(home, 'storages', 'neural_mind', 'memories')
+const newMemoriesDir = join(dataHome, 'storages', 'neural_mind', 'memories')
 
 /** 整棵树 → { 相对路径: sha256 }；目录不存在时返回空对象。 */
 function snapshotTree(dir) {

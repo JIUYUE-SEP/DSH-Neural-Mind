@@ -53,12 +53,13 @@ const kinds = (audit) => audit.rows.map((row) => row.kind)
 
 const quietLogger = { info: () => {} }
 
-test('身份卡路径:默认 $DSH_HOME/IDENTITY.md;光写 "~" 非法并回退默认;~/… 展开', () => {
+test('身份卡路径:默认插件数据目录;显式 legacy 保留旧位置;光写 "~" 非法并回退;~/… 展开', () => {
   const env = { DSH_HOME: join('X:', 'dsh-home') }
-  assert.equal(defaultIdentityPath(env), join('X:', 'dsh-home', 'IDENTITY.md'), 'DSH_HOME 定了就跟着走')
-  assert.equal(defaultIdentityPath({}), join(homedir(), '.dsh', 'IDENTITY.md'), 'DSH_HOME 缺席 → ~/.dsh')
-  // 空白 DSH_HOME 与缺席同义:不能拼出 ` /IDENTITY.md` 这种相对路径
-  assert.equal(defaultIdentityPath({ DSH_HOME: '   ' }), join(homedir(), '.dsh', 'IDENTITY.md'))
+  const expectedDefault = join(homedir(), '.dsh-neural-mind', 'IDENTITY.md')
+  assert.equal(defaultIdentityPath(env), expectedDefault, '默认在用户目录的独立插件目录')
+  assert.equal(defaultIdentityPath({}), expectedDefault)
+  assert.equal(defaultIdentityPath({ DSH_HOME: '   ' }), expectedDefault)
+  assert.equal(defaultIdentityPath(env, env.DSH_HOME), join('X:', 'dsh-home', 'IDENTITY.md'), '显式 legacy 数据目录仍在 DSH_HOME')
 
   assert.equal(isRejectedIdentityFile('~'), true)
   assert.equal(isRejectedIdentityFile('~/'), true)
@@ -68,8 +69,9 @@ test('身份卡路径:默认 $DSH_HOME/IDENTITY.md;光写 "~" 非法并回退默
   assert.equal(isRejectedIdentityFile(''), false)
   assert.equal(isRejectedIdentityFile(undefined), false)
 
-  assert.equal(resolveIdentityPath('', env), join('X:', 'dsh-home', 'IDENTITY.md'), '空 = 默认位置')
-  assert.equal(resolveIdentityPath('~', env), join('X:', 'dsh-home', 'IDENTITY.md'), '非法取值回退默认(不静默失败)')
+  assert.equal(resolveIdentityPath('', env), expectedDefault, '空 = 默认独立目录')
+  assert.equal(resolveIdentityPath('~', env), expectedDefault, '非法取值回退默认(不静默失败)')
+  assert.equal(resolveIdentityPath('', env, env.DSH_HOME), join('X:', 'dsh-home', 'IDENTITY.md'), 'legacy 显式目录仍用旧位置')
   assert.equal(resolveIdentityPath('~/notes/me.md', env), join(homedir(), 'notes', 'me.md'), '~/… 展开到家目录')
   assert.equal(resolveIdentityPath('relative/me.md', env), 'relative/me.md', '其余原样(不 join、不归一,免得改变用户写下的路径)')
 })
@@ -413,7 +415,7 @@ test('配了非空 identityFile 但文件不存在:按空卡 + 一次 stderr 与
       const audit = auditSink()
       const stderr = capture()
       try {
-        const identity = createIdentity({ cfg: { identityFile: '', identityMaxChars: 200 }, audit, logger: quietLogger, env: { DSH_HOME: dir } })
+        const identity = createIdentity({ cfg: { identityFile: '', identityMaxChars: 200 }, audit, logger: quietLogger, env: { DSH_HOME: dir }, dataHome: dir })
         await identity.refresh('boot')
         await new Promise((resolve) => setImmediate(resolve))
         assert.equal(stderr.filter((line) => line.includes('身份卡文件不存在')).length, 0, '默认路径缺失不提醒')

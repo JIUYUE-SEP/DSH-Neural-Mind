@@ -429,19 +429,65 @@ test('纯向量单路:内容与查询逐字相同但向量正交 → 搜不到(�
   assert.equal('bm25Raw' in diag, false, '诊断里不再有词面原始分')
 })
 
-test('排序:relevance 是 RRF 名次衰减(~1/(k+rank)),不是余弦值', async () => {
-  // 2026-11-24 裁决后单路仍走 rrfFuse:relevance ≈ 1/61、1/62……
-  // 若把期望改成 cos 值(0.9 之类),这条会红——它同时防止"顺手把 relevance 换成余弦"。
-  const search = createSearch({ cfg: cfgNoGate, rankCfg: rankNoGate, embedder: vectorEmbedder(), logger: { info: () => {} } })
-  search.rebuild([
+test('排序:默认保真余弦强弱;显式 legacy 策略才回放 RRF 名次分', async () => {
+  const records = [
     withCos(memory({ id: 'm_first', content: '余弦最高的一条' }), 0.90),
     withCos(memory({ id: 'm_second', content: '余弦次高的一条' }), 0.70),
-  ], [])
-  const hits = await search.search({ query: '红烧肉怎么做才好吃', purpose: 'inject', current: { workspaceId: 'w', sessionId: 's' }, limit: 5 })
+  ]
+  const build = (retrievalPolicy) => {
+    const search = createSearch({ cfg: cfgNoGate, rankCfg: rankNoGate, embedder: vectorEmbedder(), logger: { info: () => {} }, retrievalPolicy })
+    search.rebuild(records, [])
+    return search
+  }
+  const opts = { query: '红烧肉怎么做才好吃', purpose: 'inject', current: { workspaceId: 'w', sessionId: 's' }, limit: 5 }
+  const hits = await build({}).search(opts)
   assert.deepEqual(hits.map((h) => h.id), ['m_first', 'm_second'], '按余弦降序')
-  assert.ok(Math.abs(hits[0].relevance - 1 / 61) < 1e-9, `第 1 名 relevance=1/(k+1),实际 ${hits[0].relevance}`)
-  assert.ok(Math.abs(hits[1].relevance - 1 / 62) < 1e-9, `第 2 名 relevance=1/(k+2),实际 ${hits[1].relevance}`)
-  assert.ok(hits[0].relevance < 0.02, '量级仍是 ~0.016,不是 cos')
+  assert.ok(Math.abs(hits[0].relevance - 0.90) < 1e-9, `第 1 名 relevance 保真余弦,实际 ${hits[0].relevance}`)
+  assert.ok(Math.abs(hits[1].relevance - 0.70) < 1e-9, `第 2 名 relevance 保真余弦,实际 ${hits[1].relevance}`)
+  assert.ok(Math.abs(hits[0].score / hits[1].score - 0.90 / 0.70) < 1e-9, '同为新鲜记录时最终分保留余弦比例')
+  const legacy = await build({ relevance: 'rrf', timeMode: 'full', diversityPenalty: 1 }).search(opts)
+  assert.ok(Math.abs(legacy[0].relevance - 1 / 61) < 1e-9, `兼容策略第 1 名 RRF=1/(k+1),实际 ${legacy[0].relevance}`)
+  assert.ok(Math.abs(legacy[1].relevance - 1 / 62) < 1e-9, `兼容策略第 2 名 RRF=1/(k+2),实际 ${legacy[1].relevance}`)
+})
+
+test('排序:普通历史问题保真旧的高余弦;明确问现在/最新才让更新记录压过较早证据', async () => {
+  const search = createSearch({ cfg: cfgNoGate, rankCfg: rankNoGate, embedder: vectorEmbedder(), logger: { info: () => {} } })
+  search.rebuild([
+    withCos(memory({ id: 'm_old_relevant', content: '较早但更相关的证据', sessionId: 's-old', createdAt: isoDaysAgo(60), eventTime: isoDaysAgo(60) }), 0.90),
+    withCos(memory({ id: 'm_new_weaker', content: '较新但相似度低些', sessionId: 's-new', createdAt: isoDaysAgo(1), eventTime: isoDaysAgo(1) }), 0.70),
+  ], [])
+  const current = { workspaceId: 'w', sessionId: 's' }
+  const history = await search.search({ query: 'When did I visit the museum?', purpose: 'inject', current, nowMs: NOW, limit: 5 })
+  assert.deepEqual(history.map((h) => h.id), ['m_old_relevant', 'm_new_weaker'], '普通历史问题不让时间衰减压过更高的余弦')
+  const latest = await search.search({ query: 'What is my current preference now?', purpose: 'inject', current, nowMs: NOW, limit: 5 })
+  assert.deepEqual(latest.map((h) => h.id), ['m_new_weaker', 'm_old_relevant'], '明确问最新时仍用时间衰减解决新旧冲突')
+})
+
+test('向量存储：Float32Array 等数值 typed array 与普通数组同样参与余弦和维度防呆', async () => {
+  const record = withCos(memory({ id: 'm_typed', content: '二进制缓存解出的向量' }), 0.9)
+  record.vectors['test-model'].chunks[0].embedding = Float32Array.from([0.8, 0.6])
+  const search = createSearch({ cfg: cfgNoGate, rankCfg: rankNoGate, embedder: vectorEmbedder(), logger: { info: () => {} } })
+  search.rebuild([record], [])
+  const diag = await search.diagnose({ query: '普通查询', purpose: 'inject', current: { workspaceId: 'w', sessionId: 's' }, limit: 5 })
+  assert.equal(diag.dimMismatch, 0)
+  assert.equal(diag.unvectored, 0)
+  assert.equal(diag.queryDim, 2)
+  assert.ok(Math.abs(diag.cosExact.m_typed - 0.8) < 1e-6, 'typed array 应按真实方向算出 0.8，而不是被当坏向量返回 0')
+  assert.deepEqual(diag.hits.map((hit) => hit.id), ['m_typed'])
+})
+
+test('排序:最终名额按来源递减，同会话多条仍可入选但不挤满全部位置', async () => {
+  const search = createSearch({ cfg: cfgNoGate, rankCfg: rankNoGate, embedder: vectorEmbedder(), logger: { info: () => {} } })
+  const records = [
+    ...[[0.95, 'a'], [0.90, 'b'], [0.85, 'c'], [0.80, 'd'], [0.75, 'e']].map(([cos, id]) => withCos(memory({ id: `m_same_${id}`, content: `同会话 ${id}`, sessionId: 's-repeat' }), cos)),
+    withCos(memory({ id: 'm_other', content: '另一会话的证据', sessionId: 's-other' }), 0.65),
+  ]
+  search.rebuild(records, [])
+  const hits = await search.search({ query: '普通查询', purpose: 'inject', current: { workspaceId: 'w', sessionId: 's' }, limit: 5 })
+  assert.equal(hits.length, 5)
+  assert.ok(hits.some((hit) => hit.id === 'm_other'), '其他来源的可用证据应有机会进入前 5')
+  assert.equal(hits.filter((hit) => hit.record.sessionId === 's-repeat').length, 4, '同会话高相关事实不是硬性一条封顶')
+  assert.deepEqual(hits.map((hit) => hit.id), ['m_same_a', 'm_same_b', 'm_same_c', 'm_other', 'm_same_d'], '按每次扣减来源惩罚后的优先序返回')
 })
 
 test('向量防呆:库中向量维度与端点不符 → 跳过不混算,并触发一次重嵌入回调', async () => {
@@ -614,18 +660,20 @@ test('diagnose:返回单路诊断字段(hits / vectorIds / cos / vectorRan / col
   const diag = await search.diagnose({ query: 'pnpm', purpose: 'inject', current: { workspaceId: '/repo/a', sessionId: 's' }, limit: 5 })
   assert.deepEqual(
     Object.keys(diag).sort(),
-    ['coldStart', 'cos', 'dimMismatch', 'gate', 'hits', 'poolSize', 'unvectored', 'vectorIds', 'vectorModel', 'vectorRan'],
+    ['coldStart', 'cos', 'cosExact', 'dimMismatch', 'gate', 'hits', 'policy', 'poolSize', 'queryDim', 'unvectored', 'vectorIds', 'vectorModel', 'vectorRan'],
     '诊断字段集合 = 单路口径 + 按模型取向量的解释字段(词面路字段已删)',
   )
   assert.ok(diag.hits.some((h) => h.id === 'm_diag'))
   assert.deepEqual(diag.vectorIds, ['m_diag'], '向量候选可见')
   assert.equal(diag.vectorRan, true, '向量路确实跑了')
   assert.equal(diag.cos.m_diag > 0.2, true, '诊断带该条的原始余弦')
+  assert.equal(Math.abs(diag.cosExact.m_diag - diag.cos.m_diag) < 1e-4, true, 'cosExact 保留四位舍入前的余弦供离线精确消融')
   assert.equal(diag.poolSize, 1, '池子大小如实报')
   assert.equal(diag.coldStart, false, '本用例关掉冷启动收紧,便于单看候选与闸门')
   assert.equal(diag.gate, null, '闸门关时诊断为 null(注入路径才报闸门参数)')
   // 模型口径的三个字段要有真值,不能只在字段表里出现:召回试验台靠它们解释"为什么没召回"。
   assert.equal(diag.vectorModel, 'lex-test', '如实报当前模型(夹具向量就在这个模型下)')
+  assert.equal(Number.isInteger(diag.queryDim) && diag.queryDim > 0, true, '列出查询向量维度，维度不符时可与模型向量对照')
   assert.equal(diag.unvectored, 0, '这条有当前模型的向量,不应计入 unvectored')
   assert.equal(diag.dimMismatch, 0, '维度一致 → 不计维度不符')
 

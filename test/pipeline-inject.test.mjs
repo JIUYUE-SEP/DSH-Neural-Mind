@@ -3,6 +3,7 @@ import { after, beforeEach, test } from 'node:test'
 import { SEMANTIC_REQUIRED_TEXT } from '../lib/admission.js'
 import { apply } from '../lib/index.js'
 import { registerInjection } from '../lib/inject.js'
+import { alreadyInVisibleContext } from '../lib/inject-render.js'
 import {
   createFakeCtx,
   fakeSession,
@@ -337,7 +338,8 @@ test('R22:短查询接上一轮用户文本;长查询与无历史不拼;拼接�
     status: 'active', createdAt: iso,
   })
   const fake = bootPlugin({
-    seed: [['m_dep', withLexVectors(memory('m_dep', '项目统一用 pnpm 管理依赖,构建脚本在 package.json。'))]],
+    // 记忆比上一轮原话多一条信息：不是“把用户刚说过的话原样带回来”，不能被上下文重复保护拦掉。
+    seed: [['m_dep', withLexVectors(memory('m_dep', '项目统一用 pnpm 管理依赖,构建脚本在 package.json。CI 使用 pnpm-lock.yaml。'))]],
     config: injectConfig({ extractEnabled: false,  }),
   })
   try {
@@ -359,7 +361,7 @@ test('R22:短查询接上一轮用户文本;长查询与无历史不拼;拼接�
       step: 1,
     })
     const previousTurnText = '项目统一用 pnpm 管理依赖,构建脚本在 package.json。'
-    // 短查询"继续"接上上一轮用户文本 → 命中 pnpm 记忆(上一轮 L0 是本会话,被排除,只会命中 L2)。
+    // 短查询"继续"接上上一轮用户文本 → 命中跨会话的 pnpm 长期记忆(上一轮 L0 是本会话,被排除)。
     // 纯向量单路下"检索语句是哪一句"可以直接从端点收到的 input 看,不必靠结果反推:
     // 拼接规则若失效(没拼历史 / 拼音噪),端点收到的文本就不是这一句。
     embedEndpoint.calls.length = 0
@@ -1139,4 +1141,146 @@ test('注入不再续期/不再写过期字段:事件没有 expiresAt,注入前�
   } finally {
     await fake.dispose()
   }
+})
+
+test('注入:本会话提炼的事件/未决来源可见时不回灌;压缩后解禁,新会话与手动查照常(§4.2)', async () => {
+  const iso = new Date().toISOString()
+  const derived = (id, kind, content, startSeq, endSeq) => withLexVectors({
+    id, content, kind, source: 'assistant', importance: 6, confidence: 0.9,
+    eventTime: iso, workspaceId: '/nonexistent-dir', workspaceLabel: 'ws',
+    topic: kind === 'pending' ? '白杨发布' : '青松依赖',
+    sessionId: 's-own', sourceRange: { startSeq, endSeq },
+    evidence: [], status: 'active', createdAt: iso,
+  })
+  const toolMap = new Map()
+  const fake = bootPlugin({
+    seed: [
+      ['m_own_event', derived('m_own_event', 'event', '青松项目统一用 pnpm 管理依赖', 10, 13)],
+      ['m_own_pending', derived('m_own_pending', 'pending', '白杨候选版本还需要评审确认', 20, 23)],
+    ],
+    services: { tools: fakeToolsService(toolMap) },
+    config: injectConfig({ extractEnabled: false }),
+  })
+  try {
+    assert.ok(await waitFor(() => toolMap.has('memory_recall')), 'boot')
+    unlockVectors()
+    const session = fakeSession('s-own', { cwd: '/nonexistent-dir' })
+    const agent = { session }
+    const ask = (who, text) => fake.runPreStep({
+      agent: { session: who },
+      messages: [{ id: `u-${Math.random()}`, role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' } }],
+      turn: 1,
+      step: 1,
+    })
+    const eventAsk = '青松项目统一用 pnpm 管理依赖'
+    const pendingAsk = '白杨候选版本还需要评审确认'
+    assert.equal((await ask(session, eventAsk)).messages.length, 1, '本会话刚提炼的事件不回灌')
+    assert.equal((await ask(session, pendingAsk)).messages.length, 1, '本会话刚提炼的未决不回灌')
+
+    const recalled = await toolMap.get('memory_recall').execute({ query: eventAsk }, { agent })
+    assert.ok(recalled.text.includes('青松项目统一用 pnpm 管理依赖'), '手动 memory_recall 不受自动注入排除影响')
+
+    const other = fakeSession('s-own-other-event', { cwd: '/nonexistent-dir' })
+    const otherEvent = await ask(other, eventAsk)
+    assert.equal(otherEvent.messages.length, 2, '换新会话正常召回')
+    assert.ok(otherEvent.messages[1].content[0].text.includes('青松项目统一用 pnpm 管理依赖'))
+    const otherPending = await ask(fakeSession('s-own-other-pending', { cwd: '/nonexistent-dir' }), pendingAsk)
+    assert.equal(otherPending.messages.length, 2, '换新会话未决正常召回')
+    assert.ok(otherPending.messages[1].content[0].text.includes('白杨候选版本还需要评审确认'), '换新会话未决也正常召回')
+
+    // 原会话被压缩后才解禁：起止 seq 都进 shadow 集，与 L0 同一口径。
+    fake.emit('session/event', session, {
+      type: 'compaction/summary', seq: 500, time: Date.now(),
+      data: { shadowedSeqs: [10, 11, 12, 13, 20, 21, 22, 23] },
+    })
+    const afterCompaction = await ask(session, eventAsk)
+    assert.equal(afterCompaction.messages.length, 2, '来源已被压缩的本会话事件重新可注入')
+    assert.ok(afterCompaction.messages[1].content[0].text.includes('青松项目统一用 pnpm 管理依赖'))
+    fake.emit('agent/disposed', { agent: { session } })
+    const pendingAfter = await ask(session, pendingAsk)
+    assert.equal(pendingAfter.messages.length, 2, '来源已被压缩的本会话未决重新可注入')
+    assert.ok(pendingAfter.messages[1].content[0].text.includes('还没定'))
+  } finally {
+    await fake.dispose()
+  }
+})
+
+test('注入:旧会话便签已出现在近期对话中不重复带;问题里的词不算已说,多出的新信息照常带(§4.2)', async () => {
+  const iso = new Date().toISOString()
+  const oldNote = (id, content) => withLexVectors({
+    id, content, kind: 'event', source: 'assistant', importance: 6, confidence: 0.9,
+    eventTime: iso, workspaceId: '/nonexistent-dir', workspaceLabel: 'ws',
+    sessionId: 's-old-history', evidence: [], status: 'active', createdAt: iso,
+  })
+  const fake = bootPlugin({
+    seed: [
+      ['m_user_dup', oldNote('m_user_dup', 'USERDUP 项目统一用 pnpm 管理依赖')],
+      ['m_assist_dup', oldNote('m_assist_dup', 'ASSISTDUP 项目统一用 pnpm 管理依赖')],
+      ['m_question', oldNote('m_question', 'QDUP 项目统一用 pnpm 管理依赖')],
+      ['m_extra', oldNote('m_extra', 'EXTRA 项目统一用 pnpm 管理依赖,CI 锁定 pnpm-lock.yaml')],
+    ],
+    config: injectConfig({ extractEnabled: false }),
+  })
+  try {
+    await waitFor(() => fake.tables.memories?.size === 4)
+    unlockVectors()
+    const session = fakeSession('s-ctx-visible', { cwd: '/nonexistent-dir' })
+    const emitTurn = (turn, seq, user, assistant) => {
+      for (const e of turnEvents(turn, seq, user, assistant)) fake.emit('session/event', session, e)
+    }
+    emitTurn(1, 100, '补充：USERDUP 项目统一用 pnpm 管理依赖。', '好的。')
+    emitTurn(2, 200, '请说明依赖方案。', 'ASSISTDUP 项目统一用 pnpm 管理依赖。')
+    emitTurn(3, 300, 'QDUP 项目统一用 pnpm 管理依赖吗？', '我查一下。')
+    emitTurn(4, 400, 'EXTRA 项目统一用 pnpm 管理依赖。', '收到。')
+    assert.ok(await waitFor(() => (fake.tables.hotbuffer?.size ?? 0) >= 4), '四轮已完成对话进入缓存')
+    const ask = (who, text) => fake.runPreStep({
+      agent: { session: who },
+      messages: [{ id: `u-${Math.random()}`, role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' } }],
+      turn: 1,
+      step: 1,
+    })
+
+    const injectedOf = (decision) => decision.messages.slice(1).map((m) => m.content?.[0]?.text ?? '').join('\n')
+    const resetState = () => fake.emit('agent/disposed', { agent: { session } })
+    const userDup = await ask(session, 'USERDUP 依赖管理')
+    assert.equal(injectedOf(userDup).includes('[m_user_dup]'), false, '用户上一轮已陈述的旧便签不再带')
+    resetState()
+    const assistDup = await ask(session, 'ASSISTDUP 依赖管理')
+    assert.equal(injectedOf(assistDup).includes('[m_assist_dup]'), false, '助手上一轮已答出的旧便签不再带')
+
+    resetState()
+    const questioned = await ask(session, 'QDUP 依赖管理')
+    assert.ok(injectedOf(questioned).includes('[m_question]') && injectedOf(questioned).includes('QDUP 项目统一用 pnpm 管理依赖'), '事实只出现在用户上一轮的问题里，不等于已经回答')
+
+    resetState()
+    const extra = await ask(session, 'EXTRA 依赖管理 CI 锁定')
+    assert.ok(injectedOf(extra).includes('[m_extra]') && injectedOf(extra).includes('CI 锁定 pnpm-lock.yaml'), '旧便签比对话多出新信息(CI 锁定文件)，不得整条当重复丢掉')
+
+    // 被压缩的已完成回合不在当前模型视野里：同样的旧便签可以回来；新会话没有可见历史也正常召回。
+    fake.emit('session/event', session, {
+      type: 'compaction/summary', seq: 900, time: Date.now(), data: { shadowedSeqs: [100, 101, 102, 103] },
+    })
+    resetState()
+    const afterCompaction = await ask(session, 'USERDUP 依赖管理')
+    assert.ok(injectedOf(afterCompaction).includes('[m_user_dup]') && injectedOf(afterCompaction).includes('USERDUP 项目统一用 pnpm 管理依赖'), '原对话被压缩后，旧便签不再被视为当前可见内容')
+
+    const other = fakeSession('s-ctx-other', { cwd: '/nonexistent-dir' })
+    const otherSession = await ask(other, 'ASSISTDUP 依赖管理')
+    assert.ok(injectedOf(otherSession).includes('[m_assist_dup]') && injectedOf(otherSession).includes('ASSISTDUP 项目统一用 pnpm 管理依赖'), '新会话没有这段可见历史，旧便签正常带回')
+  } finally {
+    await fake.dispose()
+  }
+})
+
+test('注入上下文重复判定:规范化保守包含，提问不算已说，短内容与新增限定不误拦', () => {
+  const said = [{ role: 'assistant', text: '部署前运行 `pnpm test`，然后打包。' }]
+  assert.equal(alreadyInVisibleContext('部署前运行 pnpm test,然后打包', said), true, '全角/半角标点经 NFKC 归一后视为同一句')
+  assert.equal(alreadyInVisibleContext('部署前运行 pnpm test，然后打包', said), true, '大小写/反引号/句末标点差异可识别为同一句')
+  assert.equal(alreadyInVisibleContext('部署前运行 pnpm test 或者跳过打包', said), false, '换了连接词与含义不认作重复')
+  assert.equal(alreadyInVisibleContext('部署前运行 pnpm test，然后打包', [{ role: 'user', text: '请问部署前运行 pnpm test，然后打包吗？' }]), false, '用户问题中的词不算已经回答')
+  assert.equal(alreadyInVisibleContext('部署前运行 pnpm test，然后打包', [{ role: 'user', text: '我们约定：部署前运行 pnpm test，然后打包。' }]), true, '用户明确的非提问陈述算已说')
+  assert.equal(alreadyInVisibleContext('部署前运行 pnpm test', [{ role: 'assistant', text: '部署前运行 pnpm test，然后打包。' }]), true, '候选完整出现在较长回答中即可')
+  assert.equal(alreadyInVisibleContext('部署前运行 pnpm test，然后打包并上传', [{ role: 'assistant', text: '部署前运行 pnpm test，然后打包。' }]), false, '候选比可见回答多出信息时不拦')
+  assert.equal(alreadyInVisibleContext('我记住了', [{ role: 'assistant', text: '好的，我记住了。' }]), false, '过短内容不凭包含就拦')
+  assert.equal(alreadyInVisibleContext('部署前运行 pnpm test，然后打包', []), false)
 })

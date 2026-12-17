@@ -25,7 +25,7 @@ code: [lib/rank.js, lib/store.js, lib/compat.js]
 
   - **事件只按"无活动"归档**,没有"到期"这回事:时间衰减负责让它沉下去,归档负责别让库无限涨。
   - **`negativeSince` 整条保留**(E ≤ −2 记下,升回 > −2 立刻清零,连续满 `archiveDurationDays` 默认 14 天 → `archived`;清零与算天数仍同处判),但它**只服务行为律法与 SOUL 提议**:事件永不写 `negativeSince`。律法不进检索、不写 `evidence`,所以 E 恒为 0;它的活动时间记在 `lastActiveAt`(首次采纳、或同一准则再次出现在新事件里时刷新,§16.9),退场走 90 天无活动或用户删除;SOUL 提议靠 `soulDecision` 收场。
-  - **`state` 的 TTL 退场(B4=b)**:`expiresAt` / `validUntil` / `lastVerifiedAt` / `todo` / `temporal` 全部删除,"到期先降权、宽限期内被用到就续期、`importance≥8` 免死"这套规则随之消失。时间衰减只剩一条:按 `lastTouchMs` 的年龄查阶梯,**没有豁免**(`importance=10` 也不豁免,§16.3.1/B2)。
+  - **`state` 的 TTL 退场(B4=b)**:`expiresAt` / `validUntil` / `lastVerifiedAt` / `todo` / `temporal` 全部删除,"到期先降权、宽限期内被用到就续期、`importance≥8` 免死"这套规则随之消失。时间衰减只剩一条:按 `lastTouchMs` 的年龄查阶梯,**没有豁免**(`importance=10` 也不豁免,§16.3.1/B2)。2026-12-17 起纯函数阶梯不变，但检索默认策略只在明确时效意图时采用它，普通历史问题时间系数为 1；证据系数、归档判定仍按原口径，详见 §5 排序策略。
   - **取代 / 争议退场(B5=a)**:`supersededBy` 字段删除,不再产生"争议对",也不再渲染"存在争议 / 已被取代 / 被说服"。旧事件不会被新事件替换,两条都留着,靠时间与 `topic` 分辨(§16.7)。
   - 归档 = 把 `status` 改成 `'archived'`,不删数据;恢复只把 `status` 改回去(清 `negativeSince` 见 §4.3)。
 - **主动遗忘**:`memory_forget` 直接置成 archived(§4.3),不走上面那套流程;`hard=true` 时再加 hidden 标记,并把对应的 L0 副本一起屏蔽
@@ -65,5 +65,4 @@ Cordis(插件框架)的规矩:`inject` 声明的是**必需服务**,缺了插件
 
 **旧库迁移失败快照已退场（§16.14.1）。** 迁移逻辑与 `store.migrationFailure` 一起删除:按 §16.14 清库之后,启动不再读 `memory` / `memory_extract` 旧域,也就没有"旧库迁移失败"这种状态。总览响应里**已没有** `migration` 字段(客户端与 i18n 的旧迁移卡已删),没有任何代码会再填它。**空池不再有"旧库还在、只是没迁进来"这种解释**:清库上线的前提就是旧域不要了(§16.14)。
 
-**日志要有落地处。** 宿主的 `logger` 在桌面部署里默认不可达,而界面曾三处让用户"看插件日志"。现在插件把 `logger.info/warn/error` 抄一份到 `DSH_HOME/neural-mind.log`(2 MB 轮转一次),`/neural-mind/api` 的 `log` 动作返回路径与末尾行数,配置页提供路径、复制与"查看最近日志"。boot 在第一行就失败(API 尚未注册)时,下一次启动也能从这份文件看到现场。
-
+**日志要有落地处。** 宿主的 `logger` 在桌面部署里默认不可达,而界面曾三处让用户"看插件日志"。现在插件把 `logger.info/warn/error` 抄一份到插件数据主目录的 `logs/neural-mind.log`（默认 `~/.dsh-neural-mind/logs/neural-mind.log`，旧版在 `DSH_HOME/neural-mind.log`；2 MB 轮转一次）,`/neural-mind/api` 的 `log` 动作返回路径与末尾行数,配置页提供路径、复制与"查看最近日志"。boot 在第一行就失败(API 尚未注册)时,下一次启动也能从这份文件看到现场。

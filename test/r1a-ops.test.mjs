@@ -12,6 +12,7 @@ import { after, test } from 'node:test'
 import { apply, Config } from '../lib/index.js'
 import {
   createFakeCtx,
+  fakeToolsService,
   memoryTable,
   semanticSearchConfig,
   startLexicalEmbedEndpoint,
@@ -80,8 +81,9 @@ function fakeReqRes(body) {
 }
 
 /** 启动带 fake webServer 的插件;seed 在 apply 前写表。 */
-async function boot({ memories = [], hot = [], outbox = [], audit = [], sessions = {}, services = {}, patch = {} } = {}) {
+async function boot({ memories = [], hot = [], outbox = [], audit = [], sessions = {}, services = {}, patch = {}, tools = false } = {}) {
   const fake = createFakeCtx({})
+  const toolService = tools ? fakeToolsService(fake.tools) : undefined
   if (memories.length > 0) {
     fake.tables.memories = memoryTable()
     for (const item of memories) await fake.tables.memories.put(item.id, item)
@@ -104,6 +106,7 @@ async function boot({ memories = [], hot = [], outbox = [], audit = [], sessions
     if (name === 'storageDomain') return fake.fakeStorageDomain
     if (name === 'webServer') return { register: (definition) => { route = definition; return () => {} } }
     if (name === 'sessionQuery') return sessionQuery
+    if (name === 'tools' && toolService !== undefined) return toolService
     return services[name]
   }
   // recallPreview 走注入路径:本文件所有用例的池子都很小、词袋 cos 常低于注入线 0.55,
@@ -350,7 +353,7 @@ test('R1a:expandSource —— 读回来源轮次;hard forget 的区间不展示;
   }
 })
 
-test('SOUL 提议从记忆页恢复后回到暂存(待采纳),不是 active(手滑纠正)', async () => {
+test('SOUL 提议不能从记忆页通用 restore 恢复:回 use-soul-channel,原记录与审计都不动', async () => {
   const env = await boot({
     memories: [
       record({
@@ -367,20 +370,23 @@ test('SOUL 提议从记忆页恢复后回到暂存(待采纳),不是 active(手�
     ],
   })
   try {
+    const auditBefore = env.auditRows()
     const restored = await env.call({ action: 'restore', id: 'm_soul' })
-    assert.equal(restored.ok, true)
-    assert.equal(restored.row.status, 'staged', 'SOUL 提议必须回到待采纳,不能变成 active')
-    assert.equal(env.memoryOf('m_soul').status, 'staged')
-    const audit = env.auditRows().find((row) => row.kind === 'memory-restored')
-    assert.ok(/SOUL 提议/.test(String(audit?.detail)), '审计写明恢复为 SOUL 提议')
-    // 恢复后仍走 SOUL 通道:普通暂存确认继续拒绝,避免被当成普通记忆转正
-    assert.equal((await env.call({ action: 'confirm', id: 'm_soul' })).ok, false)
+    assert.equal(restored.ok, false, '通用恢复只服务普通记忆')
+    assert.equal(restored.code, 'use-soul-channel', '稳定错误码指向 SOUL 专用通道')
+    assert.match(restored.error, /SOUL/)
+    assert.equal(env.memoryOf('m_soul').status, 'archived', '被拒后原状态不变')
+    assert.deepEqual(env.auditRows(), auditBefore, '被拒后整张审计表不变，不只是没有 memory-restored')
+    // SOUL 通道:普通暂存确认继续拒绝,避免被当成普通记忆转正
+    const confirmed = await env.call({ action: 'confirm', id: 'm_soul' })
+    assert.equal(confirmed.ok, false)
+    assert.equal(confirmed.code, 'use-soul-channel')
   } finally {
     await env.fake.dispose()
   }
 })
 
-test('R1a×SOUL:控制台归档 / 彻底隐藏 SOUL 提议也写 soulDecision=ignored(缺陷 B,回执不出现状态洞)', async () => {
+test('R1a×SOUL:通用 archive / hide 不再处理 SOUL 提议(use-soul-channel,记录不动),只能走 SOUL 专用忽略', async () => {
   const env = await boot({
     memories: [
       record({ id: 'm_soul_a', entity: 'soul', status: 'staged', content: '我说话简短,不奉承。', soulMode: 'replace' }),
@@ -388,17 +394,50 @@ test('R1a×SOUL:控制台归档 / 彻底隐藏 SOUL 提议也写 soulDecision=ig
     ],
   })
   try {
-    // 归档(停用)= 用户拒绝这条提议:必须同时写成"忽略",否则 ignoredHistory 看不见它
+    const auditBefore = env.auditRows()
+    // 通用通道必须拒绝并保持原记录不变;归档/隐藏不再代替 SOUL 的"忽略"(无理由、审计口径不同)。
     const archived = await env.call({ action: 'archive', id: 'm_soul_a' })
-    assert.equal(archived.ok, true)
-    assert.equal(env.memoryOf('m_soul_a').status, 'archived')
-    assert.equal(env.memoryOf('m_soul_a').soulDecision, 'ignored', '控制台归档 SOUL 提议 = 忽略')
+    assert.equal(archived.ok, false)
+    assert.equal(archived.code, 'use-soul-channel')
+    assert.equal(env.memoryOf('m_soul_a').status, 'staged', '被拒不归档')
+    assert.equal(env.memoryOf('m_soul_a').soulDecision, undefined, '被拒也不写 soulDecision')
 
-    // 彻底隐藏是终态,但记录同样不应停在"既非采纳也非忽略"
+    // 彻底隐藏不可逆,更不能由通用通道误触 SOUL 提议。
     const hidden = await env.call({ action: 'hide', id: 'm_soul_b' })
-    assert.equal(hidden.ok, true)
-    assert.equal(env.memoryOf('m_soul_b').hidden, true)
-    assert.equal(env.memoryOf('m_soul_b').soulDecision, 'ignored', '彻底隐藏 SOUL 提议 = 忽略')
+    assert.equal(hidden.ok, false)
+    assert.equal(hidden.code, 'use-soul-channel')
+    assert.equal(env.memoryOf('m_soul_b').hidden, undefined, '被拒不隐藏')
+    assert.equal(env.memoryOf('m_soul_b').status, 'staged')
+    assert.equal(env.memoryOf('m_soul_b').soulDecision, undefined)
+    assert.deepEqual(env.auditRows(), auditBefore, '两次拒绝后整张审计表逐行不变，不只排除几个 kind')
+  } finally {
+    await env.fake.dispose()
+  }
+})
+
+test('工具 memory_forget(hard:true) 仍把 SOUL 提议记为 ignored 并级联隐藏/归档、留一条打码审计', async () => {
+  const env = await boot({
+    tools: true,
+    memories: [
+      record({
+        id: 'm_soul_tool', entity: 'soul', kind: 'soul', source: 'assistant', status: 'staged',
+        content: '不要奉承我，先验证再回答。', importance: 6, confidence: 0.7,
+      }),
+    ],
+  })
+  try {
+    const tool = env.fake.tools.get('memory_forget')
+    assert.ok(tool !== undefined, '启用 tools 服务后 memory_forget 真正注册')
+    const out = await tool.execute({ id: 'm_soul_tool', hard: true }, { agent: { session: { id: 'sess-a' } } })
+    assert.ok(out !== undefined)
+    const row = env.memoryOf('m_soul_tool')
+    assert.ok(row !== undefined, '工具路径硬遗忘保留隐藏记录，不物理删除')
+    assert.equal(row.hidden, true)
+    assert.equal(row.status, 'archived')
+    assert.equal(row.soulDecision, 'ignored', '工具归档即忽略：SOUL 回执链不能因控制台专用通道隔离而断掉')
+    const audits = env.auditRows().filter((r) => r.kind === 'forget-hard')
+    assert.equal(audits.length, 1)
+    assert.equal(String(audits[0].detail).includes('不要奉承我'), false, '硬遗忘审计不能落原始正文')
   } finally {
     await env.fake.dispose()
   }

@@ -1,0 +1,452 @@
+{
+  "schema": "dsh-memory/longmemeval-memory-read-v1",
+  "generatedAt": "2026-12-16T20:18:24.674Z",
+  "scope": {
+    "benchmark": "LongMemEval-S cleaned (公开子集或全量由 selection 记录)",
+    "layer": "memory-read-baseline: 原始回合直索，不运行提炼 LLM，不运行回答 LLM；不是官方 QA 准确率",
+    "ingestion": "每条历史 user/assistant 回合一条隔离 event 记录，不用 LLM 提炼；time 取会话时间；超长原文按评估分块上限切段，多向量取最高余弦",
+    "searchPath": "插件真实 createSearch.diagnose({purpose:\"inject\"})；不经过 registerInjection 的查询改写/时间窗/渲染预算/上下文去重",
+    "rawVectorTopK": "纯余弦 top-K 对照，忽略注入闸门、RRF 与时间/证据/工作区系数；仅用于归因"
+  },
+  "settings": {
+    "k": 5,
+    "relevanceGate": {
+      "enabled": true,
+      "soloCos": 0.55
+    },
+    "vectorMinScore": 0.2,
+    "candidateMultiplier": 2,
+    "rrfK": 60,
+    "injectMaxChars": 1500,
+    "chunking": {
+      "chunkPlainMaxChars": 1000,
+      "chunkSize": 1000,
+      "chunkOverlap": 100
+    },
+    "relevanceGateNote": "默认线上口径；本脚本不自动调阈值"
+  },
+  "selection": {
+    "evaluated": 4,
+    "categories": {
+      "knowledge-update": 1,
+      "single-session-assistant": 1,
+      "multi-session": 1,
+      "abstention": 1
+    }
+  },
+  "overall": {
+    "count": 3,
+    "evidenceSessionRecallAt1": 1,
+    "evidenceSessionRecallAtKAny": 1,
+    "evidenceSessionRecallAtKAll": 0.6667,
+    "evidenceSessionMrr": 1,
+    "evidenceTurnHitAtK": 1,
+    "avgInjected": 5,
+    "rawVectorTopK": {
+      "evidenceSessionRecallAt1": 1,
+      "evidenceSessionRecallAtKAny": 1,
+      "evidenceSessionRecallAtKAll": 0.6667,
+      "evidenceSessionMrr": 1,
+      "avgHits": 5
+    },
+    "missedEvidenceSessionAttribution": {
+      "belowCandidateMin": 0,
+      "belowInjectionGate": 0,
+      "passedVectorButRankedOrCut": 0
+    }
+  },
+  "byCategory": {
+    "single-session-assistant": {
+      "count": 1,
+      "evidenceSessionRecallAt1": 1,
+      "evidenceSessionRecallAtKAny": 1,
+      "evidenceSessionRecallAtKAll": 1,
+      "evidenceSessionMrr": 1,
+      "evidenceTurnHitAtK": 1,
+      "avgInjected": 5,
+      "rawVectorTopK": {
+        "evidenceSessionRecallAt1": 1,
+        "evidenceSessionRecallAtKAny": 1,
+        "evidenceSessionRecallAtKAll": 1,
+        "evidenceSessionMrr": 1,
+        "avgHits": 5
+      },
+      "missedEvidenceSessionAttribution": {
+        "belowCandidateMin": 0,
+        "belowInjectionGate": 0,
+        "passedVectorButRankedOrCut": 0
+      }
+    },
+    "knowledge-update": {
+      "count": 1,
+      "evidenceSessionRecallAt1": 1,
+      "evidenceSessionRecallAtKAny": 1,
+      "evidenceSessionRecallAtKAll": 1,
+      "evidenceSessionMrr": 1,
+      "evidenceTurnHitAtK": 1,
+      "avgInjected": 5,
+      "rawVectorTopK": {
+        "evidenceSessionRecallAt1": 1,
+        "evidenceSessionRecallAtKAny": 1,
+        "evidenceSessionRecallAtKAll": 1,
+        "evidenceSessionMrr": 1,
+        "avgHits": 5
+      },
+      "missedEvidenceSessionAttribution": {
+        "belowCandidateMin": 0,
+        "belowInjectionGate": 0,
+        "passedVectorButRankedOrCut": 0
+      }
+    },
+    "multi-session": {
+      "count": 1,
+      "evidenceSessionRecallAt1": 1,
+      "evidenceSessionRecallAtKAny": 1,
+      "evidenceSessionRecallAtKAll": 0,
+      "evidenceSessionMrr": 1,
+      "evidenceTurnHitAtK": 1,
+      "avgInjected": 5,
+      "rawVectorTopK": {
+        "evidenceSessionRecallAt1": 1,
+        "evidenceSessionRecallAtKAny": 1,
+        "evidenceSessionRecallAtKAll": 0,
+        "evidenceSessionMrr": 1,
+        "avgHits": 5
+      },
+      "missedEvidenceSessionAttribution": {
+        "belowCandidateMin": 0,
+        "belowInjectionGate": 0,
+        "passedVectorButRankedOrCut": 0
+      }
+    }
+  },
+  "abstention": {
+    "count": 1,
+    "injectedAny": 1,
+    "cleanAbstentionRate": 0,
+    "note": "不可回答题若插件仍返回任意命中，记为 injectedAny；不代表回答模型一定答错"
+  },
+  "knowledgeUpdate": {
+    "count": 1,
+    "latestEvidenceInjected": 1,
+    "olderEvidenceOnly": 0,
+    "note": "最新证据=按 haystack 日期最晚的 answer_session_ids；olderEvidenceOnly=只命中旧证据而没命中最新证据(可能被过时信息带偏)"
+  },
+  "rows": [
+    {
+      "questionId": "6a1eabeb",
+      "category": "knowledge-update",
+      "abstention": false,
+      "answerSessionCount": 2,
+      "hits": [
+        {
+          "id": "lme:6a1eabeb:answer_a25d4a91_2:10",
+          "sessionId": "answer_a25d4a91_2",
+          "hasAnswer": false,
+          "score": 0.012903225806451613,
+          "relevance": 0.016129032258064516,
+          "cos": 0.7189
+        },
+        {
+          "id": "lme:6a1eabeb:answer_a25d4a91_2:0",
+          "sessionId": "answer_a25d4a91_2",
+          "hasAnswer": true,
+          "score": 0.012698412698412698,
+          "relevance": 0.015873015873015872,
+          "cos": 0.7188
+        },
+        {
+          "id": "lme:6a1eabeb:answer_a25d4a91_2:4",
+          "sessionId": "answer_a25d4a91_2",
+          "hasAnswer": false,
+          "score": 0.0125,
+          "relevance": 0.015625,
+          "cos": 0.6143
+        },
+        {
+          "id": "lme:6a1eabeb:4aaf678f_3:2",
+          "sessionId": "4aaf678f_3",
+          "hasAnswer": false,
+          "score": 0.01230769230769231,
+          "relevance": 0.015384615384615385,
+          "cos": 0.582
+        },
+        {
+          "id": "lme:6a1eabeb:answer_a25d4a91_1:4",
+          "sessionId": "answer_a25d4a91_1",
+          "hasAnswer": true,
+          "score": 0.00819672131147541,
+          "relevance": 0.01639344262295082,
+          "cos": 0.7519
+        }
+      ],
+      "any": true,
+      "all": true,
+      "top1": true,
+      "mrr": 1,
+      "turnHit": true,
+      "rawVector": {
+        "ids": [
+          "lme:6a1eabeb:answer_a25d4a91_1:4",
+          "lme:6a1eabeb:answer_a25d4a91_2:10",
+          "lme:6a1eabeb:answer_a25d4a91_2:0",
+          "lme:6a1eabeb:answer_a25d4a91_2:4",
+          "lme:6a1eabeb:4aaf678f_3:2"
+        ],
+        "sessions": [
+          "answer_a25d4a91_1",
+          "answer_a25d4a91_2",
+          "4aaf678f_3"
+        ],
+        "any": true,
+        "all": true,
+        "top1": true,
+        "mrr": 1,
+        "turnHit": true
+      },
+      "latestEvidenceInjected": true,
+      "olderEvidenceOnly": false,
+      "targetBestCos": 0.7519,
+      "miss": null,
+      "injectedAny": true,
+      "searchDiagnostics": {
+        "poolSize": 413,
+        "vectorModel": "bge-m3-Q8_0.gguf",
+        "vectorRan": true,
+        "vectorHitsAfterGate": 5
+      }
+    },
+    {
+      "questionId": "7161e7e2",
+      "category": "single-session-assistant",
+      "abstention": false,
+      "answerSessionCount": 1,
+      "hits": [
+        {
+          "id": "lme:7161e7e2:answer_sharegpt_5Lzox6N_0:3",
+          "sessionId": "answer_sharegpt_5Lzox6N_0",
+          "hasAnswer": false,
+          "score": 0.01639344262295082,
+          "relevance": 0.01639344262295082,
+          "cos": 0.7985
+        },
+        {
+          "id": "lme:7161e7e2:answer_sharegpt_5Lzox6N_0:11",
+          "sessionId": "answer_sharegpt_5Lzox6N_0",
+          "hasAnswer": false,
+          "score": 0.016129032258064516,
+          "relevance": 0.016129032258064516,
+          "cos": 0.7953
+        },
+        {
+          "id": "lme:7161e7e2:answer_sharegpt_5Lzox6N_0:13",
+          "sessionId": "answer_sharegpt_5Lzox6N_0",
+          "hasAnswer": true,
+          "score": 0.015873015873015872,
+          "relevance": 0.015873015873015872,
+          "cos": 0.7935
+        },
+        {
+          "id": "lme:7161e7e2:answer_sharegpt_5Lzox6N_0:1",
+          "sessionId": "answer_sharegpt_5Lzox6N_0",
+          "hasAnswer": false,
+          "score": 0.015625,
+          "relevance": 0.015625,
+          "cos": 0.7827
+        },
+        {
+          "id": "lme:7161e7e2:answer_sharegpt_5Lzox6N_0:7",
+          "sessionId": "answer_sharegpt_5Lzox6N_0",
+          "hasAnswer": false,
+          "score": 0.015384615384615385,
+          "relevance": 0.015384615384615385,
+          "cos": 0.7817
+        }
+      ],
+      "any": true,
+      "all": true,
+      "top1": true,
+      "mrr": 1,
+      "turnHit": true,
+      "rawVector": {
+        "ids": [
+          "lme:7161e7e2:answer_sharegpt_5Lzox6N_0:3",
+          "lme:7161e7e2:answer_sharegpt_5Lzox6N_0:11",
+          "lme:7161e7e2:answer_sharegpt_5Lzox6N_0:13",
+          "lme:7161e7e2:answer_sharegpt_5Lzox6N_0:1",
+          "lme:7161e7e2:answer_sharegpt_5Lzox6N_0:7"
+        ],
+        "sessions": [
+          "answer_sharegpt_5Lzox6N_0"
+        ],
+        "any": true,
+        "all": true,
+        "top1": true,
+        "mrr": 1,
+        "turnHit": true
+      },
+      "latestEvidenceInjected": null,
+      "olderEvidenceOnly": null,
+      "targetBestCos": 0.7985,
+      "miss": null,
+      "injectedAny": true,
+      "searchDiagnostics": {
+        "poolSize": 550,
+        "vectorModel": "bge-m3-Q8_0.gguf",
+        "vectorRan": true,
+        "vectorHitsAfterGate": 8
+      }
+    },
+    {
+      "questionId": "0a995998",
+      "category": "multi-session",
+      "abstention": false,
+      "answerSessionCount": 3,
+      "hits": [
+        {
+          "id": "lme:0a995998:answer_afa9873b_1:4",
+          "sessionId": "answer_afa9873b_1",
+          "hasAnswer": true,
+          "score": 0.01639344262295082,
+          "relevance": 0.01639344262295082,
+          "cos": 0.6371
+        },
+        {
+          "id": "lme:0a995998:answer_afa9873b_2:2",
+          "sessionId": "answer_afa9873b_2",
+          "hasAnswer": false,
+          "score": 0.016129032258064516,
+          "relevance": 0.016129032258064516,
+          "cos": 0.6177
+        },
+        {
+          "id": "lme:0a995998:answer_afa9873b_2:0",
+          "sessionId": "answer_afa9873b_2",
+          "hasAnswer": false,
+          "score": 0.015873015873015872,
+          "relevance": 0.015873015873015872,
+          "cos": 0.5973
+        },
+        {
+          "id": "lme:0a995998:answer_afa9873b_2:9",
+          "sessionId": "answer_afa9873b_2",
+          "hasAnswer": false,
+          "score": 0.015625,
+          "relevance": 0.015625,
+          "cos": 0.596
+        },
+        {
+          "id": "lme:0a995998:ultrachat_336874:9",
+          "sessionId": "ultrachat_336874",
+          "hasAnswer": false,
+          "score": 0.015384615384615385,
+          "relevance": 0.015384615384615385,
+          "cos": 0.5908
+        }
+      ],
+      "any": true,
+      "all": false,
+      "top1": true,
+      "mrr": 1,
+      "turnHit": true,
+      "rawVector": {
+        "ids": [
+          "lme:0a995998:answer_afa9873b_1:4",
+          "lme:0a995998:answer_afa9873b_2:2",
+          "lme:0a995998:answer_afa9873b_2:0",
+          "lme:0a995998:answer_afa9873b_2:9",
+          "lme:0a995998:ultrachat_336874:9"
+        ],
+        "sessions": [
+          "answer_afa9873b_1",
+          "answer_afa9873b_2",
+          "ultrachat_336874"
+        ],
+        "any": true,
+        "all": false,
+        "top1": true,
+        "mrr": 1,
+        "turnHit": true
+      },
+      "latestEvidenceInjected": null,
+      "olderEvidenceOnly": null,
+      "targetBestCos": 0.6371,
+      "miss": null,
+      "injectedAny": true,
+      "searchDiagnostics": {
+        "poolSize": 484,
+        "vectorModel": "bge-m3-Q8_0.gguf",
+        "vectorRan": true,
+        "vectorHitsAfterGate": 10
+      }
+    },
+    {
+      "questionId": "0862e8bf_abs",
+      "category": "abstention",
+      "abstention": true,
+      "answerSessionCount": 1,
+      "hits": [
+        {
+          "id": "lme:0862e8bf_abs:sharegpt_9l7gjYP_17:1",
+          "sessionId": "sharegpt_9l7gjYP_17",
+          "hasAnswer": false,
+          "score": 0.01639344262295082,
+          "relevance": 0.01639344262295082,
+          "cos": 0.5684
+        }
+      ],
+      "any": false,
+      "all": false,
+      "top1": false,
+      "mrr": 0,
+      "turnHit": false,
+      "rawVector": {
+        "ids": [
+          "lme:0862e8bf_abs:sharegpt_9l7gjYP_17:1",
+          "lme:0862e8bf_abs:answer_c6fd8ebd_abs:10",
+          "lme:0862e8bf_abs:answer_c6fd8ebd_abs:6",
+          "lme:0862e8bf_abs:sharegpt_PSjpANO_35:1",
+          "lme:0862e8bf_abs:sharegpt_8T6d65A_83:1"
+        ],
+        "sessions": [
+          "sharegpt_9l7gjYP_17",
+          "answer_c6fd8ebd_abs",
+          "sharegpt_PSjpANO_35",
+          "sharegpt_8T6d65A_83"
+        ],
+        "any": true,
+        "all": true,
+        "top1": false,
+        "mrr": 0.5,
+        "turnHit": false
+      },
+      "latestEvidenceInjected": null,
+      "olderEvidenceOnly": null,
+      "targetBestCos": 0.5223,
+      "miss": null,
+      "injectedAny": true,
+      "searchDiagnostics": {
+        "poolSize": 523,
+        "vectorModel": "bge-m3-Q8_0.gguf",
+        "vectorRan": true,
+        "vectorHitsAfterGate": 1
+      }
+    }
+  ],
+  "provenance": {
+    "datasetFile": "longmemeval_s_cleaned.json",
+    "datasetBytes": 277383467,
+    "datasetSha256": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442",
+    "datasetTotalQuestions": 500,
+    "embeddingModel": "bge-m3-Q8_0.gguf",
+    "embeddingDimension": 1024,
+    "embeddingBackend": {
+      "kind": "gpu",
+      "devices": [
+        "NVIDIA GeForce RTX 4070 Laptop GPU",
+        "AMD Radeon 780M Graphics"
+      ]
+    },
+    "note": "公开清理版 LongMemEval-S；未上传、未改写官方数据"
+  }
+}

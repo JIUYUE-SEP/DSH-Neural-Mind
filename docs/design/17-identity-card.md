@@ -1,7 +1,7 @@
 ---
 id: 17
 title: "身份卡:称呼与身份事实层"
-verified: 2026-12-16
+verified: 2026-12-17
 code: [lib/identity.js, lib/client/identity-card.js]
 ---
 
@@ -11,14 +11,14 @@ code: [lib/identity.js, lib/client/identity-card.js]
 
 **说人话**:以前只有「用户是谁」（L1 用户画像）、「我的性格」（SOUL）和「做事的规矩」（行为律法），唯独没有一个地方写「我叫什么、别人给我起的外号是什么」。身份卡补的就是这一格：一份很短的文本，每轮固定挂在系统提示词里，让模型知道自己被怎么称呼。卡由用户手写，agent 只能读、不能改；文件为空就等于这一层关着。
 
-**动代码前必须知道**:① 每轮常驻注入，段名 `memory:identity`、序位 405（SOUL 410 之前），**宿主层一段到底**，不像 SOUL 那样按 agent 装；② 拼系统提示词时只读内存里的副本，装配期零文件 I/O，真正的读盘在启动、`agent/pre-step` 轮询与页面读写；③ 页面保存过密钥 / 注入特征 / 长度三关，直接手改文件绕过这三关（与 SOUL / 画像同一边界，不假装堵死）；④ 默认不向子代理的**新装配段**注入用户画像与身份卡（`subagentStaticSections` 可调）；这不是访问控制，fork seed / 已有会话 / 已提交的 system/message 不追溯，子代理仍可自行读文件（§17.6）；⑤ 不做版本历史、不加独立总开关、没有写入工具；⑥ 本文件 `code:` 只声明新增的两个文件：宿主段注册在 `lib/sections.js`、接线在 `lib/index.js`、配置在 `lib/config.js`、页面动作在 `lib/api/persona.js`，它们各有归属文档（§4、§8、§10），必须同提交修订。
+**动代码前必须知道**:① 每轮常驻注入，段名 `memory:identity`、序位 405（SOUL 410 之前），**宿主层一段到底**，不像 SOUL 那样按 agent 装；② 拼系统提示词时只读内存里的副本，装配期零文件 I/O，真正的读盘在启动、`agent/pre-step` 轮询与页面读写；③ 页面保存过密钥 / 注入特征 / 长度三关，直接手改文件绕过这三关（与 SOUL / 画像同一边界，不假装堵死）；④ 默认不向子代理的**新装配段**注入用户画像与身份卡（`subagentStaticSections` 可调）；这不是访问控制，fork seed / 已有会话 / 已提交的 system/message 不追溯，子代理仍可自行读文件（§17.6）；⑤ 不做版本历史、不加独立总开关、没有写入工具；⑥ 本文件 `code:` 只声明新增的两个文件：宿主段注册在 `lib/sections.js`、接线在 `lib/index.js`、配置在 `lib/config.js`、页面动作在 `lib/api/persona.js`，它们各有归属文档（§4、§8、§10），必须同提交修订；页面外壳、三页共用的页内编辑/草稿保护与共享总览通知服从 §18.5。
 
 ## 17.1 结论先行
 
 | 面 | 结论 |
 |---|---|
 | 放什么 | agent 这一侧的身份事实：名字、外号 / 别名、自称。用户那一侧的称呼留在 L1 画像，不重复装（§9 第 18 条：一句话只留一个权威） |
-| 存在哪 | 一个 markdown 文件，默认 `$DSH_HOME/IDENTITY.md`；`identityFile` 可改；全局只有一份，不按 agent / 身份分档 |
+| 存在哪 | 一个 markdown 文件，默认 `~/.dsh-neural-mind/IDENTITY.md`（旧版 `$DSH_HOME/IDENTITY.md`）；`identityFile` 可改；全局只有一份，不按 agent / 身份分档 |
 | 谁写 | 用户：记忆页「身份」页签保存，或直接改文件。agent 只读，没有对应工具 |
 | 怎么生效 | 每轮装配系统提示词时作为静态段带进去（`memory:identity`，order 405）；手改文件在下一轮生效 |
 | 上限 | `identityMaxChars`（默认 2000 字符）：写入超限拒绝；注入超限截断并留标记 |
@@ -33,11 +33,11 @@ code: [lib/identity.js, lib/client/identity-card.js]
 
 ### 17.2.1 路径规则
 
-默认 `$DSH_HOME/IDENTITY.md`（`$DSH_HOME` 是 DSH 的配置根目录；它缺席时退回 `homedir()/.dsh`）。`identityFile` 可以改，规则与画像 / SOUL 一致：
+默认在插件数据主目录下 `IDENTITY.md`（默认 `~/.dsh-neural-mind/IDENTITY.md`；`dataDir` 可改主目录，旧版 `$DSH_HOME/IDENTITY.md` 首次迁移先复制校验、旧文件进备份）。`identityFile` 可以改，规则与画像 / SOUL 一致：
 
 | 配置值 | 结果 |
 |---|---|
-| 空（默认） | `$DSH_HOME/IDENTITY.md` |
+| 空（默认） | 插件数据主目录下的 `IDENTITY.md`（默认 `~/.dsh-neural-mind/IDENTITY.md`） |
 | `~/notes/id.md` | 展开家目录后使用 |
 | 光写 `~`、`~/`、`~\` | **非法**：启动时拒绝、stderr 留一行、记审计 `identity-path-rejected`，**回退默认路径**，不阻断插件启动 |
 | 其它写法 | 原样使用（相对路径相对进程工作目录） |
@@ -116,7 +116,7 @@ code: [lib/identity.js, lib/client/identity-card.js]
    | 注入特征 | `injectionGuard.enabled` 打开且命中外部指令特征 | 拒绝，返回原因码 `injection` | `identity-save-refused` |
    | 长度 | 归一化后超过 `identityMaxChars` | 拒绝，返回原因码 `length` | `identity-save-refused` |
 
-3. **原子写**：先解析真实写入目标——**跟随符号链接**（`$DSH_HOME/IDENTITY.md → ~/dotfiles/IDENTITY.md` 时写链接目标；悬挂链接按链接指向创建目标），不会把用户的链接替换成普通文件；然后确保目录存在（递归 `mkdir`），再走「写临时文件 + 改名」的原子写（权限 `0600`，与 SOUL / 记忆存储同一隐私级别）；文件内容为**空串**或 `正文 + 一个换行`。成功之后更新内存副本、提交版本号 +1，记审计 `identity-saved`。
+3. **原子写**：先解析真实写入目标——**跟随符号链接**（例如 `~/.dsh-neural-mind/IDENTITY.md → ~/dotfiles/IDENTITY.md` 时写链接目标；悬挂链接按链接指向创建目标），不会把用户的链接替换成普通文件；然后确保目录存在（递归 `mkdir`），再走「写临时文件 + 改名」的原子写（权限 `0600`，与 SOUL / 记忆存储同一隐私级别）；文件内容为**空串**或 `正文 + 一个换行`。成功之后更新内存副本、提交版本号 +1，记审计 `identity-saved`。
 4. **失败语义**：内容被拒 → 返回 `{ok:false, error}` 并记 `identity-save-refused`；写盘失败 → **内存副本不变**（不出现「页面显示已保存、文件却没变」的假象），记 `identity-write-failed` 并返回可行动的错误。
 
 ### 17.4.2 没有版本历史
@@ -137,8 +137,8 @@ code: [lib/identity.js, lib/client/identity-card.js]
 |---|---|
 | 头部元信息 | 文件路径、当前字符数 / `identityMaxChars`、轮询间隔、`injectionChars`（当前会注入的正文长度，不含标题与冲突提示）、脏标记 |
 | 空态 | 给填写引导：明确是 **AI 助手自己的**名字 / 外号 / 自称（不是用户的名字，用户称呼归 L1 画像）和一句「填一次，之后每轮生效」，引导打开编辑 |
-| 编辑器 | 文本框 + 保存 / 放弃修改 / 重新加载；保存成功后重新拉快照 |
-| 脏态 | 有未保存修改时禁用「重新加载」，避免覆盖草稿 |
+| 编辑器 | 默认只读预览，点「编辑」进入**页内**文本框（不再用全屏覆盖层）；保存 / 放弃 / 重新读取共用状态机；未改动时保存禁用；保存成功后重新拉快照；失败在编辑块内就地显示 |
+| 脏态 | 有未保存修改时禁用重新加载/页头刷新只给「已保留草稿、未覆盖」提示，切走页签再回来草稿仍在，干净时才随 `refreshKey` 重读 |
 | 截断保护 | 快照最多读回 20,000 字符；超出时标 `truncated` 并**禁用保存**，防止把截断版写回、让文件尾部永久丢失 |
 | 文件不存在 | 默认路径缺失只给空态，不警告；`identityFile` 非空但文件缺失 → 提示「路径可能写错」，并留一次 `identity-file-missing` 审计 |
 | 底部提示 | 「每轮固定注入；默认不进子代理（可在配置页调整）」 |
@@ -178,7 +178,7 @@ code: [lib/identity.js, lib/client/identity-card.js]
 
 ### 17.6.3 不是访问控制
 
-- **只改注入面**：过滤只作用在系统提示词的段文本上，不改文件权限、不删文件、不做鉴权。子代理只要有文件读取能力，就能直接读 `$DSH_HOME/IDENTITY.md`（以及 SOUL / 画像文件）；有网络能力，就能调本机 `/neural-mind/api`。
+- **只改注入面**：过滤只作用在系统提示词的段文本上，不改文件权限、不删文件、不做鉴权。子代理只要有文件读取能力，就能直接读插件数据主目录下的 `IDENTITY.md`（以及 SOUL / 画像文件）；有网络能力，就能调本机 `/neural-mind/api`。
 - **本机 API 也不是鉴权**：同源校验只防浏览器跨站请求（POST + JSON + `x-neural-mind-client`），**没有 `Origin` 的非浏览器调用会放行**。任何能按这个形状发本机 POST 的进程都能读写身份卡和画像；同源防线不是「只有页面能改」的保证。
 - 因此文档统一写「默认不向子代理的新装配段自动注入」，不把默认可见性写成权限边界。真正的强制边界在 DSH 的沙箱与审批策略，本层只减少「无意中把隐私带进子代理上下文」的概率。
 
@@ -206,7 +206,7 @@ code: [lib/identity.js, lib/client/identity-card.js]
 5. **不按 agent / 身份分档**：全局一份。与 SOUL 同一条纪律（§9 第 15 条），角色差异归 preset persona。
 6. **不做「模型裁判」**：内容纪律靠三关检查 + 用户看页面，不额外加一次「让模型先判一遍」的往返。
 7. **不假装堵死手改**：手改文件可以绕过三关，这一点如实写明（与 §9 第 20 条的同类边界一致）。
-8. **不承诺强制边界**：agent（包括子代理）只要有文件 / 网络能力，就能绕过页面直接读 `$DSH_HOME/IDENTITY.md` 或调用本机 API；「子代理默认不自动注入」只是默认可见性，不是 ACL。真正的强制边界归 DSH 的沙箱与审批。
+8. **不承诺强制边界**：agent（包括子代理）只要有文件 / 网络能力，就能绕过页面直接读插件数据主目录下的 `IDENTITY.md` 或调用本机 API；「子代理默认不自动注入」只是默认可见性，不是 ACL。真正的强制边界归 DSH 的沙箱与审批。
 9. **身份卡不是记忆**：不进检索、不进整理、不受生命周期处置，也不占 `injectMaxChars` / `sessionInjectMaxChars`。
 10. **不抢 DSH 与 `AGENTS.md` 的职责**：称呼归卡，人格归 SOUL，规矩归 `AGENTS.md` / 项目链 / 行为律法；冲突时系统人设、`AGENTS.md`、用户当场要求永远更高。
 
@@ -214,7 +214,7 @@ code: [lib/identity.js, lib/client/identity-card.js]
 
 | 键 | 默认 | 层 | 作用 |
 |---|---|---|---|
-| `identityFile` | `''` | 高级 · `volatile` | 身份卡文件路径；空 = `$DSH_HOME/IDENTITY.md`；支持 `~/…`；光写 `~` 非法，启动时拒绝并回退默认 |
+| `identityFile` | `''` | 高级 · `volatile` | 身份卡文件路径；空 = 插件数据主目录下的 `IDENTITY.md`（默认 `~/.dsh-neural-mind/IDENTITY.md`；旧版在 `$DSH_HOME`）；支持 `~/…`；光写 `~` 非法，启动时拒绝并回退默认 |
 | `identityMaxChars` | `2000` | 高级 · `volatile` | 写入与注入上限，范围 **1–20000**：写入超限拒绝；注入超长截断并标记 |
 | `identityPollSeconds` | `5` | 高级 · `volatile` | 外部手改探测的最小间隔（秒；内容逐字比对，不用 mtime） |
 | `subagentStaticSections` | `'same-mind'` | 高级 · `volatile` | 子代理继承哪些静态层：`rules-only` / `same-mind` / `all` |

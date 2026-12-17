@@ -30,11 +30,12 @@
 | §4 | 读取与注入路径:三通道,推拉结合 | [04-inject.md](docs/design/04-inject.md) | `lib/inject.js`、`lib/verify-anchors.js`、`lib/admission.js`、`lib/sections.js`、`lib/inject-render.js`、`lib/inject-assemble.js`、`lib/soul.js`、`lib/injectionlog.js`、`lib/soulreview.js`、`lib/replay.js`、`lib/api.js`、`lib/api/shared.js`、`lib/api/memories.js`、`lib/api/persona.js` |
 | §5 | 检索:纯向量单路(决策②) | [05-search.md](docs/design/05-search.md) | `lib/search.js`、`lib/access.js`、`lib/inject-material.js`、`lib/download.js`、`lib/embed-route.js`、`lib/embed.js`、`lib/sidecar.js`、`lib/api/credentials.js`、`lib/local-embed.js`、`lib/models.js`、`lib/api/models.js`、`lib/client/model-panel.js`、`lib/runtime.js`、`lib/untar.js`、`lib/runtime-manifest.json`、`lib/api/runtime.js` |
 | §6 | 生命周期与能力降级(§7 并入本文档) | [06-lifecycle-degradation.md](docs/design/06-lifecycle-degradation.md) | `lib/rank.js`、`lib/store.js`、`lib/compat.js` |
-| §8 | DSH 接缝映射 v2.0 | [08-host-seams.md](docs/design/08-host-seams.md) | `lib/index.js` |
+| §8 | DSH 接缝映射 v2.0 | [08-host-seams.md](docs/design/08-host-seams.md) | `lib/index.js`、`lib/data-home.js` |
 | §10 | 配置项清单（Schemastery 账本） | [10-config-ledger.md](docs/design/10-config-ledger.md) | `lib/config.js` |
 | §14 | 使用观测与容量统计 | [14-observability.md](docs/design/14-observability.md) | `lib/usage.js`、`lib/api/observe.js`、`lib/logfile.js`、`lib/globalstate.js`、`lib/feedback.js` |
 | §16 | 记忆整理:事件、未决与行为律法 | [16-memory-curation.md](docs/design/16-memory-curation.md) | `lib/curate.js`、`lib/curate-topic.js`、`lib/curate-digest.js`、`lib/curate-rule.js`、`lib/curate-schedule.js`、`lib/hidden-ranges.js` |
 | §17 | 身份卡:称呼与身份事实层 | [17-identity-card.md](docs/design/17-identity-card.md) | `lib/identity.js`、`lib/client/identity-card.js` |
+| §18 | 记忆控制台:九入口外壳、共享数据层与只读工作台 | [18-console.md](docs/design/18-console.md) | `lib/client/shell.js`、`lib/client/store.js`、`lib/client/runtime.js`、`lib/client/components.js`、`lib/client/overview-card.js`、`lib/client/overview-health.js`、`lib/client/browse-card.js`、`lib/client/browse-detail.js`、`lib/client/rules-card.js`、`lib/client/profile-card.js`、`lib/client/soul-card.js`、`lib/client/recall-card.js`、`lib/client/recall-views.js`、`lib/client/config-card.js`、`lib/client/config-editors.js`、`lib/client/config-fields.js`、`lib/client/audit-card.js`、`lib/client/locale.js`、`lib/client/css.js`、`lib/client/index.js`、`lib/client/i18n/rules.js`、`lib/client/css/rules.js` |
 
 > **索引只列现行设计**：§7（能力降级）并入 §6 的文档（编号保留，代码注释里的 `§7` 仍指能力降级）；§9（不做清单）与 §12（决策记录与差异化定位）的正文在本文，没有独立文件，故不占索引行；§11（实施路线）与 §13（审核溯源）是历史，随 2026-11-19 文档重建移除（git 历史可查）。§15(项目规则与 AGENTS.md 托管块)尚未实现，编号保留、暂无草稿。机制退役时删文档 + 删索引行，编号留空号、永不复用。
 
@@ -144,6 +145,9 @@
 
 ## 17. 身份卡
 > 现行设计（2026-12-06 随工作树落地，未发布）：**[§17 身份卡](docs/design/17-identity-card.md)**——用户手写的称呼 / 外号 / 自称作为宿主层 `memory:identity` 段（order 405）每轮注入；agent 只读，空文件即关闭；子代理默认不自动注入该段（默认可见性，不是访问控制；fork seed / 已有会话 / 已提交消息不追溯）。
+
+## 18. 记忆控制台
+> 现行设计（2026-12-16 随工作树落地，未发布）：**[§18 记忆控制台](docs/design/18-console.md)**——九个一级入口按「日常使用 / 常驻设定 / 管理」分组且不合并；总览是工作台、运行详情默认折叠；共享 store 管总览与写后失效；画像/身份/SOUL 页内编辑；律法三段与恢复为候选；新增热缓冲只读、主题跳转、归一化召回记录与结构化错误码。存储、检索与注入算法不变。
 
 ---
 

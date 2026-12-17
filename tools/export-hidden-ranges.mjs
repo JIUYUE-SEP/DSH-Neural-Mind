@@ -25,6 +25,7 @@
 import { existsSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { resolveDataHome } from '../lib/data-home.js'
 
 /** 域内目录 → 记录形状(两者都可能有 hidden 标记)。 */
 const HIDDEN_TABLES = ['memories', 'hotbuffer']
@@ -35,10 +36,11 @@ function defaultHome(env = process.env) {
 }
 
 function parseArgs(argv) {
-  const options = { home: '', out: '', dryRun: false }
+  const options = { home: '', dataHome: '', out: '', dryRun: false }
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]
     if (arg === '--home') options.home = argv[++i] ?? ''
+    else if (arg === '--data-home') options.dataHome = argv[++i] ?? ''
     else if (arg === '--out') options.out = argv[++i] ?? ''
     else if (arg === '--dry-run') options.dryRun = true
     else if (arg === '--help' || arg === '-h') options.help = true
@@ -236,8 +238,8 @@ function formatRanges(ranges) {
 }
 
 /** 执行导出;返回结果供测试/调用方判断,不 process.exit。 */
-export function runExport({ home = defaultHome(), out = '', dryRun = false, deps = {} } = {}) {
-  const target = out !== '' ? resolve(out) : join(home, 'neural-mind-hidden.jsonl')
+export function runExport({ home = defaultHome(), targetHome = home, out = '', dryRun = false, deps = {} } = {}) {
+  const target = out !== '' ? resolve(out) : join(targetHome, 'neural-mind-hidden.jsonl')
   const result = collectHiddenRanges(home, deps)
   const summary = { ...result, out: target, written: 0, merged: result.ranges.length, carried: 0, backedUp: false, unchanged: false, dryRun }
   if (result.hiddenRecords > 0 && result.ranges.length === 0) {
@@ -282,15 +284,19 @@ function main() {
     return 1
   }
   if (options.help) {
-    process.stdout.write('用法: node tools/export-hidden-ranges.mjs [--home DSH_HOME] [--out 文件] [--dry-run]\n')
+    process.stdout.write('用法: node tools/export-hidden-ranges.mjs [--home DSH_HOME|数据目录] [--data-home 目标主目录] [--out 文件] [--dry-run]\n')
     return 0
   }
   const home = options.home !== '' ? resolve(options.home) : defaultHome()
+  const explicitDataHome = typeof options.dataHome === 'string' ? options.dataHome.trim() : ''
+  const targetHome = explicitDataHome !== ''
+    ? resolveDataHome(explicitDataHome, process.env).path
+    : options.home !== '' ? home : resolveDataHome('', process.env).path
   try {
     if (!existsSync(join(home, 'storages', 'neural_mind'))) {
       throw new Error(`找不到 ${join(home, 'storages', 'neural_mind')};确认 DSH_HOME 或先跑过插件`)
     }
-    const result = runExport({ home, out: options.out, dryRun: options.dryRun })
+    const result = runExport({ home, targetHome, out: options.out, dryRun: options.dryRun })
     const lines = [
       `域目录: ${result.domainDir}`,
       `hidden 记录: ${result.hiddenRecords} 条;本次区间: ${result.ranges.length} 条;合并后共 ${result.merged} 条(沿用旧清单 ${result.carried});跳过(无 sessionId): ${result.skipped};坏文件: ${result.brokenFiles}`,

@@ -81,3 +81,4 @@ node tools/check-ops.mjs                   # 操作队列：OP 编号 / 定稿�
 - 换 `DSH_HOME` 后旧 `storages/memory*` 不再迁入 `neural_mind`（迁移已随 §16.14 删除）；硬遗忘靠 `$DSH_HOME/neural-mind-hidden.jsonl`（fail-closed，坏文件停提炼）。
 - 配了 `llm.extract` / `llm.overview` 后，模型名 / 凭据类错误走 `outbox.markDeferred`：批次退回 pending、不涨重试、不进死信；改失败语义时别把它并回普通重试（死信会连 L0 一起清掉）。
 - `privateWorkspaces` 只保证正文不进**外部 embedding**、不跨工作区召回/注入；提炼与概览仍会把正文发给当前/选定 LLM（可能云端）。不要把“隐私”写成“不出机器”。
+- 任何会启动真实 DSH 子进程的 E2E/烟测必须同时隔离 `DSH_HOME` 与 `NEURAL_MIND_HOME`：插件数据默认在用户家目录的独立主目录，不再跟着 `DSH_HOME` 走。需要预置 SOUL 等非空插件的临时测试要对脚本自有临时目录显式选 `dataDir: legacy`（或按正常安装流程建目录），不能把无主非空目录当新装，更不能拿真实库试探。

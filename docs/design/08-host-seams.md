@@ -1,11 +1,11 @@
 ---
 id: 8
-title: "DSH 接缝映射 v2.0(已对照宿主发行版源码逐条核实;v2.0 基线 0.2.0-rc.1,现行认证基线 0.2.3-alpha.2 / build ffe65ce6c62e)"
-verified: 2026-12-06
-code: [lib/index.js]
+title: "DSH 接缝映射 v2.0(已对照宿主发行版源码逐条核实;v2.0 基线 0.2.0-rc.1,现行认证基线 0.3.0-rc.4 / build 63fc956a03bd)"
+verified: 2026-12-18
+code: [lib/index.js, lib/data-home.js]
 ---
 
-# §8 DSH 接缝映射 v2.0(已对照宿主发行版源码逐条核实;v2.0 基线 0.2.0-rc.1,现行认证基线 0.2.3-alpha.2 / build ffe65ce6c62e)
+# §8 DSH 接缝映射 v2.0(已对照宿主发行版源码逐条核实;v2.0 基线 0.2.0-rc.1,现行认证基线 0.3.0-rc.4 / build 63fc956a03bd)
 
 **这份文档管什么**：插件用了宿主的哪些服务 / 事件 / 消息形状，逐条记着"哪个版本核实过"。
 
@@ -56,12 +56,14 @@ code: [lib/index.js]
 > **2026-12-05(0.2.3-alpha.2,build `ffe65ce6c62e`)补记**:浏览器半改成压缩产物(字符串值多用反引号、逗号/冒号后不留空格),9 条 `ui-*` 断言按新写法重写;这 9 条涉及的服务与槽位都还在,`check:host` 从 42/51 回到 51/51。逐条对照见 §8.2。
 >
 > **2026-12-06 补记**:§8.1 表补身份卡的静态段(`memory:identity`、order 405、宿主层一段到底)与「画像 / SOUL / 身份卡外部手改轮询」两行。复用既有 `ctx.systemPrompt.section` 与 `agent/pre-step` 接缝,没有新增宿主接口;机制见 §17。
+>
+> **2026-12-18(0.3.0-rc.4,build `63fc956a03bd`)补记**:逐项核对安装内 `docs/upgrade-guide` 从 0.2.3-alpha.2 到 rc.4 的相邻条目,并对照 rc4 实时服务契约。工具仍以 `tools.register(definition)` 注册,宿主目录列出四个记忆工具,真实调用到达插件入口(当前工作区按配置停用,返回停用提示,不代表四个工具的业务路径都经实测);`agents` 只用于 `list()` 和事件,不创建 Agent;`agent/pre-step` 仍返回 `PreStepDecision`;客户端只经宿主模块表 `require("react")` 使用 `createElement` 与常用 hooks,不打包 React,不触碰被移除 API。新版时间上下文提醒按 `source.kind` 区分、不靠正文前缀读取;插件只消费 `source.kind === 'user'` 的用户正文,不依赖提醒正文字面。包清单补正式 `engines.dsh` 声明(`^0.2.3-alpha.2 || ^0.3.0-rc.4`),不改运行时协议、存储或界面。rc4 上 `check:host` 51/51、声明校验通过、`check:shapes` 10/10;桌面宿主中插件行 `active`,记忆侧栏入口可见,使用观测落盘。
 
 > **路径口径(v1.9 复核;v2.0 换源)**:v1 表的路径一律相对 **GitHub 仓库根**(基线 commit `c291e796` = 0.1.5-rc.2);`docs/*.md` 是 `docs/subsystems/*.md` 的简写。复核时把 `core/…`/`preset/…` 补全为 `packages/core/…`(原文漏了前缀,按原路径在那个 commit 上查不到文件);补全后行号逐条对齐。**v2.0 起基线换成发行版**:`@deepseek-ai/*` 包的 `lib/index.js`(压缩成单文件)与 `README.zh.md`(官方包级的权威来源,**复核宿主接口约定优先读它**)。`app.asar` 不是目录,普通 `fs.readdir` 会报 `ENOTDIR`;抽取可用 `tools/lib/host-asar.mjs` 的 `extractHostPackages`。
 
-### 8.2 客户端 UI 接缝与插件声明(0.2.3-alpha.2)
+### 8.2 客户端 UI 接缝与插件声明(rc4 复验通过;原始对照 0.2.3-alpha.2)
 
-**插件声明**(`check:host` 第 ④ 段逐项核对):`package.json` 的 `dsh.client.inject` 只列 `@deepseek-ai/dsh-client-locale`、`@deepseek-ai/dsh-client-ui-settings`、`@deepseek-ai/dsh-client-ui-renderer` 三个包,三者在 live 宿主里都存在;`dsh.client.platform` 必须是 `"web"`,`exports["./client"]` 必须指向预构建的 `lib/client.js`(宿主**不编译**浏览器半,直接按字节取走),`dsh.bundle.patch` 必须指向 `cordis.patch.yml`。宿主 0.2.1 起还有 `engines.dsh` / DSH peer 依赖的版本门禁:本插件**没有声明** `engines.dsh`,所以门禁放行;要声明就写 `package.json` 的 `engines.dsh`,不兼容时宿主可以对具体版本显式豁免(用户承担风险)。
+**插件声明**(`check:host` 第 ④ 段逐项核对):`package.json` 的 `dsh.client.inject` 只列 `@deepseek-ai/dsh-client-locale`、`@deepseek-ai/dsh-client-ui-settings`、`@deepseek-ai/dsh-client-ui-renderer` 三个包,三者在 live 宿主里都存在;`dsh.client.platform` 必须是 `"web"`,`exports["./client"]` 必须指向预构建的 `lib/client.js`(宿主**不编译**浏览器半,直接按字节取走),`dsh.bundle.patch` 必须指向 `cordis.patch.yml`。宿主 0.2.1 起还有 `engines.dsh` / DSH peer 依赖的版本门禁:本插件从 2026-12-18 起在 `package.json` 的 `engines.dsh` 正式声明 `^0.2.3-alpha.2 || ^0.3.0-rc.4`,运行中的 rc4 在范围内,宿主接受后插件行保持 `active`。不兼容时宿主可以对具体版本显式豁免(用户承担风险);真实接口不匹配应修代码或声明,不能用豁免冒充兼容。
 
 **2026-12-05 的 9 条 UI 断言:只改写法,不改语义**。0.2.3-alpha.2 的浏览器半是压缩产物:字符串值从双引号改反引号(带点的对象键仍用双引号)、逗号/冒号后不留空格;`settings.section`、`sidebar.panellist` 的声明仍由 `slots.registerFactory` 的 `children` 携带,只是键值之间的空格没了。9 条断言因此从"逐字符匹配 0.2.2-rc.1 的排版"改成"匹配同一标识符 / 调用形状 / 槽位名 / `kind`,放宽引号与空白"。逐条对照:
 
@@ -103,7 +105,11 @@ code: [lib/index.js]
 
 **2026-12-05 在 0.2.3-alpha.2(build ffe65ce6c62e)上复测**:`check:host` **51/51**;`check:design` 通过。2026-11-26 首次在同一 build 上跑时是 **42/51**:9 条失败全在 `ui-*`(configForms / ConfigFormController.mutate / settings.section slot / sidebar.panellist / main keyed 槽 / renderer slots),原因是断言按 0.2.2-rc.1 的非压缩排版写成,读不到压缩产物里的同义片段——**不是插件侧行为变化**;现已按 §8.2 的对照表逐条改写。宿主运行时也在变化:Schemastery 宿主内置 3.20.0-alpha.1,插件锁 ^3.18.4 并用自己那份;红线仍是"必须支持 `.volatile()`"。发布前若换到新的宿主小版本,先跑 `check:host`、对照 §8.2,别把产物排版差异当成插件坏了。
 
-**两个安装目录同一口径。** `DSH_HOME/neural-mind-models`(模型)与 `DSH_HOME/neural-mind-runtime`(内核)都必须读 `process.env.DSH_HOME`;`runtimeDirOf` 曾经在装配点被误传成配置对象,导致内核恒定装到 `~/.dsh` 而模型装到 `DSH_HOME`,换 home 或删 profile 后留下上百 MB 孤儿文件。装配级测试现在会同时读回这两个目录。
+**插件独立数据主目录（2026-12-17）。** 所有插件自有路径由 `lib/data-home.js` 统一决定：默认主目录 `~/.dsh-neural-mind`（配置 `dataDir` 可改绝对路径/`~/…`；空走默认，非法值回退默认并告警），模型在 `models/`、内核在 `runtime/`、日志在 `logs/neural-mind.log`、SOUL/身份卡/隐藏范围在主目录根、四个存储域在 `storages/<域名>`。`runtimeDirOf` / `modelDirOf` / `logPathOf` / `resolveSoulPath` / `resolveIdentityPath` / `hiddenRangesPath` 都接同一主目录，不再各自拼 `DSH_HOME`；文件路径支持 `dataPaths` 逐项覆盖以承接失败回退。显式 `dataDir: legacy` 或 `~/.dsh` 仅在首次迁移前主动沿用旧版 `DSH_HOME/neural-mind-*` 与根文件布局或全新环境有效，**不是已迁移后的自动回滚开关**。
+
+**宿主存储位置不动，物理数据迁出。** DSH 的 `storageDomain.open(spec)` 只接收域名，无法给四个域另指根目录，因此宿主仍从 `DSH_HOME/storages/neural_mind*` 读写；`prepareDataHome` 在首次启动、第一行 logger 之前把插件自己的这些路径变成指向主目录的目录联接/符号链接（模型与内核也如此，但下载器/加载器本身已原生读新路径）。新装的空目录直接建链接；旧数据先复制到同卷临时件并逐文件 SHA-256 校验，再原子改名，最后把原件移入主目录下 `.migration-backup/<UTC 时间>/` 并切链接。中断/校验失败只清理本次临时副本；复制异常、冲突或链接失败保留旧位置并写入健康告警，不把旧记忆误判为空库。已经指向目标的链接与重复启动幂等，不重复备份。
+
+**所有权、持久降级与备份收口。** 独立主目录的 `.neural-mind-home.json` 标明归插件管理，并持久记录各文件当前活动来源与切链后尚未完成的备份。复制失败或目标冲突的文件继续使用旧源、每次启动重试并告警，隐藏区间不会因链接已切走而静默读空；旧文件本身是符号链接时保留链接作活动路径。指向用户自有共享目录的外链只告警，不复制、不改链、不搬原目录。无关文件的非空目标整体拒绝接管且不写标记；仅空目录/只含空目录或已证明归插件的目录可作为目标。标记保存失败只告警不回退已可用布局；物理别名路径按真实文件身份判同，不把活数据搬进备份。备份失败记账后每次启动重试直到成功，备份不自动删除。真正动旧目录/文件前先把保守意图写入 `activeFiles`/`pendingBackups`；若基线写不下则本次不迁移，若最终状态写失败且基线无法证明当前禁止区间来源，启动把原因传给 `loadHiddenRanges` 的 `forceBlockedReason`，快照 `blocked:true` 停提炼，绝不把不可确认当 0 条。改回曾用过的旧主目录时，只有实际链接仍指向目标、或旧候选文件已迁空而目标活动文件确实存在，才沿用目标标记；否则以当前链接指向的主目录为准。程序文件仍由 DSH 安装到 profile，不归本机制搬移；未显式指定测试目录的测试进程落到进程专属临时沙箱，只由隔离夹具显式打开真实启动分支。
 
 **接线拆成按子系统的 wire 函数（0.7.0 复审）。** `boot()` 曾经是 370 行的单一函数,串行构造 17 个句柄并混合降级、清扫、重嵌入与清理。现在拆成 `wireStorage` / `wireEmbedding` / `wireReadPath` / `wireWritePath` / `wireSurface` / `wireTurnPipe` / `wireMaintenance` + `createCleanup`,`boot()` 只剩 30 行决定顺序。
 
@@ -119,6 +125,6 @@ code: [lib/index.js]
 
 **整理层的定时器与监听必须挂在 `ctx.effect` 的 disposer 上**（§16.8.2）：`lib/curate-schedule.js` 暴露 `dispose()`,热重建 / 卸载时解绑;写回记忆、行为律法、归档与"用户确认律法"共用 `withMemoryWrite` 那条串行链;失败只记审计 `curation-failed`,不影响写入与注入。**当前状态**:整理层（`lib/curate*.js`）已落地,`curation.enabled=false` 时不挂定时器且手动入口返回不可用;事件写入与注入不依赖它。停用工作区（`disabledWorkspaces`）不参与整理,也不生成 / 刷新 / 自动归档其律法。
 
-**禁止区间（hard forget 的会话区间，§16.14.2）是启动路径上的独立一步**：`lib/hidden-ranges.js` 读 `$DSH_HOME/neural-mind-hidden.jsonl`（不在 `storages/` 下,清库带不走）,必须在 `extractor.flushAll()` **之前**加载完、且不受 `curation.enabled` 影响;文件存在但整份不可解析或超过 1000 条 → **fail-closed**（停提炼 + 健康告警）,不许"记一条审计继续跑"。**当前状态**:文件与加载器已落地;这个顺序不能变——晚于提炼生效,补提炼就会把用户明确忘掉的对话重新写成事件。整份坏文件停提炼;单行损坏只跳过该行并审计。导出工具 `tools/export-hidden-ranges.mjs` 合并旧目标并保留 `.bak` 备份。
+**禁止区间（hard forget 的会话区间，§16.14.2）是启动路径上的独立一步**：`lib/hidden-ranges.js` 默认读插件数据主目录下的 `neural-mind-hidden.jsonl`（旧版在 `$DSH_HOME` 根下；不在 `storages/` 下,清库带不走）,必须在 `extractor.flushAll()` **之前**加载完、且不受 `curation.enabled` 影响;文件存在但整份不可解析或超过 1000 条 → **fail-closed**（停提炼 + 健康告警）,不许"记一条审计继续跑"。**当前状态**:文件与加载器已落地;这个顺序不能变——晚于提炼生效,补提炼就会把用户明确忘掉的对话重新写成事件。整份坏文件停提炼;单行损坏只跳过该行并审计。导出工具 `tools/export-hidden-ranges.mjs` 合并旧目标并保留 `.bak` 备份。
 
 **旧库迁移失败快照与健康卡文案退场（§16.14.1）。** `store.migrationFailure`、`legacy-domain-migrate-failed` 审计、健康卡的"旧库迁移失败,数据仍在 <旧目录>"一起删除:清库之后启动不再读 `memory` / `memory_extract` 旧域,没有这种状态可报。总览响应里**已没有** `migration` 字段(客户端与 i18n 的旧迁移卡已删),也没有"读永远为 null 的死分支"残留。

@@ -7,6 +7,8 @@
  *
  * 机制:
  *  1. 建一个全新 `%TEMP%` DSH_HOME(拒绝任何含 `.dsh/profiles` 的路径);
+ *     独立数据目录功能起,同时用 NEURAL_MIND_HOME 把插件自己的主目录也钉在这个临时区内,
+ *     不让子进程按真实用户家目录解析 `~/.dsh-neural-mind`;两个 home 都随临时区清理。
  *  2. `--from-default-profile headless --dump-config` 建一次性 headless profile;
  *  3. `plugin add` 装两个本地包:`test/fixtures/mock-llm-bundle`(测试专用,注册 provider `mock`/`mock-1`)
  *     和本仓库插件;
@@ -158,6 +160,12 @@ if (homeLower.includes('\\.dsh\\') || homeLower.includes('/.dsh/') || homeLower.
 mkdirSync(home, { recursive: true })
 const workspace = join(home, 'workspace')
 mkdirSync(workspace, { recursive: true })
+// 插件数据已独立于 DSH_HOME:必须同时隔离,否则真实对话会把 mock 向量、记忆和审计写进用户真实库。
+const dataHome = join(home, 'neural-mind-home')
+// 默认冒烟要预置 SOUL.md 再启动。独立主目录拒绝接管非空且没有所有权标记的目录,所以该模式
+// 显式使用 dataDir=legacy,把预置文件和插件数据都放在本脚本自有的临时 DSH_HOME 旧布局里。
+// 普通 E2E 继续走默认独立主目录,两条路径都不接触真实库。
+const memoryRoot = defaultSmoke ? home : dataHome
 const logsDir = join(home, 'e2e-logs')
 mkdirSync(logsDir, { recursive: true })
 const mockLog = join(home, 'mock-llm.log')
@@ -165,6 +173,7 @@ writeFileSync(mockLog, '', 'utf8')
 if (defaultSmoke) writeFileSync(join(home, 'SOUL.md'), '# E2E SOUL\n\nE2E-SOUL-PERSONA: 回答保持简短。\n', 'utf8')
 console.log(`宿主:${identity.name} ${identity.version}(build ${identity.build})`)
 console.log(`DSH_HOME(隔离):${home}`)
+console.log(`NEURAL_MIND_HOME(隔离):${dataHome}`)
 console.log(`mock bundle:${MOCK_BUNDLE_DIR}`)
 console.log(`plugin:${pluginPath}`)
 if (defaultSmoke) console.log('模式:default-smoke(extractBatchTurns=1,非默认批次;SOUL 开启)')
@@ -175,12 +184,13 @@ function run(label, args, { logFile } = {}) {
     ...process.env,
     ELECTRON_RUN_AS_NODE: '1',
     DSH_HOME: home,
+    NEURAL_MIND_HOME: dataHome,
     ...(logFile === undefined ? {} : { DSH_MOCK_LLM_LOG: logFile }),
   }
   commands.push({
     label,
     command: `"${DSH_EXE}" --expose-internals "${DSH_CLI_JS}" ${args.map((arg) => JSON.stringify(arg)).join(' ')}`,
-    env: { DSH_HOME: home, DSH_MOCK_LLM_LOG: logFile ?? null },
+    env: { DSH_HOME: home, NEURAL_MIND_HOME: dataHome, DSH_MOCK_LLM_LOG: logFile ?? null },
   })
   const result = spawnSync(DSH_EXE, ['--expose-internals', DSH_CLI_JS, ...args], {
     cwd: workspace,
@@ -272,7 +282,7 @@ function findSessionLog(sessionId) {
   return matches[0]
 }
 function memoryRecordFiles() {
-  const dir = join(home, 'storages', 'neural_mind', 'memories')
+  const dir = join(memoryRoot, 'storages', 'neural_mind', 'memories')
   return existsSync(dir) ? readdirSync(dir).filter((name) => name.startsWith('m_') && name.endsWith('.json')) : []
 }
 
@@ -299,7 +309,7 @@ try {
   // 3. profile patch:默认模型指向 mock;普通 E2E 关提炼/SOUL 保持确定性;
   //    --default-smoke 则开启二者,并把批次降到 1(报告里标注非默认批次)。
   const pluginConfig = defaultSmoke
-    ? '    extractEnabled: true\n    extractBatchTurns: 1\n    extractIdleMinutes: 1\n    soulEnabled: true\n'
+    ? '    dataDir: legacy\n    extractEnabled: true\n    extractBatchTurns: 1\n    extractIdleMinutes: 1\n    soulEnabled: true\n'
     : '    extractEnabled: false\n    soulEnabled: false\n'
   // 端点必须在写 profile 之前起来:配置里要写它的真实端口,而 run1 落盘时就要用它算向量。
   embedEndpoint = await startEmbedEndpoint()
@@ -451,10 +461,9 @@ if (embedEndpoint !== null) embedEndpoint.close()
 const reportFile = join(home, 'e2e-report.json')
 if (passed && !keep) {
   rmSync(home, { recursive: true, force: true })
-  console.log('E2E PASS(临时 DSH_HOME 已清理;--keep 可保留)')
+  console.log('E2E PASS(临时 DSH_HOME 与 NEURAL_MIND_HOME 已清理;--keep 可保留)')
   process.exit(0)
 }
 console.log(`E2E ${passed ? 'PASS' : 'FAIL'} — home 保留:${home}`)
 if (existsSync(reportFile)) console.log(`报告:${reportFile}${reportPath === undefined ? '' : ` / ${resolve(reportPath)}`}`)
 process.exit(passed ? 0 : 2)
-

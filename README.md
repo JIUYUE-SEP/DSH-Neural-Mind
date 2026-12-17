@@ -29,6 +29,29 @@ dsh plugin --profile <profile> add /path/to/neural-mind   # 或 github: 地址
 
 **启用验证**：重载后主侧栏出现「记忆」（在「自动化任务」下面）；点开总览，健康检查里的存储 / 提炼 / 自动召回应为正常。
 
+### 插件数据放哪（独立目录）
+
+从这一版起，插件自己拥有的数据默认放在用户主目录的 `~/.dsh-neural-mind/`，不再堆进 `~/.dsh`：
+
+```text
+~/.dsh-neural-mind/
+├─ models/                  # 模型文件（semanticSearch.modelDir 可另指）
+├─ runtime/                 # 本地推理内核
+├─ storages/                # neural_mind 与三个辅助域
+├─ logs/neural-mind.log     # 运行日志（2 MB 轮转 .1）
+├─ SOUL.md                  # 人格（soulFile 可另指）
+├─ IDENTITY.md              # 身份卡（identityFile 可另指）
+└─ neural-mind-hidden.jsonl # 硬遗忘禁止区间（存在时）
+```
+
+**DSH 自己的东西仍在 `~/.dsh`**：插件程序由 DSH 装进 profile（本地目录安装时通常只是一个指向源码目录的链接），DSH 的配置、会话、凭据与其他插件不受影响。四个记忆存储域由 DSH 的存储接口固定在 `~/.dsh/storages/`；插件首次启动时自动在那儿建立**目录链接**（Windows 是无需管理员权限的目录联接，macOS / Linux 是目录符号链接），实际文件在新目录。若文件系统不允许建链接，则明确告警并保留/回退原位置，不会把旧记忆当成空库。
+
+**老用户升级**：首次启动发现旧位置有数据时，先复制到新目录的同级临时位置并逐文件做 SHA-256 校验，通过后才改名为正式文件/目录，再把原件移到 `~/.dsh-neural-mind/.migration-backup/<时间>/` 作为备份，最后切换链接或让新位置接管。复制校验失败、目标已有不同内容或链接失败时保留旧位置并告警；文件型数据逐项继续使用旧源，待处理项写入新主目录的 `.neural-mind-home.json` 状态，后续启动会重试并持续告警，不会因链接已切走就静默读另一份。备份暂时失败会每次启动重试搬入备份。成功项与失败项可能暂时并存，直到冲突/故障解除；备份不会自动删除。已经按上述布局迁好的目录、或重复启动，不会重复复制或生成新备份。
+
+**改位置**：高级配置 `dataDir` 可填 `~/…` 或绝对路径（默认留空 = `~/.dsh-neural-mind`）。改到一个**不存在、空目录或只含空子目录**的新位置时，下次重挂载会把当前主目录的数据复制过去、校验并保留旧主目录为备份；已有无关文件的非空目录不会被接管或写入标记，插件明确告警并继续用原布局。目标里若已有不同内容则不覆盖；文件型冲突逐项保留旧源并跨重启持续告警，目录型冲突保留原目录，其余可用项可能已迁到新位置。该字段是普通高级配置（不在记忆页常用卡里），写进 profile 的 `cordis.patch.yml`；改后需重载插件。多跳改目录时以最近一次成功保存的插件状态确定当前活动文件来源。
+
+**`legacy` 与回滚**：`dataDir: legacy`（或 `~/.dsh`）只用于**尚未迁移前主动选择继续旧布局**或全新环境；一旦已迁到独立目录，再改成 `legacy` 不会自动把文件搬回旧版 `.dsh` 根，也不应把它当回滚开关。需要回滚时先停 DSH，依据 `.migration-backup/<时间>/` 的备份与日志恢复原件、移除对应目录链接，再配置 `legacy`；真实升级或调整前仍建议先备份整个数据目录。
+
 ## 五分钟上手
 
 1. 安装并重载 DSH，打开主侧栏「记忆」→ **总览**，确认健康检查没有红色项。
@@ -41,9 +64,9 @@ dsh plugin --profile <profile> add /path/to/neural-mind   # 或 github: 地址
 
 一句话：回合结束后原文先进 L0 热缓冲（秒级可检索），攒批后由后台 LLM 提炼成**事件**（发生过的事）/ **未决** / 行为律法候选，并整理出主题概览；每轮开场检索相关事件并注入，注入前过相关性闸门；条目走「印证强化 / 质疑衰减」的生命周期，**归档不物理删除**。
 
-**SOUL 自我设定**：`$DSH_HOME/SOUL.md` 是 agent 自己的「人物设定」（性格、信条、口吻），跨会话跨身份一致；agent **只能提议**，你在记忆页采纳后才落笔。五层分工（规矩 `AGENTS.md` / 角色 preset / 人格 SOUL / 事实记忆 / 身份卡）与优先级写死在设计合同里。
+**SOUL 自我设定**：插件数据主目录下的 `SOUL.md`（默认 `~/.dsh-neural-mind/SOUL.md`，`soulFile` 可改）是 agent 自己的「人物设定」（性格、信条、口吻），跨会话跨身份一致；agent **只能提议**，你在记忆页采纳后才落笔。五层分工（规矩 `AGENTS.md` / 角色 preset / 人格 SOUL / 事实记忆 / 身份卡）与优先级写死在设计合同里。
 
-**身份卡**：`$DSH_HOME/IDENTITY.md` 放 agent 这一侧的称呼事实（名字 / 外号 / 自称），每轮固定注入；用户手写、agent 只读，空文件即关闭。称呼归身份卡，用户事实归画像，性格归 SOUL，规矩归 `AGENTS.md` / 律法。**默认不给子代理的新装配段自动注入画像与身份卡**，由 `subagentStaticSections` 调（默认 `same-mind` = 律法 + SOUL）；这不是访问控制，fork seed / 已有会话 / 已提交消息不追溯，子代理有文件或网络能力时仍可自行读文件、调本机 API（见「隐私与数据边界」）。
+**身份卡**：插件数据主目录下的 `IDENTITY.md`（默认 `~/.dsh-neural-mind/IDENTITY.md`，`identityFile` 可改）放 agent 这一侧的称呼事实（名字 / 外号 / 自称），每轮固定注入；用户手写、agent 只读，空文件即关闭。称呼归身份卡，用户事实归画像，性格归 SOUL，规矩归 `AGENTS.md` / 律法。**默认不给子代理的新装配段自动注入画像与身份卡**，由 `subagentStaticSections` 调（默认 `same-mind` = 律法 + SOUL）；这不是访问控制，fork seed / 已有会话 / 已提交消息不追溯，子代理有文件或网络能力时仍可自行读文件、调本机 API（见「隐私与数据边界」）。
 
 机制细则、判据与参数见：[03 写入路径](docs/design/03-write-path.md) · [04 读取与注入](docs/design/04-inject.md) · [05 检索](docs/design/05-search.md) · [06 生命周期](docs/design/06-lifecycle-degradation.md)。
 
@@ -115,8 +138,8 @@ ollama pull bge-m3                                  # 中文强，1024 维；小
   - `contextSize` 默认 `1024`（一次能一起读进去的 token 数）：长上下文模型不调小会吃掉几 GB 显存。
   - `localGpu` 默认 `true`：优先用 GPU，拿不到就自动回落 CPU。
   - **模型可以直接在记忆页下载**：「配置 → 本地模型」里有 4 个推荐模型（bge-m3 605MB / bge-large-zh 332MB / bge-small-zh 26MB / Qwen3-Embedding 610MB），每个都写明体积、维度、许可和**选它的代价**；点下载会断点续传、下完按 HuggingFace 公布的 sha256 逐字节校验，通过后才算装上。也可以不下载，自己把 GGUF 路径填进 `localModelPath`。
-  - **这六项都在记忆页配置卡里**（`localModelPath` / `localModelId` / `contextSize` / `localGpu` / `modelDir` / `modelMirror`），保存即热重建，不需要重挂载。模型目录默认 `DSH_HOME/neural-mind-models`；`modelMirror` 可填镜像域名（如 `https://hf-mirror.com`），只换域名、路径不变。**不填也会自动回退**：官方源连不上（DNS 被污染、超时）时自动换 `hf-mirror.com`；镜像给错字节也过不了清单里的 sha256 校验，所以回退不降低安全性。
-  - **内置推理要先装一个本地推理内核**（可选，不装就只有端点路）：记忆页「配置 → 本地模型 → 推理内核」里点**「安装本地推理内核」**即可。插件自己从 npm registry 拉 76 个包（约 48 MB）、逐个校验 sha512、解包到 `DSH_HOME/neural-mind-runtime/`，全程**不经过 pnpm**——所以不会触发 DSH 对安装脚本的拦截。
+  - **这六项都在记忆页配置卡里**（`localModelPath` / `localModelId` / `contextSize` / `localGpu` / `modelDir` / `modelMirror`），保存即热重建，不需要重挂载。模型目录默认跟随插件数据主目录下的 `models/`（默认 `~/.dsh-neural-mind/models`）；`modelMirror` 可填镜像域名（如 `https://hf-mirror.com`），只换域名、路径不变。**不填也会自动回退**：官方源连不上（DNS 被污染、超时）时自动换 `hf-mirror.com`；镜像给错字节也过不了清单里的 sha256 校验，所以回退不降低安全性。
+  - **内置推理要先装一个本地推理内核**（可选，不装就只有端点路）：记忆页「配置 → 本地模型 → 推理内核」里点**「安装本地推理内核」**即可。插件自己从 npm registry 拉 76 个包（约 48 MB）、逐个校验 sha512、解包到插件数据主目录的 `runtime/`（默认 `~/.dsh-neural-mind/runtime/`），全程**不经过 pnpm**——所以不会触发 DSH 对安装脚本的拦截。
     - 为什么不打包进插件：那会让发布物多出几十 MB、需要对每个平台各出一份，并且我们得为再分发的二进制附许可声明。
     - 为什么不能当普通依赖装：`node-llama-cpp` 带 postinstall，DSH 的 pnpm 默认拦（`ERR_PNPM_IGNORED_BUILDS`），批准执行时脚本在 Electron 里又跑不起来。
     - 装完立刻可用，不用重启；卸载按钮会先二次确认。
@@ -129,9 +152,9 @@ ollama pull bge-m3                                  # 中文强，1024 维；小
 
 ## 隐私与数据边界
 
-- **明文存储**，按"本机单人使用"设计（不做加密，也不假设有别的防线）；存储在 `$DSH_HOME/storages/neural_mind/`（文件 0600），`$DSH_HOME/SOUL.md` 与 `$DSH_HOME/IDENTITY.md` 同样 0600。本机其他进程能读写这些文件，本插件不改变这一点。**旧域不迁移**：版本重置前的数据与旧目录 `~/.dsh/storages/memory*` 原样保留，但新版不读、不搬，新库从空开始（§16.14 清库）；升级不会把旧记忆带回来，需要保留遗忘保护时先用 `tools/export-hidden-ranges.mjs` 导出禁止区间。
+- **明文存储**，按"本机单人使用"设计（不做加密，也不假设有别的防线）；默认实际存储在 `~/.dsh-neural-mind/storages/neural_mind/`（`$DSH_HOME/storages/neural_mind` 是指向它的目录链接；文件 0600），数据主目录下的 `SOUL.md` 与 `IDENTITY.md` 同样 0600。本机其他进程能读写这些文件，本插件不改变这一点。**旧域不迁移**：版本重置前的数据与旧目录 `~/.dsh/storages/memory*` 原样保留，但新版不读、不搬，新库从空开始（§16.14 清库）；升级不会把旧记忆带回来，需要保留遗忘保护时先用 `tools/export-hidden-ranges.mjs` 导出禁止区间。
 - **治理不是强制边界（如实声明）**：SOUL 的**提议额度与两个开关**只约束 `soul_propose` 工具通道（记忆页保存 / 采纳走用户通道，同样过密钥 / 注入特征 / 长度三关，但不受额度与开关限制），且 agent **已没有任何直接写 SOUL 的通道**（0.7.0 起只提议，落笔在记忆页）；手改文件是受支持入口、不受约束；agent 若同时具备 bash / 文件写入能力仍能绕过工具通道。**身份卡同理**：没有 agent 写入工具，页面保存过三关，但手改文件不受约束；本机 API 的同源校验只防浏览器跨站，没有 `Origin` 的非浏览器调用会放行，**不是鉴权**。这层防的是"手滑"与"外部内容注入"，不是"防 agent 越权"的铁门——真正的强制边界在 DSH 的沙箱与审批策略。
-- **隐私域（承诺边界）**：`privateWorkspaces` 只保证两件事——**正文不进入外部 embedding 端点**（向量只由内置推理生成）与**不跨工作区召回 / 注入**；它**不保证内容不进 LLM**：提炼会把对话原文、主题概览会把已整理的事件发给当前会话模型或 `llm.extract` / `llm.overview` 选定的模型（可以是云端）。记忆页主人视图仍能看到隐私区的记录。敏感标记默认不自动产生（填 `sensitiveKeywords` 可启用初筛），打开 `sensitiveNoCross` 并手动标记后不跨 workspace 注入；`disabledWorkspaces` 命中的工作区完全停用：不写、不提炼、不召回、不注入，**旧记忆也全局不再被自动召回 / 注入 / 工具检索（含按 id 直达）**，但管理页仍可查看与恢复。**linked worktree** 想设隐私，要把该 worktree 自己的路径（realpath 口径）填进 `privateWorkspaces`，之后它的新记录用 worktree 自己的 workspace id；修复前已经记在主仓 id 下的旧记录不会自动迁移或重嵌（不自动改写用户数据），需要的话手动导出 / 重新整理。子代理的静态层默认不自动注入画像与身份卡，但那是默认可见性，不是访问控制（fork seed / 已有会话不追溯；子代理有文件 / 网络能力时仍可读 `$DSH_HOME/IDENTITY.md`、调本机 API）。
+- **隐私域（承诺边界）**：`privateWorkspaces` 只保证两件事——**正文不进入外部 embedding 端点**（向量只由内置推理生成）与**不跨工作区召回 / 注入**；它**不保证内容不进 LLM**：提炼会把对话原文、主题概览会把已整理的事件发给当前会话模型或 `llm.extract` / `llm.overview` 选定的模型（可以是云端）。记忆页主人视图仍能看到隐私区的记录。敏感标记默认不自动产生（填 `sensitiveKeywords` 可启用初筛），打开 `sensitiveNoCross` 并手动标记后不跨 workspace 注入；`disabledWorkspaces` 命中的工作区完全停用：不写、不提炼、不召回、不注入，**旧记忆也全局不再被自动召回 / 注入 / 工具检索（含按 id 直达）**，但管理页仍可查看与恢复。**linked worktree** 想设隐私，要把该 worktree 自己的路径（realpath 口径）填进 `privateWorkspaces`，之后它的新记录用 worktree 自己的 workspace id；修复前已经记在主仓 id 下的旧记录不会自动迁移或重嵌（不自动改写用户数据），需要的话手动导出 / 重新整理。子代理的静态层默认不自动注入画像与身份卡，但那是默认可见性，不是访问控制（fork seed / 已有会话不追溯；子代理有文件 / 网络能力时仍可读插件数据主目录下的 `IDENTITY.md` 或旧位置文件、调本机 API）。
 - **密钥形态拒绝落盘**（`sk-` / `glpat-` / `xoxb-` / `hf_` / AWS 密钥 / 内联私钥等）；自由文本口令不在覆盖内——任何凭据都不该写进记忆、SOUL 或身份卡。
 - **清除**：记忆条目不物理删除，只有归档与访问屏蔽；彻底隐藏会级联热缓冲副本与审计正文打码，但**原文仍在 DSH 会话日志里**。真删会话日志超出本插件职责。会被物理清理的只有会话日志的副本（L0 热缓冲，三处例外见 `DESIGN.md` §9 第 9 条与 FAQ）。
 
@@ -159,7 +182,9 @@ ollama pull bge-m3                                  # 中文强，1024 维；小
 
 ## 兼容性
 
-认证基线：**DSH Desktop 0.2.3-alpha.2（build ffe65ce6c62e）/ Session 格式 V4**；2026-12-09 在本机 **0.2.3-alpha.4（build a5c80d0cbd38）** 上复测 `check:seams` 12/12、`check:shapes` 10/10、`check:host` 51/51、E2E 26/26、升级 smoke（§16.14 清库契约）与 `release-matrix` 全过（§8 的逐条对照仍以 alpha.2 为基线）。支持范围自 0.2.0-rc.1（V4）起，0.1.x（V3 会话格式、旧 settings 通道）不在支持范围。宿主升级后先跑 `check:host`：9 条 `ui-*` 断言已按 0.2.3-alpha.2 的压缩产物重写（对照表见 §8.2），产物排版再变时按同一张表复核。
+现行认证基线：**DSH Desktop 0.3.0-rc.4（build 63fc956a03bd）/ Session 格式 V4**。2026-12-18 在本机安装上核对官方升级指南与实时接口，rc4 的 `check:host` 51/51（含插件声明）、`check:shapes` 10/10、隔离真实对话 E2E 26/26 与 `--default-smoke` 28/28 全过；真实桌面宿主中插件行 `active`、记忆侧栏入口可见，工具经宿主注册且真实调用到达插件入口（当前工作区按配置停用，返回停用提示），使用观测落盘。此前 0.2.3-alpha.2 / build ffe65ce6c62e、0.2.3-alpha.4 / build a5c80d0cbd38、0.3.0-rc.2 / build 7196f87a0274 上的核验记录是历史证据，不代替本次 rc4 实测（§8 的补记与对照见 §8.2）。
+
+清单正式声明支持范围：`engines.dsh = ^0.2.3-alpha.2 || ^0.3.0-rc.4`，Node 为 `^22.19 || >=24`。它包含 0.2.3 从 alpha.2 起的预发布与后续 0.2.x 稳定版、0.3.0 从 rc.4 起的预发布及后续 0.3.x 稳定版；不包含更早的 0.2.0–0.2.2、0.3.0-rc.2/rc.3 等低于下界的预发布、其它补丁版本的预发布（如 0.2.4-rc.1、0.3.1-rc.1），也不含 0.1.x（V3 会话格式、旧 settings 通道）。历史上在 rc.2/alpha.4 等的实测不扩大机器声明的范围。宿主升级后先跑 `check:host`：9 条 `ui-*` 断言按发行版的压缩产物核对（对照表见 §8.2），产物排版再变时按同一张表复核。
 
 `npm run check:host` 自动探测本机桌面壳并逐条断言接缝（只读 `app.asar`；装在非标准位置时用 `DSH_ASAR=<app.asar 路径>` 指定）；`npm run check:shapes` 用 live 宿主编解码器验证消息形状；`npm run test:e2e` 用本地 mock LLM 在隔离 DSH 上跑两轮真实对话，断言注入消息被 Session V4 持久化（零账号、零网络，不碰你的 DSH）。
 
@@ -175,7 +200,7 @@ npm run test:unit:files  # 逐个测试文件独立子进程跑（先只读校�
 npm run verify:release  # 全量发布门禁：host / shapes / conform / 设计 P1 strict / E2E / release-matrix
 ```
 
-改完自己跑一遍：本机 Windows 上**再跑 890 项**（其中 5 项按平台判据跳过；逐次总数与通过数以 [STATUS.md](STATUS.md) 为准）。5 项跳过都带判据：建 symlink 需开发者模式（4 项，探测而非猜平台）、边车看门狗依赖 POSIX shell（Windows 1 项，显式 SKIP），Linux / WSL / macOS 照常跑。
+改完自己跑一遍：本机 Windows 上**再跑 974 项**（其中 5 项按平台判据跳过；逐次总数与通过数以 [STATUS.md](STATUS.md) 为准）。5 项跳过都带判据：建 symlink 需开发者模式（4 项，探测而非猜平台）、边车看门狗依赖 POSIX shell（Windows 1 项，显式 SKIP），Linux / WSL / macOS 照常跑。
 
 **两条收口纪律**（`npm run check:conform` 做**静态文本约束**检查，只证明源码文本/默认值满足给定字面条件，不证明运行时行为）：① 故意吞掉失败必须走 `bestEffort`（可 grep、可数），要留痕的失败走 `fireAndForget` 或审计；② 未接线的配置项必须在 schema 描述里标 `[未实现]`，由 `check:ledger` 按属性名出现与否做启发式核对。
 
@@ -198,6 +223,8 @@ node tools/upgrade-smoke.mjs         # 升级 smoke（§16.14 清库契约）：
 node tools/search-bench.mjs          # 确定性检索基准：单路检索的 p50/p95（不读真实池）
 node tools/eval-frozen.mjs           # 冻结评估集（frozen-v2：37 正例 / 13 负例，确定性 1024 维词袋替身）；同时报检索口径与注入口径
 node tools/eval-frozen.mjs --dataset frozen-v1   # 历史基线对照
+node tools/eval-longmemeval.mjs --data <longmemeval_s_cleaned.json> [--limit 14|0|N] [--ids id1,id2] [--split all|dev|holdout] [--out 报告.json] [--checkpoint 断点.jsonl] [--cache 缓存.json | --cache-bin 缓存.bin] [--trace-out 候选题迹线.jsonl] [--retrieval-policy JSON] [--candidate-multiplier N] [--runtime-entry path] [--cpu]  # LongMemEval-S 公开数据上的插件记忆读侧基线（原始回合直索 + 真实向量；不是官方 QA 分数）
+node tools/eval-ablate.mjs --trace <候选迹线.jsonl> [--split dev|holdout|all] [--out 消融.json]  # 同一批题迹线上离线比较保真/时效/来源分散策略；纯模拟不替代真实 createSearch 复验
 node tools/check-code-vs-docs.mjs    # §9 不做清单 + §4/§5/§7 的静态文本约束 ↔ 源码文本/默认值（check:conform；不证明运行时行为）
 node tools/run-unit-tests.mjs        # 逐个测试文件独立子进程跑单测（先只读校验 bundle；也可 npm run test:unit:files）
 node tools/export-hidden-ranges.mjs  # 清库第 2 步：直读存储 JSON 导出 hidden 区间（先加 --dry-run 看数）
@@ -217,7 +244,7 @@ node tools/gate-sweep.mjs            # 单路余弦门槛扫描 + 逐条得失�
 dsh --profile memory-acp --from-default-profile acp --dump-config   # 建一次性 profile
 dsh plugin --profile memory-acp add .
 node tools/acp-driver.mjs memory-acp "$PWD" "我们约定：注释用中文。只回复：好" 60000
-ls ~/.dsh/storages/neural_mind/   # hotbuffer/memories/outbox/audit 全链路落盘
+ls ~/.dsh-neural-mind/storages/neural_mind/   # hotbuffer/memories/outbox/audit 全链路落盘（.dsh 下只是目录链接）
 ```
 
 UI 原型（记忆页 SOUL 卡的交互与尺寸，浏览器直接打开）：`prototype/soul-ui.html`（单文件、无依赖）。
@@ -246,7 +273,7 @@ UI 原型（记忆页 SOUL 卡的交互与尺寸，浏览器直接打开）：`p
 | `@node-llama-cpp/*` 平台包（原生二进制） | 上者按平台分发的预编译件 | MIT · Copyright (c) 2024 Gilad S. |
 | [llama.cpp](https://github.com/ggml-org/llama.cpp) / ggml | 上者内置的推理后端 | MIT · Copyright (c) 2023-2024 The ggml authors |
 
-**模型文件不进发布物**：可以由你在记忆页点下载（下到 `DSH_HOME/neural-mind-models/`，断点续传 + sha256 校验），也可以自备 GGUF 把路径填进 `semanticSearch.localModelPath`。各模型有自己的许可：
+**模型文件不进发布物**：可以由你在记忆页点下载（默认下到 `~/.dsh-neural-mind/models/`，断点续传 + sha256 校验），也可以自备 GGUF 把路径填进 `semanticSearch.localModelPath`。各模型有自己的许可：
 
 | 模型 | 许可 |
 |---|---|

@@ -19,7 +19,7 @@ import { createServer } from 'node:http'
 import http from 'node:http'
 import https from 'node:https'
 import { homedir, tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import tls from 'node:tls'
 import { test } from 'node:test'
 import { gzipSync } from 'node:zlib'
@@ -27,6 +27,7 @@ import { registerApi } from '../lib/api.js'
 import { apply, Config, modelDirOf, runtimeDirOf } from '../lib/index.js'
 import { createRuntimeInstaller } from '../lib/runtime.js'
 import { createFakeCtx, waitFor } from './helpers.mjs'
+import { PLUGIN_STORAGE_DOMAINS } from '../lib/data-home.js'
 
 const RUNTIME = 'node-llama-cpp'
 const quiet = { info: () => {} }
@@ -1548,41 +1549,116 @@ async function bootPlugin() {
   return { fake, call }
 }
 
-test('目录口径:内核与模型两个目录同源——给环境变量对象时都落在 DSH_HOME 下,缺省都回退 ~/.dsh', () => {
+test('目录口径:内核与模型都在插件数据主目录；默认 ~/.dsh-neural-mind，显式 legacy 才回 DSH_HOME 旧名', () => {
   const home = join(tmpdir(), 'dsh-home-c3-unit')
   // `runtimeDirOf` 的入参是**环境变量对象**。把配置对象传进来会静默退到 ~/.dsh,
   // 所以这里钉住的是"第一个参数是 env"这个签名。
-  assert.equal(runtimeDirOf({ DSH_HOME: home }), join(home, 'neural-mind-runtime'))
-  assert.equal(modelDirOf(undefined, { DSH_HOME: home }), join(home, 'neural-mind-models'))
-  // 空白 DSH_HOME 与缺省同一口径(两处都回退 ~/.dsh,不许各写一套)
-  assert.equal(runtimeDirOf({ DSH_HOME: '  ' }), join(homedir(), '.dsh', 'neural-mind-runtime'))
-  assert.equal(modelDirOf({}, { DSH_HOME: '' }), join(homedir(), '.dsh', 'neural-mind-models'))
+  assert.equal(runtimeDirOf({ DSH_HOME: home }), join(homedir(), '.dsh-neural-mind', 'runtime'))
+  assert.equal(modelDirOf(undefined, { DSH_HOME: home }), join(homedir(), '.dsh-neural-mind', 'models'))
+  assert.equal(runtimeDirOf({ DSH_HOME: '  ' }), join(homedir(), '.dsh-neural-mind', 'runtime'))
+  assert.equal(modelDirOf({}, { DSH_HOME: '' }), join(homedir(), '.dsh-neural-mind', 'models'))
+  assert.equal(runtimeDirOf({ DSH_HOME: home }, home), join(home, 'neural-mind-runtime'), '显式 legacy 保留旧内核目录')
+  assert.equal(modelDirOf(undefined, { DSH_HOME: home }, home), join(home, 'neural-mind-models'), '显式 legacy 保留旧模型目录')
 })
 
-test('装配:DSH_HOME 存在时内核安装目录与模型目录都在该 DSH_HOME 下(调用点不许把配置当 env)', async () => {
+test('装配:内核与模型目录跟随插件数据主目录（NEURAL_MIND_HOME），不落 DSH_HOME(调用点不许把配置当 env)', async () => {
   const saved = process.env.DSH_HOME
+  const savedPluginHome = process.env.NEURAL_MIND_HOME
   await withDir(async (dir) => {
     // 真实启动读的是 process.env:装配级断言必须经同一条路,才能抓到调用点传错参。
     process.env.DSH_HOME = dir
+    const pluginHome = join(dir, 'my-independent-home')
+    process.env.NEURAL_MIND_HOME = pluginHome
     try {
       const { fake, call } = await bootPlugin()
       try {
         const status = await call({ action: 'runtimeStatus' })
         assert.equal(status.ok, true)
-        assert.equal(status.dir, join(dir, 'neural-mind-runtime'), '内核目录必须跟着 DSH_HOME 走,而不是恒落 ~/.dsh')
+        assert.equal(status.dir, join(pluginHome, 'runtime'), '内核目录必须跟着插件数据主目录，而不是 DSH_HOME')
         assert.equal(status.installed, false)
         assert.equal(status.entry, null)
 
-        // 同一份 DSH_HOME 下,模型目录也必须同源(两处口径一致才算修好)
+        // 同一份插件数据主目录下,模型目录也必须同源(两处口径一致才算修好)
         const models = await call({ action: 'models' })
         assert.equal(models.ok, true)
-        assert.equal(models.dir, join(dir, 'neural-mind-models'))
+        assert.equal(models.dir, join(pluginHome, 'models'))
       } finally {
         await fake.dispose()
       }
     } finally {
       if (saved === undefined) delete process.env.DSH_HOME
       else process.env.DSH_HOME = saved
+      if (savedPluginHome === undefined) delete process.env.NEURAL_MIND_HOME
+      else process.env.NEURAL_MIND_HOME = savedPluginHome
     }
   })
+})
+
+test('装配:真实启动分支先准备独立目录，再把同一主目录传给模型与内核并保持宿主存储路径可读', async () => {
+  const saved = {
+    dsh: process.env.DSH_HOME,
+    plugin: process.env.NEURAL_MIND_HOME,
+    flag: process.env.NEURAL_MIND_TEST_DATA_HOME,
+  }
+  await withDir(async (dir) => {
+    const dsh = join(dir, 'dsh')
+    const home = join(dir, 'plugin-independent')
+    mkdirSync(dsh, { recursive: true })
+    process.env.DSH_HOME = dsh
+    process.env.NEURAL_MIND_HOME = home
+    process.env.NEURAL_MIND_TEST_DATA_HOME = '1'
+    try {
+      const { fake, call } = await bootPlugin()
+      try {
+        const status = await call({ action: 'runtimeStatus' })
+        assert.equal(status.ok, true)
+        assert.equal(status.dir, join(home, 'runtime'))
+        const models = await call({ action: 'models' })
+        assert.equal(models.ok, true)
+        assert.equal(models.dir, join(home, 'models'))
+        for (const rel of ['models', 'runtime', 'logs', 'storages', ...PLUGIN_STORAGE_DOMAINS.map((n) => join('storages', n))]) {
+          assert.equal(existsSync(join(home, rel)), true, `启动准备应建立 ${rel}`)
+        }
+        for (const name of PLUGIN_STORAGE_DOMAINS) {
+          assert.equal(existsSync(join(dsh, 'storages', name)), true, `宿主固定存储路径仍可解析 ${name}`)
+        }
+      } finally {
+        await fake.dispose()
+      }
+    } finally {
+      for (const [key, value] of [['DSH_HOME', saved.dsh], ['NEURAL_MIND_HOME', saved.plugin], ['NEURAL_MIND_TEST_DATA_HOME', saved.flag]]) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+    }
+  })
+})
+
+test('装配:未显式指定测试目录时走进程专属沙箱，默认单测不读取或迁移开发机真实数据目录', async () => {
+  const saved = {
+    plugin: process.env.NEURAL_MIND_HOME,
+    flag: process.env.NEURAL_MIND_TEST_DATA_HOME,
+  }
+  delete process.env.NEURAL_MIND_HOME
+  delete process.env.NEURAL_MIND_TEST_DATA_HOME
+  const sandbox = join(tmpdir(), `neural-mind-test-sandbox-${process.pid}`)
+  try {
+    const { fake, call } = await bootPlugin()
+    try {
+      const status = await call({ action: 'runtimeStatus' })
+      const models = await call({ action: 'models' })
+      assert.equal(status.dir, join(sandbox, 'runtime'))
+      assert.equal(models.dir, join(sandbox, 'models'))
+      assert.equal(basename(status.dir), 'runtime')
+      assert.equal(basename(dirname(status.dir)), basename(sandbox))
+      assert.equal(dirname(status.dir).startsWith(tmpdir()), true, '只在系统临时目录解析，不落到 homedir 的 .dsh-neural-mind')
+    } finally {
+      await fake.dispose()
+    }
+  } finally {
+    for (const [key, value] of [['NEURAL_MIND_HOME', saved.plugin], ['NEURAL_MIND_TEST_DATA_HOME', saved.flag]]) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
 })

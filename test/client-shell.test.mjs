@@ -1,37 +1,13 @@
 /**
- * 记忆控制台外壳(v1.15)契约:
- *  - 模块 id / 注入服务 / 两个槽位成对注册不变(宿主 0.2.1 主侧栏契约);
- *  - 9 个页签(含 §16.10.2 的「律法」与 §17 的「身份」)、默认总览、首次切到才挂载(之后保持挂载);
- *  - 页头状态条由 overview 数据驱动;「刷新」重新拉取 overview;
- *  - overview 失败时显示错误横幅 + 重试。
+ * 控制台外壳(§18)：九入口三组、共享总览、单枚全局摘要、懒挂载、页头刷新与律法专用动作。
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  loadClientFactory, collectText, collectByProp, findByText,
+  loadClientFactory, collectText, collectByProp,
   mountMemoryPage, makeClientCtx, findTab, findPanel, clickTab, packageName,
 } from './helpers-client.mjs'
-
-const overviewPayload = {
-  ok: true,
-  now: '2026-11-07T08:00:00.000Z',
-  stats: { active: 12, staged: 2, archived: 3, hotTotal: 4, hotUndigested: 2, outboxPending: 1, outboxDead: 0, persisted: true },
-  kinds: { event: 9, pending: 4, rule: 3, soul: 0 },
-  embedded: { records: 10, total: 17, model: 'bge-m3', dimension: 1024 },
-  workspaces: { total: 3, enabled: 2, disabled: 1 },
-  embedding: { enabled: true, configured: true, available: true, model: 'bge-m3', dimension: 1024, baseUrl: 'http://127.0.0.1:11434/v1', keyless: false, lastFailure: '' },
-  gate: { enabled: true, soloCos: 0.55 },
-  injection: {
-    autoRecall: true,
-    openingDigest: false,
-    budgets: { injectMaxItems: 6, injectMaxChars: 1600, sessionInjectMaxChars: 6000, excerptChars: 160 },
-    recent: [],
-    counts: { inject: 0, resident: 0, skip: 0, chars: 0, records: 0 },
-  },
-  soul: { enabled: true, chars: 420, versions: 3, dailyUsed: 0, dailyBudget: 5 },
-  profile: { configured: true, path: 'C:/x/neural-mind-profile.md', injectionChars: 1200 },
-  audit: { recent: [] },
-}
+import { healthyOverview } from './helpers-console-fixtures.mjs'
 
 test('外壳:模块 id 等于包名;主侧栏入口 + main 面板成对注册,id 同源', async () => {
   const def = await loadClientFactory()
@@ -47,277 +23,314 @@ test('外壳:模块 id 等于包名;主侧栏入口 + main 面板成对注册,id
   }))
   const { registered, form } = makeClientCtx(module)
   assert.equal(registered.length, 2, '注册 main 与 sidebar.panellist 两项')
-  assert.ok(registered.every(({ descriptor }) => descriptor.name !== 'settings.section'), '设置弹窗入口必须删除')
-
   const main = registered.find(({ descriptor }) => descriptor.name === 'main')
   const panel = registered.find(({ descriptor }) => descriptor.name === 'sidebar.panellist')
-  assert.equal(main.descriptor.key, 'neural-mind', 'main 的 key 就是面板 id')
-  assert.equal(panel.descriptor.id, 'neural-mind', '侧栏 id 与 main key 同源')
-  assert.ok(panel.descriptor.order > 10, '排在「自动化任务」(order 10)之后')
-  assert.equal(panel.descriptor.locale, 'neural-mind')
-  assert.equal(panel.descriptor.label(), 'tab', '侧栏标签走词典')
-  // 与真实 controller 比对:拿 inject() 的返回值自己比自己,注入值被改成 null 也照样相等。
-  assert.equal(main.descriptor.inject().form, form, 'main 注入的就是 ctx.configForms 给的表单 controller')
+  assert.equal(main.descriptor.key, 'neural-mind')
+  assert.equal(panel.descriptor.id, 'neural-mind')
+  assert.equal(panel.descriptor.order, 20)
+  assert.equal(main.descriptor.inject().form, form)
 })
 
-test('外壳:9 个页签、默认总览、首次切到才挂载(之后保持挂载)', async () => {
-  const mounted = await mountMemoryPage({ payloads: { overview: overviewPayload } })
+test('外壳:九个一级入口按三组排列;只有律法/SOUL 带待办徽标;默认总览且懒挂载', async () => {
+  const mounted = await mountMemoryPage({ payloads: { overview: healthyOverview() } })
   try {
     const { harness, tree } = mounted
-    const tabs = collectByProp(tree, 'data-tab')
-    assert.deepEqual(tabs.map((node) => node.props['data-tab']), ['overview', 'memories', 'recall', 'config', 'profile', 'identity', 'soul', 'rules', 'audit'], '9 个页签按顺序')
-    const active = tabs.filter((node) => node.props['aria-selected'] === true)
-    assert.equal(active.length, 1, '同时只有一个选中页签')
-    assert.equal(active[0].props['data-tab'], 'overview', '默认在总览')
+    assert.deepEqual(collectByProp(tree, 'data-tab').map((n) => n.props['data-tab']), [
+      'overview', 'memories', 'recall', 'profile', 'identity', 'soul', 'rules', 'config', 'audit',
+    ], '九入口顺序：日常 → 常驻 → 管理')
+    const groups = collectByProp(tree, 'data-nav-group')
+    assert.deepEqual(groups.map((n) => n.props['data-nav-group']), ['daily', 'layers', 'manage'])
+    assert.deepEqual(groups.map((g) => collectByProp(g, 'data-tab').map((n) => n.props['data-tab'])), [
+      ['overview', 'memories', 'recall'],
+      ['profile', 'identity', 'soul', 'rules'],
+      ['config', 'audit'],
+    ])
+    assert.equal(collectByProp(tree, 'data-tab').filter((n) => n.props['aria-selected'] === true).length, 1)
+    assert.equal(findTab(tree, 'overview').props['aria-selected'], true)
+    assert.equal(findTab(tree, 'overview').props.tabIndex, 0)
+    assert.equal(findTab(tree, 'recall').props.tabIndex, -1)
+    assert.equal(findTab(tree, 'rules').props['aria-controls'], 'mem-panel-rules')
+    assert.equal(findPanel(tree, 'rules').props['aria-labelledby'], 'mem-tab-rules')
 
-    // 首屏只挂总览:其余面板的 children 必须是 [null](未访问过;h(div,...,null) 会包一层)
-    for (const id of ['memories', 'recall', 'config', 'profile', 'identity', 'soul', 'rules', 'audit']) {
-      const panel = findPanel(tree, id)
-      assert.ok(panel !== undefined, `面板 ${id} 存在`)
-      assert.ok(Array.isArray(panel.children) && panel.children.every((child) => child === null), `面板 ${id} 未访问前不挂载`)
+    const badges = collectByProp(tree, 'data-badge')
+    assert.deepEqual(badges.map((n) => [n.props['data-badge'], collectText(n).join('')]), [['soul', '1'], ['rules', '2']])
+    assert.equal(findTab(tree, 'memories').children?.some?.((c) => c?.props?.['data-badge'] !== undefined) ?? false, false, '普通记忆暂存数不再挂在页签上')
+
+    for (const id of ['memories', 'recall', 'profile', 'identity', 'soul', 'rules', 'config', 'audit']) {
+      assert.ok(findPanel(tree, id).children.every((c) => c === null), `${id} 首次进入前不挂载`)
     }
-    const overviewPanel = findPanel(tree, 'overview')
-    assert.ok(Array.isArray(overviewPanel.children) && overviewPanel.children.some((child) => child !== null), '默认面板已挂载')
+    assert.equal(mounted.calls.filter((c) => c.action === 'overview').length, 1, '首屏只拉一次 overview')
+    assert.equal(collectByProp(tree, 'data-global-status').length, 1, '页头只有一枚全局摘要')
+    assert.equal(collectByProp(tree, 'data-global-status')[0].props['data-global-status'], 'ok')
 
-    // 切到「审计」:挂载审计面板;未访问的「配置」仍不挂载
-    let next = await clickTab(harness, tree, 'audit')
-    assert.ok(Array.isArray(findPanel(next, 'audit').children) && findPanel(next, 'audit').children.some((child) => child !== null), '访问后挂载审计面板')
-    assert.ok(Array.isArray(findPanel(next, 'config').children) && findPanel(next, 'config').children.every((child) => child === null), '未访问的配置面板仍不挂载')
-    assert.ok(mounted.calls.some((call) => call.action === 'audit'), '审计面板挂载即拉取 audit')
-
-    // 切到「配置」后,再切回「总览」:配置面板保持挂载(不重建)
-    next = await clickTab(harness, next, 'config')
-    assert.ok(Array.isArray(findPanel(next, 'config').children) && findPanel(next, 'config').children.some((child) => child !== null), '访问后挂载配置面板')
-    next = await clickTab(harness, next, 'overview')
-    assert.ok(Array.isArray(findPanel(next, 'config').children) && findPanel(next, 'config').children.some((child) => child !== null), '切走后配置面板仍挂载(状态不丢)')
-    assert.ok(Array.isArray(findPanel(next, 'overview').children) && findPanel(next, 'overview').children.some((child) => child !== null), '总览仍在挂载')
-  } finally {
-    mounted.restore()
-  }
-})
-
-test('外壳:身份页签夹在画像与 SOUL 之间,点开即挂载并拉取 identity', async () => {
-  const identityPayload = {
-    ok: true,
-    path: 'C:/x/IDENTITY.md',
-    content: '',
-    chars: 0,
-    maxChars: 2000,
-    pollSeconds: 5,
-    injectionChars: 0,
-    exists: false,
-    configured: false,
-    truncated: false,
-  }
-  const mounted = await mountMemoryPage({ payloads: { overview: overviewPayload, identity: identityPayload } })
-  try {
-    const ids = collectByProp(mounted.tree, 'data-tab').map((node) => node.props['data-tab'])
-    const at = ids.indexOf('identity')
-    assert.ok(at > 0, '有身份页签')
-    assert.equal(ids[at - 1], 'profile', '排在画像之后')
-    assert.equal(ids[at + 1], 'soul', '排在 SOUL 之前')
-    assert.ok(Array.isArray(findPanel(mounted.tree, 'identity').children)
-      && findPanel(mounted.tree, 'identity').children.every((child) => child === null), '首屏不挂载身份面板')
-    assert.equal(mounted.calls.some((call) => call.action === 'identity'), false, '首屏不拉身份卡')
-
-    const next = await clickTab(mounted.harness, mounted.tree, 'identity')
-    const panel = findPanel(next, 'identity')
-    assert.ok(Array.isArray(panel.children) && panel.children.some((child) => child !== null), '访问后挂载身份面板')
-    assert.ok(mounted.calls.some((call) => call.action === 'identity'), '挂载即拉 identity')
-    const texts = collectText(next)
-    assert.ok(texts.includes('identityTitle'), '身份卡标题渲染')
-    assert.ok(texts.includes('identityEmptyTitle'), '默认路径没有文件时走空态(不警告路径写错)')
-  } finally {
-    mounted.restore()
-  }
-})
-
-test('外壳:状态条由 overview 驱动;「刷新」重新拉取 overview', async () => {
-  const mounted = await mountMemoryPage({ payloads: { overview: overviewPayload } })
-  try {
-    const { harness, tree } = mounted
-    const texts = collectText(tree)
-    assert.ok(texts.some((text) => text.startsWith('stStorage')), '状态条含存储状态')
-    assert.ok(texts.some((text) => text.startsWith('stVector')), '状态条含向量路状态')
-    assert.ok(texts.some((text) => text.startsWith('stRecall')), '状态条含自动召回状态')
-    assert.ok(texts.some((text) => text.startsWith('stScope')), '状态条含工作区范围状态')
-
-    const chips = collectByProp(tree, 'data-tone')
-    const tones = chips.map((node) => node.props['data-tone'])
-    assert.ok(tones.includes('ok'), '已落盘/向量可用/自动召回 → 有 ok 态')
-    assert.ok(tones.includes('warn'), '停用 1 个工作区 → 有 warn 态')
-
-    assert.equal(mounted.calls.filter((call) => call.action === 'overview').length, 1, '首屏只拉一次 overview')
-    const refresh = collectByProp(tree, 'title').find((node) => node.props.title === 'headerRefreshHint')
-    assert.ok(refresh !== undefined, '页头有刷新按钮')
-    refresh.props.onClick()
-    await harness.tick()
-    await harness.settle(4)
-    assert.equal(mounted.calls.filter((call) => call.action === 'overview').length, 2, '刷新重新拉 overview')
-  } finally {
-    mounted.restore()
-  }
-})
-
-test('外壳:向量路四态分清"未配全 / 加载失败 / 内核或模型缺失 / 缺凭据"', async () => {
-  // 旧实现只分 configured===false 与"其它",于是加载失败、内核没装、真的缺凭据全显示
-  // "缺凭据"。这里逐态钉死文案 key 与悬停原因。
-  const t = (key, vars) => (vars === undefined ? key : key + JSON.stringify(vars));
-  const vectorChip = (tree) => collectByProp(tree, 'data-tone')
-    .find((node) => Array.isArray(node.children) && collectText(node).some((text) => String(text).startsWith('stVector')));
-  const mountWith = (embedding) => mountMemoryPage({
-    t,
-    payloads: { overview: { ...overviewPayload, embedding: { ...overviewPayload.embedding, ...embedding } } },
-  });
-
-  const cases = [
-    ['未配全', { enabled: true, configured: false, available: false, lastFailure: '', lanes: null }, 'stVectorUnconfigured'],
-    ['加载失败', {
-      enabled: true, configured: true, available: false,
-      lastFailure: 'embedding HTTP 500',
-      lanes: { external: { kind: 'external', status: 'unknown', lastFailure: 'embedding HTTP 500' } },
-    }, 'stVectorLoadFailed'],
-    ['内核/模型缺失', {
-      enabled: true, configured: true, available: false,
-      lastFailure: '本地模型加载失败:ENOENT: no such file or directory',
-      lanes: { local: { kind: 'local', status: 'failed', failure: '本地模型加载失败:ENOENT: no such file or directory' } },
-    }, 'stVectorMissing'],
-    ['缺凭据', {
-      enabled: true, configured: true, available: false,
-      lastFailure: '缺少 embedding 凭据(apiKeyEnv=K)',
-      lanes: { external: { kind: 'external', status: 'unknown', lastFailure: '缺少 embedding 凭据(apiKeyEnv=K)' } },
-    }, 'stVectorNoKey'],
-    ['加载中', {
-      enabled: true, configured: true, available: false, lastFailure: '',
-      lanes: { local: { kind: 'local', status: 'loading', failure: '' } },
-    }, 'stVectorLoading'],
-  ];
-
-  for (const [name, embedding, expected] of cases) {
-    const mounted = await mountWith(embedding);
-    try {
-      const texts = collectText(mounted.tree);
-      assert.ok(texts.some((text) => String(text).includes(expected)), `${name}: 状态条应显示 ${expected},实际: ${JSON.stringify(texts.filter((text) => String(text).startsWith('stVector')))}`);
-      if (expected !== 'stVectorNoKey') {
-        assert.ok(!texts.some((text) => String(text).includes('stVectorNoKey')), `${name}: 不能一律显示"缺凭据"`);
-      }
-      const chip = vectorChip(mounted.tree);
-      assert.ok(chip !== undefined, `${name}: 找得到向量路状态 chip`);
-      const hint = String(chip.props.title);
-      if (name === '加载失败' || name === '内核/模型缺失') {
-        assert.ok(hint.includes('ENOENT') || hint.includes('HTTP 500'), `${name}: 悬停要带真实原因,实际: ${hint}`);
-      }
-      if (name === '内核/模型缺失') {
-        assert.ok(hint.startsWith('stVectorMissingHint'), `${name}: 下一步文案用 stVectorMissingHint,实际: ${hint}`);
-        assert.ok(hint.includes('ENOENT'), `${name}: 悬停要带真实原因,实际: ${hint}`);
-      }
-    } finally {
-      mounted.restore();
-    }
-  }
-});
-
-test('外壳:overview 失败显示错误横幅,重试后恢复', async () => {
-  const mounted = await mountMemoryPage({ payloads: { overview: new Error('boom') } })
-  try {
-    const { harness, tree } = mounted
-    const texts = collectText(tree)
-    assert.ok(texts.includes('commonError'), '显示错误横幅标题')
-    assert.ok(texts.includes('boom'), '错误原因如实展示')
-
-    // 换回成功响应后点重试 → 恢复 KPI,不再显示错误横幅
-    mounted.payloads.overview = overviewPayload
-    const retry = findByText(tree, 'commonRetry').pop()
-    assert.ok(retry !== undefined, '横幅里有重试按钮')
-    retry.props.onClick()
-    await harness.tick()
+    // 方向键在九个入口间移动并挂载目标
+    const right = { key: 'ArrowRight', preventDefault() {} }
+    findTab(tree, 'overview').props.onKeyDown(right)
     await harness.settle(4)
     const after = harness.rerender()
-    assert.ok(!collectText(after).includes('boom'), '恢复后不再显示错误')
-    const alerts = collectByProp(after, 'role').filter((node) => node.props.role === 'alert')
-    assert.equal(alerts.length, 0, '错误横幅消失')
+    assert.equal(findTab(after, 'memories').props['aria-selected'], true)
+    assert.ok(mounted.calls.some((c) => c.action === 'list'), '箭头切到记忆后挂载并取数')
+    assert.equal(findTab(harness.rerender(), 'overview').props.tabIndex, -1)
+
+    // 已访问页保持挂载
+    const shared = await clickTab(harness, harness.rerender(), 'soul')
+    assert.ok(shared)
+    const listCallsBefore = mounted.calls.filter((c) => c.action === 'list').length
+    await clickTab(harness, harness.rerender(), 'memories')
+    assert.equal(mounted.calls.filter((c) => c.action === 'list').length, listCallsBefore, '回到已挂载的记忆页不重建')
   } finally {
+    mounted.harness.unmount()
     mounted.restore()
   }
 })
 
-test('外壳:overview 返回非 200 → 错误横幅显示 HTTP 状态码(不能只读 body.ok)', async () => {
-  // 真宿主同源校验失败/后端 500 时 body 可能没有 error 字段;页面必须看 res.ok/status,
-  // 否则会是"空白页 + 假成功"。fetch 替身在这里返回 Response 假件(ok:false status:500)。
-  const mounted = await mountMemoryPage({
-    payloads: { overview: () => ({ ok: false, status: 500, json: async () => ({}) }) },
-  })
+test('外壳:告警进入全局摘要并可回总览;刷新失败保留旧数据并标明', async () => {
+  let calls = 0
+  const warn = healthyOverview({ extract: { enabled: false } })
+  const routerOverview = () => {
+    calls += 1
+    if (calls === 1) return warn
+    return new Error('网络断开')
+  }
+  const mounted = await mountMemoryPage({ payloads: { overview: routerOverview } })
   try {
-    const texts = collectText(mounted.tree)
-    assert.ok(texts.includes('commonError'), '显示错误横幅标题')
-    assert.ok(texts.includes('HTTP 500'), `非 200 要显示 HTTP 500,实际文本: ${JSON.stringify(texts.filter((t) => t.startsWith('HTTP') || t.length < 20))}`)
+    let tree = mounted.harness.rerender()
+    const status = collectByProp(tree, 'data-global-status')[0]
+    assert.equal(status.props['data-global-status'], 'warn')
+    assert.ok(collectText(status).includes('headerStatusWarn'))
+    assert.equal(collectByProp(tree, 'data-issue').some((n) => n.props['data-issue'] === 'extract'), true, '总览工作台列出告警')
+    await clickTab(mounted.harness, tree, 'recall')
+    tree = mounted.harness.rerender()
+    collectByProp(tree, 'data-global-status')[0].props.onClick()
+    await mounted.harness.settle(4)
+    tree = mounted.harness.rerender()
+    assert.equal(findTab(tree, 'overview').props['aria-selected'], true, '点摘要回总览')
+
+    // 下一次 overview 失败:保留上次内容，摘要与总览都说明是旧数据
+    collectByProp(tree, 'data-action').find((n) => n.props['data-action'] === 'header-refresh').props.onClick()
+    await mounted.harness.settle(6)
+    tree = mounted.harness.rerender()
+    assert.equal(calls, 2)
+    assert.equal(collectByProp(tree, 'data-global-status')[0].props['data-global-status'], 'stale')
+    assert.ok(collectText(collectByProp(tree, 'data-global-status')[0]).includes('headerStatusStale'))
+    assert.ok(collectText(tree).includes('ovRecentLearnedTitle'), '失败后仍显示旧看板')
+    assert.ok(collectText(tree).includes('headerStaleTitle'), '总览就地提示正在显示上次数据')
   } finally {
+    mounted.harness.unmount()
     mounted.restore()
   }
 })
 
-test('外壳:页签文本走词典,总览卡拿到 overview 数据', async () => {
-  const mounted = await mountMemoryPage({ payloads: { overview: overviewPayload } })
-  try {
-    const texts = collectText(mounted.tree)
-    for (const label of ['navOverview', 'navMemories', 'navRecall', 'navConfig', 'navProfile', 'navIdentity', 'navSoul', 'navRules', 'navAudit']) {
-      assert.ok(texts.includes(label), `页签文本 ${label} 在`)
-    }
-    // 暂存条数徽章:stats.staged = 2 → 记忆页签上带 2。必须找徽章节点本身:
-    // 对整棵子树 JSON.stringify 再找 '2',图标 path 里就有 '2',断言恒真。
-    const memoryTab = findTab(mounted.tree, 'memories')
-    const badge = collectByProp(memoryTab, 'className').find((node) => node.props.className === 'mem-tab-count')
-    assert.ok(badge !== undefined, '记忆页签带暂存计数徽章')
-    assert.equal(collectText(badge).join(''), '2', '徽章显示 stats.staged')
-  } finally {
-    mounted.restore()
-  }
-})
-
-test('律法页签:列表直读 list(kind=rule),采纳/忽略/删除分别调 ruleAdopt / ruleIgnore / archive', async () => {
-  // §16.10.2:行为律法不进检索;页面必须走 list 直读存储,动作也不复用记忆 confirm/reject。
-  const rules = [
-    { id: 'm_rule_staged', content: '动手前先给方案确认', kind: 'rule', status: 'staged', workspaceLabel: 'proj-a' },
-    { id: 'm_rule_active', content: '提交前先跑全量测试', kind: 'rule', status: 'active', workspaceLabel: 'proj-a' },
-  ]
+test('外壳:页头刷新同时重取 overview 与当前页数据', async () => {
   const mounted = await mountMemoryPage({
     payloads: {
-      overview: overviewPayload,
-      list: () => ({ ok: true, total: rules.length, rows: rules, facets: {} }),
-      ruleAdopt: { ok: true, row: { ...rules[0], status: 'active' } },
-      ruleIgnore: { ok: true, row: { ...rules[0], status: 'archived' } },
-      archive: { ok: true, row: { ...rules[1], status: 'archived' } },
+      overview: healthyOverview(),
+      list: { ok: true, rows: [], total: 0, facets: { status: { active: 0, staged: 0, archived: 0 }, kinds: { event: 0, pending: 0 }, workspaces: [] } },
+      soul: { ok: true, content: '我是谁', path: 'C:/x/SOUL.md', versions: [], chars: 3 },
     },
   })
   try {
-    let tree = await clickTab(mounted.harness, mounted.tree, 'rules')
-    await mounted.harness.settle(3)
-    tree = mounted.harness.rerender()
-    const listCall = mounted.calls.filter((call) => call.action === 'list').at(-1)
-    assert.deepEqual(listCall.body, { action: 'list', kind: 'rule', limit: 200 }, '律法列表走 list 且限定 kind=rule')
-    assert.equal(mounted.calls.some((call) => call.action === 'search'), false, '律法不走检索接口')
-    const texts = collectText(tree)
-    assert.ok(texts.includes('rulesTitle') && texts.includes('rulesPendingTitle') && texts.includes('rulesActiveTitle'), '页签渲染两块: ' + JSON.stringify(texts.filter((x) => String(x).includes('rules') || String(x).includes('Rule'))))
-    assert.ok(texts.includes('动手前先给方案确认') && texts.includes('提交前先跑全量测试'), '两条律法正文都在')
-
-    const actionOf = (name) => collectByProp(tree, 'data-action').find((node) => node.props['data-action'] === name)
-    actionOf('rule-adopt').props.onClick()
-    await mounted.harness.tick()
-    await mounted.harness.settle(3)
-    assert.deepEqual(mounted.calls.filter((call) => call.action === 'ruleAdopt').at(-1).body, { action: 'ruleAdopt', id: 'm_rule_staged' })
-
-    tree = mounted.harness.rerender()
-    collectByProp(tree, 'data-action').find((node) => node.props['data-action'] === 'rule-ignore').props.onClick()
-    await mounted.harness.tick()
-    await mounted.harness.settle(3)
-    assert.deepEqual(mounted.calls.filter((call) => call.action === 'ruleIgnore').at(-1).body, { action: 'ruleIgnore', id: 'm_rule_staged' })
-
-    tree = mounted.harness.rerender()
-    collectByProp(tree, 'data-action').find((node) => node.props['data-action'] === 'rule-archive').props.onClick()
-    await mounted.harness.tick()
-    await mounted.harness.settle(3)
-    assert.deepEqual(mounted.calls.filter((call) => call.action === 'archive').at(-1).body, { action: 'archive', id: 'm_rule_active' })
+    await clickTab(mounted.harness, mounted.harness.rerender(), 'soul')
+    const beforeOverview = mounted.calls.filter((c) => c.action === 'overview').length
+    const beforeSoul = mounted.calls.filter((c) => c.action === 'soul').length
+    collectByProp(mounted.harness.rerender(), 'data-action').find((n) => n.props['data-action'] === 'header-refresh').props.onClick()
+    await mounted.harness.settle(8)
+    assert.equal(mounted.calls.filter((c) => c.action === 'overview').length, beforeOverview + 1)
+    assert.ok(mounted.calls.filter((c) => c.action === 'soul').length > beforeSoul, '当前页收到新的 refreshKey 并重读')
   } finally {
+    mounted.harness.unmount()
+    mounted.restore()
+  }
+})
+
+test('律法页:候选/生效/已归档三段;归档先确认并只走 ruleArchive;归档只能恢复为候选', async () => {
+  const rules = new Map([
+    ['r1', { id: 'r1', kind: 'rule', status: 'staged', content: '候选一：先读再改', workspaceLabel: 'proj', confirmedByUser: false }],
+    ['r2', { id: 'r2', kind: 'rule', status: 'active', content: '生效一：不删用户数据', workspaceLabel: 'proj', resident: true, confirmedByUser: true }],
+    ['r3', { id: 'r3', kind: 'rule', status: 'active', content: '生效二：预算外', workspaceLabel: 'proj', resident: false, confirmedByUser: true }],
+    ['r4', { id: 'r4', kind: 'rule', status: 'archived', content: '已归档一条', workspaceLabel: 'proj', confirmedByUser: false }],
+  ])
+  let failNext = ''
+  const budget = { limit: 600, used: 520, residentCount: 1, totalActive: 2, overflowCount: 1 }
+  const mounted = await mountMemoryPage({
+    payloads: {
+      overview: healthyOverview(),
+      list: (body) => body.kind === 'rule'
+        ? { ok: true, rows: [...rules.values()].map((r) => ({ ...r })), total: rules.size, ruleBudget: budget }
+        : { ok: true, rows: [], total: 0 },
+      ruleAdopt: (body) => {
+        if (failNext === 'ruleAdopt') return { ok: false, error: '采纳写入被拒绝', code: 'rule-update-failed' }
+        rules.get(body.id).status = 'active'; rules.get(body.id).resident = true; return { ok: true }
+      },
+      ruleIgnore: (body) => {
+        if (failNext === 'ruleIgnore') return new Error('忽略时网络中断')
+        rules.get(body.id).status = 'archived'; return { ok: true }
+      },
+      ruleArchive: (body) => {
+        if (failNext === 'ruleArchive') return { ok: false, error: '归档写入被拒绝', code: 'rule-update-failed' }
+        rules.get(body.id).status = 'archived'; rules.get(body.id).resident = false; return { ok: true }
+      },
+      ruleRestore: (body) => { rules.get(body.id).status = 'staged'; rules.get(body.id).resident = false; return { ok: true } },
+    },
+  })
+  try {
+    const rowOf = (tree, id) => collectByProp(tree, 'data-rule').find((n) => n.props['data-rule'] === id)
+    const rowAction = (tree, id, action) => collectByProp(rowOf(tree, id), 'data-action').find((n) => n.props['data-action'] === action)
+    await clickTab(mounted.harness, mounted.harness.rerender(), 'rules')
+    let tree = mounted.harness.rerender()
+    const listCall = mounted.calls.find((c) => c.action === 'list' && c.body.kind === 'rule')
+    assert.equal(listCall.body.limit, 200)
+    assert.equal(listCall.body.scope, undefined, '律法不通过普通记忆 scope 读取')
+    assert.equal(collectByProp(tree, 'data-rule-status').filter((n) => n.props['data-rule-status'] === 'staged').length, 1)
+    assert.equal(collectByProp(tree, 'data-rule-status').filter((n) => n.props['data-rule-status'] === 'active').length, 2)
+    assert.equal(collectByProp(tree, 'data-rule').some((n) => n.props['data-rule'] === 'r4'), false, '已归档默认折叠')
+    const progress = collectByProp(tree, 'role').find((n) => n.props.role === 'progressbar')
+    assert.equal(progress.props['aria-valuenow'], 520)
+    assert.equal(progress.props['aria-valuemax'], 600)
+    let texts = collectText(tree)
+    assert.ok(texts.includes('rulesResident') && texts.includes('rulesNotResident'), '生效行区分实际常驻与预算外')
+    assert.ok(texts.includes('rulesBudgetOverflow'))
+    assert.equal(collectByProp(tree, 'data-action').some((n) => ['memory-confirm', 'memory-reject', 'memory-archive', 'memory-restore'].includes(n.props['data-action'])), false, '律法页不出现普通记忆动作')
+
+    // 展开已归档:只有重新作为候选
+    collectByProp(tree, 'data-action').find((n) => n.props['data-action'] === 'toggle-archived-rules').props.onClick()
+    tree = mounted.harness.rerender()
+    assert.equal(collectByProp(tree, 'data-rule').find((n) => n.props['data-rule'] === 'r4').props['data-rule-status'], 'archived')
+    const archivedActions = collectByProp(rowOf(tree, 'r4'), 'data-action')
+    assert.deepEqual(archivedActions.map((n) => n.props['data-action']), ['rule-restore'])
+    assert.equal(collectText(collectByProp(tree, 'data-rule').find((n) => n.props['data-rule'] === 'r4')).includes('rulesStatusArchived'), true)
+
+    // 归档先两步确认：第一下发请求前可取消，确认后只发 ruleArchive(r2)，并通知共享总览
+    const beforeOverview = mounted.calls.filter((c) => c.action === 'overview').length
+    rowAction(tree, 'r2', 'rule-archive').props.onClick()
+    await mounted.harness.settle(4)
+    tree = mounted.harness.rerender()
+    assert.equal(mounted.calls.some((c) => c.action === 'ruleArchive' || c.action === 'archive'), false, '第一下只进入确认态')
+    assert.ok(collectText(tree).includes('rulesArchiveConfirmHint'))
+    rowAction(tree, 'r2', 'rule-archive-cancel').props.onClick()
+    tree = mounted.harness.rerender()
+    assert.equal(rowAction(tree, 'r2', 'rule-archive-confirm'), undefined, '取消是否认请求，不改行')
+    assert.equal(rules.get('r2').status, 'active')
+    rowAction(tree, 'r2', 'rule-archive').props.onClick()
+    tree = mounted.harness.rerender()
+    rowAction(tree, 'r2', 'rule-archive-confirm').props.onClick()
+    await mounted.harness.settle(10)
+    assert.deepEqual(mounted.calls.filter((c) => c.action === 'ruleArchive').map((c) => c.body), [{ action: 'ruleArchive', id: 'r2' }])
+    assert.equal(mounted.calls.filter((c) => c.action === 'archive').length, 0, '不再调用通用 archive')
+    assert.ok(collectText(mounted.harness.rerender()).includes('rulesArchivedNotice'))
+    tree = mounted.harness.rerender()
+    assert.equal(mounted.calls.filter((c) => c.action === 'overview').length, beforeOverview + 1, '写成功重取共享总览')
+    assert.equal(rules.get('r2').status, 'archived')
+    assert.equal(rowOf(tree, 'r2').props['data-rule-status'], 'archived', '归档后的 r2 从已生效区迁到展开的已归档区')
+    assert.equal(collectByProp(tree, 'data-rule').length, 4, '重读后候选/生效/展开归档与 fixture 状态一致')
+
+    // 恢复候选：r4 由 archived → staged；不直接生效，只出现候选动作
+    rowAction(tree, 'r4', 'rule-restore').props.onClick()
+    await mounted.harness.settle(10)
+    tree = mounted.harness.rerender()
+    assert.deepEqual(mounted.calls.filter((c) => c.action === 'ruleRestore').map((c) => c.body), [{ action: 'ruleRestore', id: 'r4' }])
+    assert.equal(rules.get('r4').status, 'staged')
+    assert.equal(rowOf(tree, 'r4').props['data-rule-status'], 'staged')
+    assert.ok(rowAction(tree, 'r4', 'rule-adopt') && rowAction(tree, 'r4', 'rule-ignore'))
+    assert.equal(rowAction(tree, 'r4', 'rule-archive'), undefined)
+
+    // 采纳 r4：专用 ruleAdopt 带正确 id，重读后变 active
+    rowAction(tree, 'r4', 'rule-adopt').props.onClick()
+    await mounted.harness.settle(10)
+    tree = mounted.harness.rerender()
+    assert.deepEqual(mounted.calls.filter((c) => c.action === 'ruleAdopt').map((c) => c.body), [{ action: 'ruleAdopt', id: 'r4' }])
+    assert.equal(rules.get('r4').status, 'active')
+    assert.equal(rowOf(tree, 'r4').props['data-rule-status'], 'active')
+    assert.ok(collectText(rowOf(tree, 'r4')).includes('rulesResident'))
+
+    // 业务失败/网络失败：就地报错、行保持原态、不算成功通知也不刷新总览
+    failNext = 'ruleArchive'
+    const overviewBeforeFail = mounted.calls.filter((c) => c.action === 'overview').length
+    rowAction(tree, 'r3', 'rule-archive').props.onClick()
+    tree = mounted.harness.rerender()
+    rowAction(tree, 'r3', 'rule-archive-confirm').props.onClick()
+    await mounted.harness.settle(8)
+    tree = mounted.harness.rerender()
+    assert.equal(rules.get('r3').status, 'active')
+    assert.equal(rowOf(tree, 'r3').props['data-rule-status'], 'active')
+    assert.ok(collectText(rowOf(tree, 'r3')).join('').includes('归档写入被拒绝'), '失败原因就地出现在 r3 行')
+    assert.equal(collectText(tree).includes('rulesArchivedNotice'), false)
+    assert.equal(mounted.calls.filter((c) => c.action === 'overview').length, overviewBeforeFail)
+    assert.equal(rowAction(tree, 'r3', 'rule-archive').props.disabled, false, '失败后按钮解除忙碌')
+
+    failNext = 'ruleIgnore'
+    rowAction(tree, 'r1', 'rule-ignore').props.onClick()
+    await mounted.harness.settle(8)
+    tree = mounted.harness.rerender()
+    assert.equal(rules.get('r1').status, 'staged')
+    assert.ok(collectText(rowOf(tree, 'r1')).join('').includes('忽略时网络中断'))
+    assert.equal(mounted.calls.filter((c) => c.action === 'overview').length, overviewBeforeFail)
+
+    // 撤销失败态后重试 r1：真正归档，不再可用
+    failNext = ''
+    rowAction(tree, 'r1', 'rule-ignore').props.onClick()
+    await mounted.harness.settle(10)
+    tree = mounted.harness.rerender()
+    assert.deepEqual(mounted.calls.filter((c) => c.action === 'ruleIgnore').map((c) => c.body), [{ action: 'ruleIgnore', id: 'r1' }, { action: 'ruleIgnore', id: 'r1' }])
+    assert.equal(rules.get('r1').status, 'archived')
+    assert.ok(collectText(tree).includes('rulesIgnoredNotice'))
+    assert.equal(mounted.calls.some((c) => ['confirm', 'reject', 'restore'].includes(c.action)), false, '没有走普通记忆写动作')
+    assert.equal(mounted.calls.some((c) => c.action === 'archive'), false, '全程没有通用 archive')
+  } finally {
+    mounted.harness.unmount()
+    mounted.restore()
+  }
+})
+
+test('外壳:总览待决定直达对应页面并带一次性目标', async () => {
+  const mounted = await mountMemoryPage({
+    payloads: {
+      overview: healthyOverview({
+        recentLearned: [{ id: 'm_deep', kind: 'event', status: 'active', excerpt: '从总览直达这条记忆', workspaceLabel: 'proj', createdAt: '2026-12-16T07:00:00.000Z' }],
+      }),
+      detail: (body) => ({ ok: true, row: { id: body.id, content: '从总览直达这条记忆', kind: 'event', status: 'active', createdAt: '2026-12-16T07:00:00.000Z' } }),
+      list: (body) => body.kind === 'rule'
+        ? { ok: true, rows: [{ id: 'r_target', kind: 'rule', status: 'staged', content: '总览待决定直达候选', workspaceLabel: 'proj' }], total: 1, ruleBudget: { limit: 600, used: 0, residentCount: 0, totalActive: 0, overflowCount: 0 } }
+        : { ok: true, rows: [], total: 0, facets: { status: { active: 0, staged: 0, archived: 0 }, kinds: { event: 0, pending: 0 }, workspaces: [] } },
+      soul: { ok: true, content: '当前 SOUL', proposals: [{ id: 'proposal_1', status: 'staged', content: '更克制', reason: '更克制' }], versions: [] },
+    },
+  })
+  try {
+    let tree = mounted.harness.rerender()
+    collectByProp(tree, 'data-action').find((n) => n.props['data-action'] === 'decision-rules').props.onClick()
+    await mounted.harness.settle(6)
+    tree = mounted.harness.rerender()
+    assert.equal(findTab(tree, 'rules').props['aria-selected'], true, '去律法页处理')
+    assert.ok(mounted.calls.some((c) => c.action === 'list' && c.body.kind === 'rule'))
+    const pendingSection = collectByProp(tree, 'data-rule-section').find((n) => n.props['data-rule-section'] === 'staged')
+    assert.equal(pendingSection.props['data-highlighted'], 'true', '到达律法页后候选区获得焦点高亮目标')
+    assert.equal(pendingSection.props.tabIndex, -1)
+
+    collectByProp(tree, 'data-tab').find((n) => n.props['data-tab'] === 'overview').props.onClick()
+    await mounted.harness.settle(4)
+    tree = mounted.harness.rerender()
+    collectByProp(tree, 'data-action').find((n) => n.props['data-action'] === 'view-learned').props.onClick()
+    await mounted.harness.settle(8)
+    tree = mounted.harness.rerender()
+    assert.equal(findTab(tree, 'memories').props['aria-selected'], true)
+    assert.ok(mounted.calls.some((c) => c.action === 'detail' && c.body.id === 'm_deep'), '查看最近入库会打开对应详情')
+    assert.ok(collectText(tree).includes('从总览直达这条记忆'))
+
+    // 待决定里的 SOUL 提议直达对应提议的对比
+    collectByProp(tree, 'data-tab').find((n) => n.props['data-tab'] === 'overview').props.onClick()
+    await mounted.harness.settle(4)
+    tree = mounted.harness.rerender()
+    collectByProp(tree, 'data-action').find((n) => n.props['data-action'] === 'decision-soul').props.onClick()
+    await mounted.harness.settle(8)
+    tree = mounted.harness.rerender()
+    assert.equal(findTab(tree, 'soul').props['aria-selected'], true)
+    assert.ok(mounted.calls.some((c) => c.action === 'soul'), '切到 SOUL 读取快照')
+    const overlay = collectByProp(tree, 'className').find((n) => String(n.props.className).split(/\s+/).includes('mem-overlay'))
+    assert.ok(overlay !== undefined, '真实出现目标提议的差异对比覆盖层，而不只是切页与请求')
+    assert.ok(collectText(overlay).join('').includes('更克制'), '覆盖层展示目标提议的理由/差异')
+    assert.equal(mounted.calls.some((c) => ['soulAdoptProposal', 'soulSave'].includes(c.action)), false, '查看差异不得自动采纳或写盘')
+  } finally {
+    mounted.harness.unmount()
     mounted.restore()
   }
 })

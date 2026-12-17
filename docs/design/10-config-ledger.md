@@ -1,7 +1,7 @@
 ---
 id: 10
 title: "配置项清单(Schemastery schema,可调不许硬编码)"
-verified: 2026-12-06
+verified: 2026-12-17
 code: [lib/config.js]
 ---
 
@@ -9,11 +9,11 @@ code: [lib/config.js]
 
 **这份文档管什么**：全部可调配置项、默认值、以及哪些是"常用层"。
 
-**说人话**：71 个顶层配置项（其中 `semanticSearch` 一块展开 16 个子项、`llm` 一块展开 2 个）的全量清单。代码里的 schema 和这份表必须一一对上，门禁会机械核对；没接线的项要标 `[未实现]`。
+**说人话**：72 个顶层配置项（其中 `semanticSearch` 一块展开 16 个子项、`llm` 一块展开 2 个）的全量清单。代码里的 schema 和这份表必须一一对上，门禁会机械核对；没接线的项要标 `[未实现]`。
 
 **动代码前必须知道**：加 / 删 / 改配置必须同提交改这份表；常用层是给新用户看的 12 项，别随手往里塞。
 
-**暴露分层（v1.8；v1.9 增 SOUL 两项；固定 global 后删 `scope`）**：schema **顶层 71 项**（2026-11-24 删 `bm25` 整块后由 71 项变 70 项；2026-12-03 §16 删 `lessonResidentItems` / `residentLineChars` / `pastStateDays` / `pastEpisodeDays` / `extractMaxFacts`、新增 `curation` 块后实测 66 项；2026-12-05 增 `llm` 块后实测 67 项；2026-12-06 增身份卡与子代理可见性 4 项后实测 71 项），但给用户看的只分两层。**常用层 12 项**——第一次用时的引导与 README 只讲这些:`disabledWorkspaces`、`autoRecall`、`privateWorkspaces`、`sensitiveNoCross`、`semanticSearch`（开关+模型）、`extractEnabled`、`injectMaxChars`、`toolOutputOverrides`、`openingDigest`、`profileFile`、`soulEnabled`、`soulSelfEditEnabled`（v1.14 增前两项);其余全部标"高级"。只给新用户看这 12 项，是因为它们直接回答"记不记、带不带、放哪、要不要藏"，一句一行就够；一上来摆 71 个开关，人只会挑错那几个。高级层的默认值是按"大多数场景都能直接用"定的起点，不读文档、原样用也不会出事，真要改再查对应那一行。`llm` 两项虽属高级层（不进新用户引导），但它们在记忆页「提炼与概览模型」组里是最显眼的两个下拉——"用哪个模型跑记忆"不该逼人去翻 YAML。
+**暴露分层（v1.8；v1.9 增 SOUL 两项；固定 global 后删 `scope`）**：schema **顶层 72 项**（2026-11-24 删 `bm25` 整块后由 71 项变 70 项；2026-12-03 §16 删 `lessonResidentItems` / `residentLineChars` / `pastStateDays` / `pastEpisodeDays` / `extractMaxFacts`、新增 `curation` 块后实测 66 项；2026-12-05 增 `llm` 块后实测 67 项；2026-12-06 增身份卡与子代理可见性 4 项后实测 71 项；2026-12-17 增独立数据目录 `dataDir` 后实测 72 项），但给用户看的只分两层。**常用层 12 项**——第一次用时的引导与 README 只讲这些:`disabledWorkspaces`、`autoRecall`、`privateWorkspaces`、`sensitiveNoCross`、`semanticSearch`（开关+模型）、`extractEnabled`、`injectMaxChars`、`toolOutputOverrides`、`openingDigest`、`profileFile`、`soulEnabled`、`soulSelfEditEnabled`（v1.14 增前两项);其余全部标"高级"。只给新用户看这 12 项，是因为它们直接回答"记不记、带不带、放哪、要不要藏"，一句一行就够；一上来摆 72 个开关，人只会挑错那几个。高级层的默认值是按"大多数场景都能直接用"定的起点，不读文档、原样用也不会出事，真要改再查对应那一行。`llm` 两项虽属高级层（不进新用户引导），但它们在记忆页「提炼与概览模型」组里是最显眼的两个下拉——"用哪个模型跑记忆"不该逼人去翻 YAML。
 
 > **v1.10 补：两套划分别混**。「常用 / 高级」是**文档和引导里"讲不讲"**的分层（第一次用时的引导与 README 只讲常用层）；另一套是"哪些能直接在记忆页的设置卡里改"，由 `.volatile` 决定；0.7.0 起沿用这个机制，**2026-12-06 起共 41 项**（配置卡 39 + SOUL 卡 2；2026-11-25 「本地模型」组一次带进 6 项；2026-12-03 增 `curation.ruleBudgetChars`；2026-12-05 「提炼与概览模型」组带进 `llm.extract` / `llm.overview` 两项；2026-12-06 身份卡三项 + `subagentStaticSections` 进配置卡）。两套不重合，双向都有差集：`injectMaxItems` / `excerptChars` / `profilePollSeconds` 等标了 volatile，但属高级层（设置页能改，文档不展开）；`openingDigest` 是**常用层里唯一没标 volatile 的一项**。
 
@@ -99,10 +99,10 @@ code: [lib/config.js]
     localModelId: string               // 默认空:内置推理的向量分组键(模型指纹);留空 = 取模型文件名;**换模型必须换它**,否则新旧向量被当成同一模型;在记忆页「本地模型」组可改
     contextSize: number                // 默认 1024(范围 64–131072):内置推理的上下文长度(一次能一起读进去的 token 数);长上下文模型不调小会吃掉几 GB 显存;在记忆页「本地模型」组可改
     localGpu: boolean                  // 默认 true:内置推理优先用 GPU,不可用自动回落 CPU;在记忆页「本地模型」组可改
-    modelDir: string                   // 默认空:模型文件目录(GGUF 下到哪);留空 = `DSH_HOME/neural-mind-models`(支持 `~/` 展开;只写 `~` 属非法取值,退回默认);在记忆页「本地模型」组的高级选项里可改
+    modelDir: string                   // 默认空:模型文件目录(GGUF 下到哪);留空 = 插件数据主目录的 `models/`(默认 `~/.dsh-neural-mind/models`;支持 `~/` 展开;只写 `~` 属非法取值,退回默认);在记忆页「本地模型」组的高级选项里可改
     modelMirror: string                // 默认空:HuggingFace 镜像 origin(如 `https://hf-mirror.com`);留空 = 官方源;**只替换域名、仓库路径不变**;写法不是合法 URL 时静默回退官方源
   }
-  // providerId 未采用(实现以 baseUrl 直连);上表与 lib/config.js 顶层 71 项机械对账一致
+  // providerId 未采用(实现以 baseUrl 直连);上表与 lib/config.js 顶层 72 项机械对账一致
   chunkPlainMaxChars: number           // 默认 8192:短于 8192 字符的记忆整条算一个向量,不再切段
   chunkSize: number                    // 默认 1000:长记忆按 1000 字符一段切开
   chunkOverlap: number                 // 默认 100:相邻两段重叠 100 字符,免得一句话被切在段边界
@@ -111,8 +111,8 @@ code: [lib/config.js]
     soloCos: number                    // 默认 0.55:注入路径的唯一门槛,余弦至少 0.55(比候选及格线 vectorMinScore 更严)
   }
   vectorMinScore: number               // 默认 0.2:向量路的候选及格线(余弦);冷启动收紧期异地 ×2
-  rrfK: number                         // 默认 60:名次衰减常数(相关度 = 1/(rrfK + 名次));单路时就是名次衰减,一般不用动它
-  candidateMultiplier: number          // 默认 2:先捞出"每轮名额×2"条候选,再排序截断
+  rrfK: number                         // 默认 60:历史 RRF 兼容回放常数(1/(rrfK + 名次));默认单路已保真余弦,不再用它评分
+  candidateMultiplier: number          // 默认 2:先捞出"每轮名额×2"条候选,再闸门、排序与按来源递减选前 K
 
   // ── 排序系数(§5/§5.4)──
   scoring: {
@@ -159,7 +159,7 @@ code: [lib/config.js]
                                          //   只有这一个入口;设置页的路径与轮询间隔就是它(§4.1 v1.9 收口)
 
   // ── 身份卡(§17;用户手写,agent 只读,每轮固定注入)──
-  identityFile: string                   // 高级:默认 '':身份卡文件路径;空 = $DSH_HOME/IDENTITY.md;
+  identityFile: string                   // 高级:默认 '':身份卡文件路径;空 = 插件数据主目录的 IDENTITY.md(默认 ~/.dsh-neural-mind/IDENTITY.md);
                                          //   支持 ~/… 展开;**光写 "~" 非法**(指家目录):启动时拒绝该取值、
                                          //   退回默认并留 stderr + 审计 identity-path-rejected;
                                          //   配了非空路径却找不到文件 → 首次留 stderr + 审计 identity-file-missing(§17)
@@ -173,7 +173,7 @@ code: [lib/config.js]
                                          //   关掉=整层停用,soul_propose 不注册
   soulSelfEditEnabled: boolean           // 常用:默认 true;允许 agent 提议改写 SOUL(它不会直接落笔,采纳仍在记忆页);
                                          //   关掉后 soul_propose 拒绝(设置页仍可手改)
-  soulFile: string                       // 高级:默认 ''(= $DSH_HOME/SOUL.md,SOUL 真正的存放处);支持 ~/… 展开;
+  soulFile: string                       // 高级:默认 ''(= 插件数据主目录的 SOUL.md,默认 ~/.dsh-neural-mind/SOUL.md;SOUL 真正的存放处);支持 ~/… 展开;
                                          //   **光写 "~" 非法**(那指家目录,读必然失败):启动时拒绝该取值、
                                          //   退回默认并留 stderr + 审计 soul-path-rejected(§4.4)
   soulMaxChars: number                   // 高级:默认 2000:写入与带进上下文的长度上限
@@ -185,6 +185,8 @@ code: [lib/config.js]
   soulSignalRetentionDays: number        // 高级:默认 30:人格信号(用户原话)保留 30 天,过期裁掉
   soulHistoryMaxEntries: number          // 高级:默认 50:版本快照保留 50 条;
                                          //   实际下界 10,当天新增的当天不裁(当天的行是日额度依据)
+  dataDir: string                        // 高级:默认 '':插件自有数据主目录(模型、推理内核、日志、SOUL、身份卡、隐藏范围与存储);
+//   留空 = ~/.dsh-neural-mind;支持 ~/… 或绝对路径,非法值回退默认并告警;写 legacy 或 ~/.dsh 仅在首次迁移前主动沿用旧布局(迁移后不自动搬回)
   storageOpenTimeoutMs: number           // 高级:默认 5000:打开存储最多等 5000 毫秒,超时就退回纯内存模式继续跑
                                          // (后端异常时,打开动作可能既不成功也不报错 → 启动会静默卡死,所以必须设超时)
   soulPollSeconds: number                // 高级:默认 5:多久查一次 SOUL 文件有没有被外部手改(按内容逐字比对,不看修改时间)

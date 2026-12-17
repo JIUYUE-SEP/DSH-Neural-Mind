@@ -132,19 +132,19 @@ code: [lib/usage.js, lib/api/observe.js, lib/logfile.js, lib/globalstate.js, lib
 | `usage` | `{ days?: 1..90 (默认 14), recent?: 1..100 (默认 20) }` | `{ ok, available, persisted, days: [{ date, counters }], totals: { counters, quality }, recent: [{ ts, mode, reason, records, chars, sessionId, workspaceLabel, items, quality }], retention: { days, recentDays, recentMax }, lastFlushAt }`；`quality` 是 `{ rAvg, cAvg, lowTrust, unverified }`，没有任何相关度 / 可信度计数时是 `null` |
 | `pool` | `{ refresh?: boolean }` | 只读统计，见 §14.7 |
 | `stats` | 不变 | 增加 `usage: { available, persisted, today, lastFlushAt, retention }`；`today` 直接就是当天的计数对象，不再套一层 `counters` |
-| `overview` | 不变 | 增加 `usage: { available, persisted, today, lastFlushAt, retention, recent }`（总览卡用；没有 `lastInjectAt`） |
+| `overview` | 不变 | 增加 `usage: { available, persisted, today, lastFlushAt, retention, recent }`（总览卡用；没有 `lastInjectAt`）；`injection.recent` 为统一后的可渲染最近记录（见 §14.6）。§18 工作台另加 `memoryStats`（只算未隐藏的 event/pending）、`decisions`（只列未隐藏 staged 的律法候选与 SOUL 提议）与 `recentLearned`（最近入库摘录） |
 | `flushNow` | 新增（0.7.0） | 手动整理；`sessionId` 可选，透传给提炼器；返回 `scheduled` / `throttled` / `empty` / `unavailable`，节流在提炼器（不在 API）；不改统计计数 |
 
 UI（最小改动，全部只读）：
 
-- 总览卡「最近注入」的数据源优先用 `usage.recent`（跨重启可读）；不可用时退回进程内 `injectionLog.list`（首次启动 / 存储位置故障）；
-- 总览卡新增「用量」小组件：今日注入 / 跳过 / 提炼计数 + 保留策略一行；不做图表、不做导出；
+- 「最近注入」不再由客户端拼两个形状：`overview.injection.recent` 与 `injections` 行共用服务端 builder，优先持久化 `usage.recent`（跨重启可读），仅在没有持久化副本时追加进程内 `injectionLog`；每条统一带 `key/ts/mode/reason/records/chars/sessionId/workspaceLabel/resident/digest/detailAvailable/items[{id,score,excerpt,verdict}]`，`items` 为空且 `detailAvailable:false` 时如实表示明细未保留；不因环形缓冲裁剪或重启丢掉持久化历史行；
+- 「用量」小组件显示今日注入 / 跳过 / 提炼 / 召回计数、质量均值与保留策略一行；在 §18 总览里放进默认折叠的运行详情，不做图表、不做导出；
 - 「最近注入」每条显示质量摘要：`相关 0.72 · 可信 0.81`——相关度用 `rAvg`、可信度用 `cAvg`，低可信的另加一个标记，**只做展示**；
-- 记忆 /「召回」页签（用户主动查记忆的试验台）不改语义（本版只加统计，不加编辑入口）。
+- 记忆 /「召回」页签（用户主动查记忆的试验台）不改语义（只加统计与只读诊断，不加编辑入口）。
 
 **健康卡要能回答「上次整理是什么时候、为什么失败」**（§16.13）：数据来自整理结果域的 `runs` 表（`at` / `ok` / `reason`）与 `curate.*` 计数。这两块要经 `overview` 透出——`lib/api/observe.js` 已在 §16.15 的同批文件清单里，**当前尚未接线**，所以整理层落地前这几项恒为空 / 0；接线之后整理层静默坏掉，在面板上必须看得出来。
 
-隐私口径：`recent` 沿用进程内日志的字段集，**不新增** `workspaceId` / 路径。`sessionId` 落盘时截短为末 8 位（面板本来也只显示短 id）。`hitIds` 是记忆 id，不含正文。
+隐私口径：`recent` 沿用进程内日志的字段集，**不新增** `workspaceId` / 路径。`sessionId` 落盘时截短为末 8 位（面板本来也只显示短 id）。`hitIds` 是记忆 id，不含正文；`items.excerpt` 只由服务端按 id 回查当前可见正文并截到 160 字符，hidden 恒为空，不把被隐藏记录的正文写进 usage。
 
 `items` 只有 id + 数字 / 枚举（相关度、最终分、可信度、证据净值、来源、类型、核验结果），**不含任何正文或查询文本**。`workspaceLabel`（工作区名）与审计同级。
 
@@ -220,4 +220,4 @@ UI（最小改动，全部只读）：
 "已向量化条数"按**每条记录自己的工作区**取模型键（`embedder.modelFor(record.workspaceId)`）。用全局首选模型统计会把隐私工作区（只存内置向量）的整批记录算成"没有向量"，而它们实际可检索——面板上的数字因此系统性偏低，且偏得没有规律。
 **`injectionFeedback` 必须在 `globalState` 里声明（0.7.0 复审修正）。** 它落的是 `store.global`，而 `storageDomain` 打开域时用 `lib/schema.js` 的 `globalState` 解析该槽——zod 默认 strip 未声明的键。0.7.0 加了这个字段却漏了声明，后果是每次 open（含每次热重建）标注从内存态消失，随后任意一次 global 写（每回合的工作区登记就够）把剥离后的对象整份写回，盘上那份也被抹掉：用户点了半天的「有用/没用」等于白点，全程没有任何报错。字段值用宽松的 `z.string()` 而不是枚举——盘上一旦有脏值，枚举会让整条 global 记录判非法、插件降级成纯内存态（重启失忆），代价远大于收益；合法性交给 `feedback.load()` 的白名单过滤。配套的护栏是 `test/feedback.test.mjs` 那条"跨重启"用例：它走真实 `globalState` 解析，而不是 fake 的直通。
 
-**日志、快照与标注的新增（0.7.0 复审）。** `log` 动作返回日志路径与末尾行数(默认 80、上限 500);`overview`/`stats` 带 `log`(路径/轮转文件/上限);`embedding.lanes` 直接透传双路快照,便于界面区分"哪一路不可用"。旧库迁移失败的 `migration` 字段已随 §16.14 删除,不再出现在响应里。标注落盘失败不再回 `ok:true`:失败时 `annotate` 返回 `{ok:false, error:'标注未保存(磁盘写入失败,重启后会丢失)'}`,内存镜像仍然更新(用户当下还能看到自己点了什么),客户端按 `(磁盘写入失败,重启后会丢失)` 后缀区分"内存已改、未落盘"与"服务端真没记下"。
+**日志、快照与标注的新增（0.7.0 复审；§18 补结构化标志）。** `log` 动作返回日志路径与末尾行数(默认 80、上限 500);`overview`/`stats` 带 `log`(路径/轮转文件/上限);`embedding.lanes` 直接透传双路快照,便于界面区分"哪一路不可用"。旧库迁移失败的 `migration` 字段已随 §16.14 删除,不再出现在响应里。标注落盘失败不再回 `ok:true`:失败时 `annotate` 返回 `{ok:false, error:'标注未保存(磁盘写入失败,重启后会丢失)', persisted:false}`,内存镜像仍然更新(用户当下还能看到自己点了什么),清空反馈的部分成功同理返回 `persisted:false`;成功落盘返回 `persisted:true`。客户端只按 `persisted` / 错误码判断"内存已改、未落盘"与"服务端真没记下",不再匹配中文后缀;`lib/feedback.js` 直接调用者也返回同一标志。

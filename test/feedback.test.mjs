@@ -122,7 +122,7 @@ test('feedback:标注可读回,同一 key 覆盖不追加,verdict=null 撤销后
   assert.equal(fb.verdictOf('t1', 'm1'), null)
 
   const first = await fb.annotate({ ts: 't1', recordId: 'm1', verdict: 'useful' })
-  assert.deepEqual(first, { ok: true, stats: { useful: 1, useless: 0, total: 1, accuracy: 1 } })
+  assert.deepEqual(first, { ok: true, stats: { useful: 1, useless: 0, total: 1, accuracy: 1 }, persisted: true })
   assert.deepEqual(fb.read(), { 't1|m1': 'useful' })
   assert.equal(fb.verdictOf('t1', 'm1'), 'useful')
   // 落盘:key = `ts|recordId`;global 里别的字段原样保留(标注不是 global 的唯一写者)
@@ -201,8 +201,10 @@ test('feedback:store.global 缺席 / get 或 set 抛错都不 reject,内存镜�
     assert.equal(result.ok, saved, `${label}: 是否落盘成功`)
     if (saved) {
       assert.deepEqual(result.stats, { useful: 1, useless: 0, total: 1, accuracy: 1 }, label)
+      assert.equal(result.persisted, true, `${label}: 落盘成功要显式 persisted:true`)
     } else {
       assert.equal(result.error, '标注未保存(磁盘写入失败,重启后会丢失)', `${label}: 失败要说清后果`)
+      assert.equal(result.persisted, false, `${label}: 已接受但未落盘要显式 persisted:false`)
     }
     // 不管落盘成败,内存镜像都照常更新:用户这一眼要看到自己点了什么
     assert.equal(fb.verdictOf('t', 'm'), 'useful', `${label}: 内存镜像照常可读`)
@@ -218,16 +220,15 @@ test('落盘失败:annotate / clear 回 ok:false 并明说重启会丢,但内存
   const fb = createFeedback({ store: { global }, logger: captureLogger() })
 
   const annotated = await fb.annotate({ ts: 't1', recordId: 'm1', verdict: 'useless' })
-  // 文案是契约:客户端(runtime.api 把 ok:false 变成 throw)按「(磁盘写入失败,重启后会丢失)」后缀
-  // 识别"内存已改、只是没落盘"这一类,保留本地态、只挂红色小字(见 lib/client/overview-card.js)。
-  assert.deepEqual(annotated, { ok: false, error: '标注未保存(磁盘写入失败,重启后会丢失)' })
+  // 客户端按显式 persisted 标志识别"内存已改、只是没落盘",不再匹配中文错误后缀。
+  assert.deepEqual(annotated, { ok: false, error: '标注未保存(磁盘写入失败,重启后会丢失)', persisted: false })
   assert.deepEqual(fb.read(), { 't1|m1': 'useless' }, '内存镜像仍要更新:用户这一眼还能看到自己点了什么')
   assert.equal(fb.verdictOf('t1', 'm1'), 'useless')
   assert.deepEqual(fb.stats(), { useful: 0, useless: 1, total: 1, accuracy: 0 }, '统计照常计入这一票')
   assert.equal(global.peek().injectionFeedback, undefined, '盘上确实没写进去(失败是真的)')
 
   const cleared = await fb.clear()
-  assert.deepEqual(cleared, { ok: false, error: '清空未保存(磁盘写入失败,重启后会丢失)', removed: 1 })
+  assert.deepEqual(cleared, { ok: false, error: '清空未保存(磁盘写入失败,重启后会丢失)', removed: 1, persisted: false })
   assert.deepEqual(fb.read(), {}, '清空同理:内存已清,只是没落盘')
 })
 
@@ -274,7 +275,7 @@ test('feedback:懒加载已有标注,写入保留 global 其它字段,clear 只�
   assert.deepEqual(global.peek().seenWorkspaces, [{ id: 'ws-a', label: 'a' }])
 
   const cleared = await fb.clear()
-  assert.deepEqual(cleared, { ok: true, removed: 2 })
+  assert.deepEqual(cleared, { ok: true, removed: 2, persisted: true })
   assert.deepEqual(global.peek().injectionFeedback, {}, '用户显式清空')
   assert.deepEqual(global.peek().seenWorkspaces, [{ id: 'ws-a', label: 'a' }], '清空只清标注')
 })
@@ -426,7 +427,7 @@ test('annotateInjection:标注后 items.verdict 与 feedback 统计一起变化;
 
   const annotated = await call({ action: 'annotateInjection', ts, recordId: 'mem_1', verdict: 'useful' })
   assert.equal(annotated.status, 200)
-  assert.deepEqual(annotated.body, { ok: true, stats: { useful: 1, useless: 0, total: 1, accuracy: 1 } })
+  assert.deepEqual(annotated.body, { ok: true, stats: { useful: 1, useless: 0, total: 1, accuracy: 1 }, persisted: true })
 
   const reread = (await call({ action: 'injections' })).body
   assert.deepEqual(reread.rows[0].items.map((item) => item.verdict), ['useful', null], '标注回读进这一轮的明细')
@@ -442,7 +443,7 @@ test('annotateInjection:标注后 items.verdict 与 feedback 统计一起变化;
   assert.equal((await call({ action: 'injections' })).body.rows[0].items[0].verdict, null)
 
   const cleared = await call({ action: 'clearInjectionFeedback' })
-  assert.deepEqual(cleared, { status: 200, body: { ok: true, removed: 1 } })
+  assert.deepEqual(cleared, { status: 200, body: { ok: true, removed: 1, persisted: true } })
   const after = (await call({ action: 'injections' })).body
   assert.deepEqual(after.feedback, { useful: 0, useless: 0, total: 0, accuracy: 0 })
   assert.deepEqual(after.rows[0].items.map((item) => item.verdict), [null, null])

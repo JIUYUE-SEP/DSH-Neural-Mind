@@ -5,10 +5,14 @@ import {
   computeFinalScore,
   evidenceCoefficient,
   evidenceNetScore,
+  hasRecencyIntent,
   negativeSinceUpdate,
+  rankTimeFactor,
   reconcileArchiveState,
   rrfFuse,
+  selectDiverseHits,
   shouldArchive,
+  sourceKeyOf,
   statusFactors,
   timeDecayFactor,
 } from '../lib/rank.js'
@@ -291,4 +295,36 @@ test('entity 加权:命中 ×entityBoost、未命中 ×1(§5.4,V1.1 接线;§5.6
   assert.ok(Math.abs(score(true) - score(false) * 1.1) < 1e-12, `命中 ×1.1,实际 ${score(true)} vs ${score(false)}`)
   assert.equal(computeFinalScore({ relevance: 0.01, record: base, nowMs: NOW, cfg: rankCfg, currentWorkspaceId: '/A', entityHit: true }).parts.entity, 1.1)
   assert.equal(computeFinalScore({ relevance: 0.01, record: base, nowMs: NOW, cfg: rankCfg, currentWorkspaceId: '/A', entityHit: false }).parts.entity, 1)
+})
+
+test('保真时效：只在显式现在/最新意图时按原阶梯衰减，普通历史问题保留余弦强弱', () => {
+  for (const query of ['What is my current favorite tea?', 'Where do I live now?', 'What was the latest update?', '我现在用什么编辑器？', '最近一次体检是什么时候？']) {
+    assert.equal(hasRecencyIntent(query), true, `应识别时效意图: ${query}`)
+  }
+  for (const query of ['What did I do last week?', 'When did I visit Kyoto?', 'What was my previous address?', '我以前住在哪里？', '红烧肉怎么做']) {
+    assert.equal(hasRecencyIntent(query), false, `普通问题不应被当成就时效意图: ${query}`)
+  }
+  const old = { evidence: [], createdAt: isoDaysAgo(60), eventTime: isoDaysAgo(60), workspaceId: '/repo/A', status: 'active' }
+  const fresh = { ...old, createdAt: isoDaysAgo(1), eventTime: isoDaysAgo(1) }
+  assert.equal(rankTimeFactor(old, NOW, rankCfg, { timeMode: 'full' }), 0.5)
+  assert.equal(rankTimeFactor(old, NOW, rankCfg, { timeMode: 'none' }), 1)
+  assert.equal(rankTimeFactor(old, NOW, rankCfg, { timeMode: 'intent', recencyIntent: false }), 1)
+  assert.equal(rankTimeFactor(old, NOW, rankCfg, { timeMode: 'intent', recencyIntent: true }), 0.5)
+  const history = computeFinalScore({ relevance: 0.9, record: old, nowMs: NOW, cfg: rankCfg, currentWorkspaceId: '/repo/A', timeMode: 'intent', recencyIntent: false })
+  const freshHistory = computeFinalScore({ relevance: 0.7, record: fresh, nowMs: NOW, cfg: rankCfg, currentWorkspaceId: '/repo/A', timeMode: 'intent', recencyIntent: false })
+  assert.ok(history.score > freshHistory.score, '普通历史问题里 0.9 的旧证据不应被 0.7 的新记录压下去')
+  const latest = computeFinalScore({ relevance: 0.9, record: old, nowMs: NOW, cfg: rankCfg, currentWorkspaceId: '/repo/A', timeMode: 'intent', recencyIntent: true })
+  const freshLatest = computeFinalScore({ relevance: 0.7, record: fresh, nowMs: NOW, cfg: rankCfg, currentWorkspaceId: '/repo/A', timeMode: 'intent', recencyIntent: true })
+  assert.ok(latest.score < freshLatest.score, '明确问最新时时间衰减仍要能把更强的新记录排前')
+})
+
+test('来源分散：同会话重复命中递减但不硬禁，缺失会话各自独立', () => {
+  const hit = (id, score, sessionId) => ({ id, score, record: sessionId === undefined ? {} : { sessionId } })
+  const ordered = [hit('a', 1, 's1'), hit('b', 0.85, 's1'), hit('c', 0.8, 's2'), hit('d', 0.75, 's3'), hit('e', 0.7, 's1')]
+  assert.deepEqual(selectDiverseHits(ordered, 4, { penalty: 1 }).map((x) => x.id), ['a', 'b', 'c', 'd'])
+  assert.deepEqual(selectDiverseHits(ordered, 4, { penalty: 0.8 }).map((x) => x.id), ['a', 'c', 'd', 'b'])
+  assert.deepEqual(selectDiverseHits([hit('a', 1, 's1'), hit('b', 0.95, 's1'), hit('c', 0.6, 's2')], 3, { penalty: 0.8 }).map((x) => x.id), ['a', 'b', 'c'], '同来源强出很多时仍可占多个名额')
+  assert.deepEqual(selectDiverseHits([hit('x', 1), hit('y', 0.9)], 2, { penalty: 0.5 }).map((x) => x.id), ['x', 'y'], '无 sessionId 不相互惩罚')
+  assert.equal(sourceKeyOf(hit('x', 1)), 'record:x')
+  assert.throws(() => selectDiverseHits(ordered, 4, { penalty: 0 }), /来源分散系数/)
 })

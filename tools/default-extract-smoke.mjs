@@ -6,7 +6,7 @@
  * 只能看到 `extract request=false`。这不等于提炼坏了,但也没有确定性证据。
  *
  * 本工具改用 **SDK stdio profile**(长驻进程):
- *  1. 隔离 DSH_HOME 建 sdk profile,装 mock LLM 与候选插件;
+ *  1. 隔离 DSH_HOME 与插件自己的 NEURAL_MIND_HOME,建 sdk profile,装 mock LLM 与候选插件;
  *  2. 发 initialize,再连发 6 个 prompt(默认 extractBatchTurns=6);
  *  3. 等长驻 runtime 里的后台提炼真的发出 LLM 请求;
  *  4. 断言 L2 落盘、L0 digested、outbox 消费、无 extract-failed;
@@ -74,11 +74,14 @@ mkdirSync(workspace, { recursive: true })
 mkdirSync(logsDir, { recursive: true })
 const mockLog = join(home, 'mock-llm.log')
 writeFileSync(mockLog, '', 'utf8')
+// 独立数据目录后只隔离 DSH_HOME 不够:子进程宿主仍会按真实用户家目录找 ~/.dsh-neural-mind。
+const dataHome = join(home, 'neural-mind-home')
 
 const env = {
   ...process.env,
   ELECTRON_RUN_AS_NODE: '1',
   DSH_HOME: home,
+  NEURAL_MIND_HOME: dataHome,
   DSH_MOCK_LLM_LOG: mockLog,
   DSH_MOCK_EXTRACT_FACT: FACT,
 }
@@ -98,9 +101,9 @@ function runSync(label, args) {
   return { status: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' }
 }
 
-/** Read all JSON records under storages/neural_mind; ids/content/status are enough for N1. */
+/** Read all JSON records under the isolated plugin data home; ids/content/status are enough for N1. */
 function readMemoryRecords() {
-  const root = join(home, 'storages', 'neural_mind')
+  const root = join(dataHome, 'storages', 'neural_mind')
   const records = []
   const walk = (dir) => {
     if (!existsSync(dir)) return
@@ -180,6 +183,7 @@ function handleLine(line) {
 async function main() {
   log(`宿主:${hostIdentity(ASAR).name} ${hostIdentity(ASAR).version}`)
   log(`DSH_HOME(隔离):${home}`)
+  log(`NEURAL_MIND_HOME(隔离):${dataHome}`)
   log(`plugin:${pluginPath}`)
 
   const init = runSync('01-init-profile', ['--profile', PROFILE, '--from-default-profile', 'sdk', '--dump-config'])

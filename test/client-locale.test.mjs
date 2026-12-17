@@ -16,7 +16,8 @@ import { zh as zhMemories, en as enMemories } from '../lib/client/i18n/memories.
 import { zh as zhRecall, en as enRecall } from '../lib/client/i18n/recall.js'
 import { zh as zhConfig, en as enConfig } from '../lib/client/i18n/config.js'
 import { zh as zhPersona, en as enPersona } from '../lib/client/i18n/persona.js'
-import { createHarness, collectText } from './helpers-client.mjs'
+import { zh as zhRules, en as enRules } from '../lib/client/i18n/rules.js'
+import { createHarness, collectText, collectByProp } from './helpers-client.mjs'
 import { initRuntime, setRuntimeLocale } from '../lib/client/runtime.js'
 import { OverviewCard } from '../lib/client/overview-card.js'
 
@@ -72,6 +73,7 @@ test('词典:base 与各面板片段之间没有重复 key(避免无声覆盖)',
     ['recall', zhRecall, enRecall],
     ['config', zhConfig, enConfig],
     ['persona', zhPersona, enPersona],
+    ['rules', zhRules, enRules],
   ]
   // 中文、英文各查一遍:只查中文时,英文片段悄悄覆盖 base 的同名词条不会红。
   for (const [lang, index] of [['zh', 0], ['en', 1]]) {
@@ -89,8 +91,13 @@ test('词典:base 与各面板片段之间没有重复 key(避免无声覆盖)',
 
 test('词典:九个页签的标签与页面标题都在两种语言里', () => {
   for (const key of ['tab', 'pageIntro', 'navOverview', 'navMemories', 'navRecall', 'navConfig', 'navProfile', 'navIdentity', 'navSoul', 'navRules', 'navAudit']) {
-    assert.equal(typeof zh[key], 'string', `zh 缺 ${key}`)
-    assert.equal(typeof en[key], 'string', `en 缺 ${key}`)
+    assert.ok(typeof zh[key], 'string' && zh[key].trim().length > 0, `zh 缺 ${key}`)
+    assert.ok(typeof en[key], 'string' && en[key].trim().length > 0, `en 缺 ${key}`)
+  }
+  // 词典里不允许空串：空文案会让界面出现“看起来有 key、实际什么也没说”的假通过。
+  for (const [lang, dict] of [['zh', zh], ['en', en]]) {
+    const blank = Object.entries(dict).filter(([, value]) => typeof value !== 'string' || value.trim() === '').map(([key]) => key)
+    assert.deepEqual(blank, [], `${lang} 词典存在空值或非字符串`)
   }
   // 中英文 key 集合必须一致(新增词只写一种语言时当场红)
   const zhKeys = new Set(Object.keys(zh))
@@ -144,6 +151,9 @@ test('英文界面:渲染出的可见文本不含 CJK(工具函数里写死的�
       overview: { data, error: '', loading: false, reload: () => {} },
       refreshKey: 0,
     }))
+    // v18:运行详情默认折叠，KPI 数字在展开后渲染；先展开再检查英文可见文本。
+    const toggle = collectByProp(harness.rerender(), 'data-action').find((n) => n.props['data-action'] === 'toggle-run-details')
+    toggle.props.onClick()
     const texts = collectText(harness.rerender()).map((text) => String(text))
     const cjk = texts.filter((text) => /[\u4e00-\u9fff]/.test(text))
     assert.deepEqual(cjk, [], `英文界面的可见文本出现了中文:${JSON.stringify(cjk.slice(0, 5))}`)
