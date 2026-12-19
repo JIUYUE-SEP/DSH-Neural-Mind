@@ -8,7 +8,7 @@
  *  - 写入一律断言 `[{ op:"set"|"unset", path, value? }]` 的**精确序列**;
  *  - fetch 用 `makeFetchRouter` 按 action 路由,`calls` 记录调用序列。
  *
- * 覆盖:39 字段闭合 / 分组折叠 / 全部展开收起 / 搜索(键名·标签·说明·中文)/
+ * 覆盖:41 字段闭合 / 分组折叠 / 全部展开收起 / 搜索(键名·标签·说明·中文)/
  * 诊断卡(正常·异常·跳转)/ 数字校验 / 已覆盖+重置 / 四类控件写入 ops /
  * 工作区勾选·搜索·全选·手动 / 空列表·接口失败 / 只读态 / 不可用态 / 写入失败 /
  * 密钥管理 + 连接测试 / 模型路由下拉(选中·清单外·写回路径·拉取失败退化·部分失败提示·
@@ -23,7 +23,7 @@ import { labelKeyOf, descKeyOf } from '../lib/client/config-fields.js'
 import { kernelErrorKeyOf } from '../lib/client/model-panel.js'
 import { zh as zhConfig, en as enConfig } from '../lib/client/i18n/config.js'
 
-/** SPEC §8 的 39 个配置键(冻结清单,顺序不敏感)。 */
+/** 记忆页 41 个可编辑配置键清单(原 39 项 + 本地重排 2 项,顺序不敏感)。 */
 const SPEC_KEYS = [
   'privateWorkspaces',
   'disabledWorkspaces',
@@ -45,6 +45,9 @@ const SPEC_KEYS = [
   'semanticSearch.localGpu',
   'semanticSearch.modelDir',
   'semanticSearch.modelMirror',
+  // 本地重排:可选排序层开关与模型路径(由模型面板「使用这个模型」写入)
+  'rerank.enabled',
+  'rerank.modelPath',
   'extractEnabled',
   'extractBatchTurns',
   'extractIdleMinutes',
@@ -242,9 +245,9 @@ async function commitField(ctx, key, text) {
   return ctx.settle()
 }
 
-// ── ① 契约:39 个键 / 导出形状 / 动态词典齐全 ──────────────────────────────
+// ── ① 契约:41 个键 / 导出形状 / 动态词典齐全 ──────────────────────────────
 
-test('配置键闭合:GROUPS 恰好覆盖 SPEC §8 的 39 个键(含 curation / 模型路由 / 身份卡),ConfigCard / GROUPS 照旧导出', () => {
+test('配置键闭合:GROUPS 恰好覆盖约定的 41 个键(含 curation / 模型路由 / 身份卡 / 本地重排),ConfigCard / GROUPS 照旧导出', () => {
   assert.equal(typeof ConfigCard, 'function', 'ConfigCard 必须继续导出')
   assert.ok(Array.isArray(GROUPS), 'GROUPS 必须继续导出')
   assert.deepEqual(GROUPS.map((group) => group.id),
@@ -262,9 +265,9 @@ test('配置键闭合:GROUPS 恰好覆盖 SPEC §8 的 39 个键(含 curation / 
   }
 
   const fields = GROUPS.flatMap((group) => group.fields)
-  assert.equal(fields.length, 39, '字段总数必须恰好 39(新增身份卡 3 项 + 子代理静态层)')
+  assert.equal(fields.length, 41, '字段总数必须恰好 41(在原有 39 项上新增本地重排开关与模型路径 2 项)')
   assert.deepEqual(fields.map((field) => field.key).sort(), [...SPEC_KEYS].sort(), '键名与 SPEC §8 完全一致')
-  assert.deepEqual(GROUPS.map((group) => group.fields.length), [9, 6, 2, 6, 6, 1, 4, 2, 3], '各组字段数(随新顺序)')
+  assert.deepEqual(GROUPS.map((group) => group.fields.length), [9, 8, 2, 6, 6, 1, 4, 2, 3], '各组字段数(随新顺序)')
   for (const group of GROUPS) {
     const expected = SPEC_KEYS.filter((key) => {
       if (group.id === 'embedding') return key.startsWith('semanticSearch.') && ![
@@ -274,6 +277,7 @@ test('配置键闭合:GROUPS 恰好覆盖 SPEC §8 的 39 个键(含 curation / 
       if (group.id === 'models') return [
         'semanticSearch.localModelPath', 'semanticSearch.localModelId', 'semanticSearch.contextSize',
         'semanticSearch.localGpu', 'semanticSearch.modelDir', 'semanticSearch.modelMirror',
+        'rerank.enabled', 'rerank.modelPath',
       ].includes(key)
       if (group.id === 'llm') return key === 'llm.extract' || key === 'llm.overview'
       if (group.id === 'write') return ['extractEnabled', 'extractBatchTurns', 'extractIdleMinutes', 'toolOutputStorage', 'toolOutputOverrides', 'failedToolOutputChars'].includes(key)
@@ -394,12 +398,12 @@ test('配置卡:订阅 form 快照——宿主推来新值后不手动 rerender 
   }
 })
 
-test('全部展开 / 全部收起:一次渲染 39 个字段行(含高级选项),收起后清空', async () => {
+test('全部展开 / 全部收起:一次渲染 41 个字段行(含高级选项),收起后清空', async () => {
   const ctx = await renderCard()
   try {
     let tree = await clickNode(ctx, nodeBy(ctx.tree(), 'data-action', 'expand'))
     const keys = fieldRows(tree).map((node) => node.props['data-field'])
-    assert.equal(keys.length, 39, '全部展开后 39 个字段行都在')
+    assert.equal(keys.length, 41, '全部展开后 41 个字段行都在')
     assert.deepEqual([...keys].sort(), [...SPEC_KEYS].sort(), '展开的字段集合 = SPEC 清单')
     for (const group of GROUPS) {
       assert.equal(nodeBy(tree, 'data-group-wrap', group.id).props['data-group-open'], 'true', `${group.id} 已展开`)
@@ -1985,6 +1989,55 @@ test('配置页:不再渲染运行日志面板,也不在配置页拉取 log 动�
       assert.equal('cfgLogTitle' in dict, false)
       assert.equal('cfgLogHint' in dict, false)
     }
+  } finally {
+    ctx.restore()
+  }
+})
+
+test('本地模型:重排模型行写入 rerank 路径并打开开关，不误写进 embedding 路径/分组键，也不显示假维度', async () => {
+  const rerankRow = {
+    id: 'bge-reranker-v2-m3-q8',
+    kind: 'rerank',
+    label: 'bge-reranker-v2-m3（本地重排，可选）',
+    file: 'bge-reranker-v2-m3-Q8_0.gguf',
+    bytes: 635676416,
+    dim: 0,
+    contextSize: 1024,
+    license: 'Apache-2.0',
+    note: '可选本地重排',
+    installed: true,
+    path: 'C:/models/bge-reranker-v2-m3-Q8_0.gguf',
+  }
+  const embedRow = {
+    id: 'bge-m3-q8', kind: 'embedding', label: 'bge-m3', file: 'bge-m3-Q8_0.gguf', bytes: 634553760,
+    dim: 1024, contextSize: 8192, license: 'MIT', note: '向量模型', installed: true, path: 'C:/models/bge-m3-Q8_0.gguf',
+  }
+  const ctx = await renderCard({
+    payloads: { models: { ok: true, dir: 'C:/models', mirror: '', rows: [embedRow, rerankRow], job: null, embedder: null } },
+  })
+  try {
+    await openGroup(ctx, 'models')
+    const rerankNode = () => collectByProp(ctx.tree(), 'data-model-row').find((node) => node.props['data-model-row'] === rerankRow.id)
+    const rerankText = collectText(rerankNode()).join(' ')
+    assert.match(rerankText, /635\.7 MB|635\.68 MB|635\.6 MB|635676416|modelSize/, '大小照常展示')
+    assert.doesNotMatch(rerankText, /modelDims|0 维|0-dim/, '交叉编码器不展示向量维度')
+    const useRerank = collectByProp(rerankNode(), 'data-model-action').find((node) => node.props['data-model-action'] === 'use')
+    assert.ok(useRerank !== undefined, '已安装的重排模型可被设为当前重排模型')
+    const useEmbed = collectByProp(ctx.tree(), 'data-model-row')
+      .find((node) => node.props['data-model-row'] === embedRow.id)
+    assert.ok(useEmbed !== undefined, '嵌入模型行仍照常渲染')
+
+    await clickNode(ctx, useRerank)
+    const rerankMutation = ctx.mutations.flat()
+    assert.ok(rerankMutation.some((op) => op.op === 'set' && op.path.join('.') === 'rerank.modelPath' && op.value === rerankRow.path), '写入重排模型路径')
+    assert.ok(rerankMutation.some((op) => op.op === 'set' && op.path.join('.') === 'rerank.enabled' && op.value === true), '同时打开重排开关')
+    assert.equal(rerankMutation.some((op) => op.path.join('.').startsWith('semanticSearch.')), false, '绝不把重排模型写成向量模型')
+    assert.ok(collectText(ctx.tree()).includes('modelUseRerankDone'), '成功反馈用重排专属文案')
+    assert.equal(ctx.state.value.rerank?.modelPath, rerankRow.path, '配置已保存路径')
+    // 再次打开同一路径时重排行显示「已在使用」，按钮禁用。
+    const useAgain = collectByProp(rerankNode(), 'data-model-action').find((node) => node.props['data-model-action'] === 'use')
+    assert.equal(useAgain.props.disabled, true, '已是当前重排模型时按钮禁用')
+    assert.ok(collectText(rerankNode()).includes('modelInUse'))
   } finally {
     ctx.restore()
   }

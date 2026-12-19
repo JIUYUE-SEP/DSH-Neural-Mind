@@ -241,7 +241,73 @@ test('注入:向量路不可用 → 不召回、skip=semantic-required、同会�
   }
 })
 
-test('注入:检索抛错/查询向量失败 → 提示带最近原因与下一步(不再只说"暂时不可用")', async () => {
+test('注入:首遍被重排阈值清空后的全池回退仍共用同一回合预算起点', async () => {
+  const fake = createFakeCtx({})
+  const calls = []
+  const cfg = testConfig({ relevanceGate: { enabled: false }, inlineBudgetMs: 600 })
+  const search = {
+    vectorReady: async () => true,
+    // 真实 search 的预算起点来自 opts.budgetStartedAt；这里直接记录注入器传给两遍的契约。
+    search: async (opts) => { calls.push(opts); return [] },
+    recentUserTexts: () => [],
+    openingDigest: () => [],
+    get: () => undefined,
+    has: () => false,
+  }
+  const dispose = registerInjection({
+    ctx: fake.ctx, cfg, rankCfg: { ...cfg.decay, ...cfg.scoring }, search,
+    store: { memories: memoryTable() }, workspace: { resolve: async () => ({ id: '/repo/a', label: 'a' }) },
+    logger: { info: () => {} }, injectionLog: { record: () => {} },
+  })
+  try {
+    const decision = await fake.runPreStep({
+      agent: { session: fakeSession('s-budget-shared', { cwd: '/repo/a' }) },
+      messages: [{ id: 'u1', role: 'user', content: [{ type: 'text', text: 'pnpm 依赖怎么配' }], source: { kind: 'user' } }],
+      turn: 1, step: 1,
+    })
+    assert.equal(calls.length, 2, '首遍无可用命中触发第二遍全池回退')
+    assert.ok(Number.isFinite(calls[0].budgetStartedAt), '首遍带回合预算起点')
+    assert.equal(calls[1].budgetStartedAt, calls[0].budgetStartedAt, '回退不得重新获得完整预算')
+    assert.equal(decision.messages.length, 1, '两遍都没命中，不注入')
+  } finally {
+    dispose()
+  }
+})
+
+test('注入:首遍被重排阈值整题拦截后不再回退全池', async () => {
+  const fake = createFakeCtx({})
+  const calls = []
+  const cfg = testConfig({ relevanceGate: { enabled: false }, inlineBudgetMs: 600 })
+  const search = {
+    vectorReady: async () => true,
+    search: async (opts) => {
+      calls.push(opts)
+      if (opts.reuse !== null && typeof opts.reuse === 'object') {
+        opts.reuse.injectGate = { blocked: true, threshold: 0.001, topRelevance: 0.0005 }
+      }
+      return []
+    },
+    recentUserTexts: () => [], openingDigest: () => [], get: () => undefined, has: () => false,
+  }
+  const dispose = registerInjection({
+    ctx: fake.ctx, cfg, rankCfg: { ...cfg.decay, ...cfg.scoring }, search,
+    store: { memories: memoryTable() }, workspace: { resolve: async () => ({ id: '/repo/a', label: 'a' }) },
+    logger: { info: () => {} }, injectionLog: { record: () => {} },
+  })
+  try {
+    const decision = await fake.runPreStep({
+      agent: { session: fakeSession('s-threshold-blocked', { cwd: '/repo/a' }) },
+      messages: [{ id: 'u1', role: 'user', content: [{ type: 'text', text: 'pnpm 依赖怎么配' }], source: { kind: 'user' } }],
+      turn: 1, step: 1,
+    })
+    assert.equal(calls.length, 1, '整题阈值拦截后不得再发第二遍全池检索')
+    assert.equal(decision.messages.length, 1, '不注入记忆')
+  } finally {
+    dispose()
+  }
+})
+
+test('注入:检索抛错/查询向量失败 → 提示带最近原因与下一步(不再只说“暂时不可用”)', async () => {
   // 0.7.0:embedder.lastFailure 是现成的最近一次失败原因。提示必须带上它,
   // 否则用户看到"记忆检索暂时不可用"既不知道为什么、也不知道去哪修。
   const fake = createFakeCtx({})

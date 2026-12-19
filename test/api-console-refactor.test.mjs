@@ -969,6 +969,30 @@ test('recallPreview:透传 vectorModel/unvectored/dimMismatch/candidates/vectorH
   assert.equal(body.lanes.vector, body.hits[0].lanes.vector === true ? 1 : 0)
 })
 
+test('recallPreview:透传重排阈值拦截与实际生效闸门,不把阈值前候选数当最终命中', async () => {
+  const cfg = testConfig({ sessionInjectMaxChars: 4321 })
+  const rerank = {
+    active: true, applied: true, modelCalled: true, candidates: 5, gateSoloCos: 0.46,
+    injectMinRelevance: 0.001, injectTopRelevance: 0.0005, injectGatePassed: false, reason: 'inject-threshold',
+  }
+  const stubSearch = {
+    diagnose: async () => ({ hits: [], cos: {}, vectorIds: ['a', 'b', 'c', 'd', 'e'], poolSize: 9, gate: { enabled: true, soloCos: 0.55 }, rerank }),
+    upsertMemory: () => {},
+  }
+  const handlers = createMemoriesHandlers({
+    ctx: { get: () => undefined }, cfg, rankCfg: { ...cfg.decay, ...cfg.scoring },
+    store: makeStore(), search: stubSearch, audit: { write: async () => {} }, logger, embedder: undefined,
+  })
+  const body = await handlers.recallPreview({ query: '任意' })
+  assert.equal(body.ok, true)
+  assert.equal(body.lanes.vector, 5, '阈值前过闸门候选数保留')
+  assert.equal(body.lanes.afterRerank, 0, '最终候选数按阈值后口径')
+  assert.equal(body.rerank.reason, 'inject-threshold')
+  assert.equal(body.rerank.injectGatePassed, false)
+  assert.equal(body.rerank.injectTopRelevance, 0.0005)
+  assert.deepEqual(body.gate, { enabled: true, soloCos: 0.46, source: 'rerank' })
+})
+
 test('recallPreview:search.diagnose 缺诊断字段时如实给 null(不伪造成 0),旧错误/空 query 行为不变', async () => {
   const cfg = testConfig({ sessionInjectMaxChars: 4321 })
   const stubSearch = {

@@ -34,6 +34,22 @@ const quiet = { info: () => {} }
 const settle = (ms = 60) => new Promise((resolve) => setTimeout(resolve, ms))
 const digestOf = (buffer) => createHash('sha256').update(buffer).digest('hex')
 
+test('重排模型目录:钉死上游 gpustack LFS 的字节数/SHA-256，与嵌入模型区分类型，默认路径为空', () => {
+  const item = MODEL_CATALOG.find((entry) => entry.id === 'bge-reranker-v2-m3-q8')
+  assert.ok(item !== undefined, '必须有本地重排模型条目供面板下载/校验')
+  assert.equal(item.kind, 'rerank', '重排模型不能伪装成 embedding 被写进向量模型路径')
+  assert.equal(item.repo, 'gpustack/bge-reranker-v2-m3-GGUF')
+  assert.equal(item.file, 'bge-reranker-v2-m3-Q8_0.gguf')
+  assert.equal(item.bytes, 635_676_416)
+  assert.equal(item.sha256, 'a43c7c9b11a4c1517e5bf95151960e1621d1b72f7a493364b01e386cf1aaa1d3')
+  assert.equal(item.license, 'Apache-2.0')
+  assert.equal(item.dim, null, '交叉编码器没有向量维度')
+  for (const embed of MODEL_CATALOG.filter((entry) => entry.id !== item.id)) {
+    assert.equal(embed.kind, undefined, '既有嵌入模型条目标记仍是省略/embedding，面板行为不变')
+    assert.ok(Number.isInteger(embed.dim) && embed.dim > 0)
+  }
+})
+
 /**
  * 清单里的假条目。`bytes`/`sha256` 默认跟着 `body` 走;个别用例可以显式覆盖,用来验证
  * "清单说的大小/哈希与服务端给的不一致"。真实模型条目绝不进这个文件。

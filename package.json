@@ -54,12 +54,11 @@
     "build:client": "node tools/build-client.mjs",
     "prepack": "node tools/build-client.mjs --check",
     "pretest": "node tools/build-client.mjs --check",
-    "test": "node tools/check-config-ledger.mjs && node tools/check-seams.mjs && node tools/check-design.mjs && node tools/check-ops.mjs && node --test test/*.test.mjs",
+    "test": "node tools/check-seams.mjs && node tools/check-code-policies.mjs && node --test test/*.test.mjs",
     "pretest:unit:files": "node tools/build-client.mjs --check",
     "test:unit:files": "node tools/run-unit-tests.mjs",
-    "check:ledger": "node tools/check-config-ledger.mjs",
     "check:seams": "node tools/check-seams.mjs",
-    "check:design": "node tools/check-design.mjs",
+    "check:policies": "node tools/check-code-policies.mjs",
     "check:host": "node tools/check-host-compat.mjs",
     "check:shapes": "node tools/check-session-shapes.mjs",
     "test:e2e": "node tools/e2e-conversation.mjs",
@@ -67,9 +66,7 @@
     "test:default-extract": "node tools/default-extract-smoke.mjs",
     "test:upgrade": "node tools/upgrade-smoke.mjs",
     "test:release-matrix": "node tools/release-matrix.mjs",
-    "check:conform": "node tools/check-code-vs-docs.mjs",
-    "verify:release": "npm test && node tools/check-host-compat.mjs && node tools/check-session-shapes.mjs && node tools/check-code-vs-docs.mjs && node tools/check-design.mjs --history --strict && node tools/check-ops.mjs && node tools/e2e-conversation.mjs && node tools/release-matrix.mjs",
-    "check:ops": "node tools/check-ops.mjs"
+    "verify:release": "npm test && node tools/check-host-compat.mjs && node tools/check-session-shapes.mjs && node tools/e2e-conversation.mjs && node tools/release-matrix.mjs"
   },
   "dependencies": {
     "@deepseek-ai/schemastery": "^3.18.4",

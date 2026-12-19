@@ -1,19 +1,14 @@
 #!/usr/bin/env node
 /**
- * 代码 ↔ 文档 **静态文本约束**核对(§9 不做清单、§4.1/§4.4 常量、§5 闸门、§7 降级姿势)。
+ * 代码纪律的**静态检查**(不依赖文档):依赖白名单、记忆不物理删除、关键默认值与接线、
+ * 匿名吞错与裸 catch 纪律等。旧文档治理已移除,这些直接关系源码的机械约束保留。
  *
  * 本工具只做源码文本/默认值的字面检查（某段代码在不在、某个字面量/默认值对不对），
  * **不证明运行时行为**：存在性/顺序类检查通过只说明“文本里找得到”，缺失性检查只说明
- * “文本里没搜到该写法”。运行时行为需另行用测试与 E2E 验证，不要把这 39 条当行为覆盖证明。
+ * “文本里没搜到该写法”。运行时行为需另行用测试与 E2E 验证，不要把这些静态检查当行为覆盖证明。
  *
- * 与 check-config-ledger 的分工:那个对 §10 配置账本(结构化,已挂进 npm test);
- * 这个对**静态文本约束**,靠源码文本证据,所以只做独立命令(`npm run check:conform`),不进 npm test。
- *
- * 为什么单独拿出来:今天的核对里 6 条"不符"全是假警报,而最典型的一类是
- * **代码里"提到禁令"的注释被当成违反**(「禁用 eventAt/snapshotEvents」本身就是合规证据)。
- * 所以这里先把注释剥掉再查,并给每条约束写明它查的是什么字面证据。
- *
- * 用法:`node tools/check-code-vs-docs.mjs` — 有不一致即退出码 1。
+ * 检查项名称里的 `§` 只是历史编号标签,不是现行文档引用。命令:`npm run check:policies`;
+ * 有不一致退出码 1,检查器自检失败退出码 2。
  */
 import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -246,24 +241,6 @@ check('§4.3 记忆管理操作与来源追溯(v1.26 R1a)', 'ops.js 有 archive/
   && /data-action": "memory-archive"/.test(fileByBase('browse-card.js') + '\n' + fileByBase('browse-detail.js'))
   && /data-action": "memory-expand"/.test(fileByBase('browse-card.js') + '\n' + fileByBase('browse-detail.js'))
   && /ops\.hardForget\(/.test(fileByBase('forget.js')), '', '弱')
-
-// ── README 事实 ─────────────────────────────────────────────────────────
-/**
- * 原文这条叫"README 评估工具清单 == tools/ 实际",但它只验了 6 个指定文件名在 tools/ 下存在
- * ——`readme` 那个变量读了 README 却**全文没用过**,所以 README 里少写/多写工具永远不红。
- * 现在做成真的双向对号:tools/ 下每个 .mjs 都要在 README 出现,README 里提到的 tools/*.mjs
- * 也要真存在(拼错的引用同样是文档缺陷)。
- */
-const toolsDir = fs.readdirSync(join(root, 'tools'))
-const actualTools = toolsDir.filter((f) => f.endsWith('.mjs')).map((f) => f.replace(/\.mjs$/, ''))
-const readme = read('README.md')
-const mentioned = [...new Set([...readme.matchAll(/tools\/([a-z0-9-]+)\.mjs/g)].map((m) => m[1]))]
-const undocumented = actualTools.filter((t) => !mentioned.includes(t))
-const phantom = mentioned.filter((t) => !actualTools.includes(t))
-check('README 评估工具清单 == tools/ 实际(双向)',
-  `tools/ 实际 ${actualTools.length} 个,README 提到 ${mentioned.length} 个`,
-  undocumented.length === 0 && phantom.length === 0,
-  [undocumented.length ? `README 漏写: ${undocumented.join(', ')}` : '', phantom.length ? `README 引用了不存在的: ${phantom.join(', ')}` : ''].filter(Boolean).join(' / '))
 
 const bad = rows.filter((r) => !r.ok)
 // 自检:这个脚本自己也被一次坏编辑在文件尾留下过死代码(22cc1f5),而语法仍合法、照常输出"零不一致"。

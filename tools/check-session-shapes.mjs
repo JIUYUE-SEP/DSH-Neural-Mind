@@ -189,7 +189,7 @@ check('isPluginSource 拒绝其它生产者', () => {
 })
 
 const failed = results.filter((row) => !row.ok)
-console.log(`\n结论:${failed.length === 0 ? `全部通过(${results.length} 项形状断言)` : `${failed.length}/${results.length} 项不通过 —— 宿主 Session 格式可能变了,按 DESIGN §8.2 复核 lib/compat.js + lib/turns.js`}`)
+console.log(`\n结论:${failed.length === 0 ? `全部通过(${results.length} 项形状断言)` : `${failed.length}/${results.length} 项不通过 —— 宿主 Session 格式可能变了,复核 lib/compat.js + lib/turns.js 与宿主编解码器`}`)
 if (failed.length > 0) {
   for (const row of failed) console.log(`  - ${row.label}: ${row.detail}`)
   process.exitCode = 1

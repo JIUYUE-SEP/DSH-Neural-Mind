@@ -26,6 +26,7 @@ import { Config } from '../lib/config.js'
 import { resolveConfig } from '../lib/compat.js'
 import { chunkText } from '../lib/embed.js'
 import { createLocalEmbedder } from '../lib/local-embed.js'
+import { createLocalReranker } from '../lib/local-rerank.js'
 import { createSearch, DEFAULT_RETRIEVAL_POLICY } from '../lib/search.js'
 
 const TYPE_ORDER = [
@@ -238,7 +239,7 @@ function newBucket() {
   return {
     count: 0, any: 0, all: 0, top1: 0, mrr: 0, turnHit: 0, hits: 0,
     rawAny: 0, rawAll: 0, rawTop1: 0, rawMrr: 0, rawHits: 0,
-    missBelowCandidate: 0, missBelowGate: 0, missRankedOrCut: 0,
+      missBelowCandidate: 0, missBelowGate: 0, missBelowThreshold: 0, missRankedOrCut: 0,
   }
 }
 
@@ -256,9 +257,10 @@ function addBucket(bucket, row) {
   bucket.rawMrr += row.rawVector.mrr
   bucket.rawHits += row.rawVector.ids.length
   if (!row.any) {
-    if (row.miss === 'below-candidate') bucket.missBelowCandidate += 1
-    else if (row.miss === 'below-gate') bucket.missBelowGate += 1
-    else bucket.missRankedOrCut += 1
+      if (row.miss === 'below-candidate') bucket.missBelowCandidate += 1
+      else if (row.miss === 'below-gate') bucket.missBelowGate += 1
+      else if (row.miss === 'below-inject-threshold') bucket.missBelowThreshold += 1
+      else bucket.missRankedOrCut += 1
   }
 }
 
@@ -283,6 +285,7 @@ function finishBucket(bucket) {
     missedEvidenceSessionAttribution: {
       belowCandidateMin: bucket.missBelowCandidate,
       belowInjectionGate: bucket.missBelowGate,
+      belowInjectThreshold: bucket.missBelowThreshold,
       passedVectorButRankedOrCut: bucket.missRankedOrCut,
     },
   }
@@ -293,13 +296,20 @@ function finishBucket(bucket) {
  * 池间不串；不会写磁盘或 DSH 存储。
  */
 export async function runLongMemEval({
-  instances, embedder, cfg, k = cfg.injectMaxItems, nowIso = new Date().toISOString(),
+  instances, embedder, cfg, k = cfg.injectMaxItems, nowIso = new Date().toISOString(), reranker = null,
   onProgress = () => {}, onRow = () => {}, onTrace = () => {}, initialRows = [], traceTop = 64,
   retrievalPolicy = {},
 }) {
   if (!Array.isArray(instances) || instances.length === 0) throw new Error('没有可评估题目')
   const gateEnabled = cfg.relevanceGate?.enabled === true
   const gateCos = cfg.relevanceGate?.soloCos
+  // 重排只在真实 ready 时激活；报告记录实际生效次数与回退原因，而不是只看配置。
+  const rerankSummary = {
+    configured: reranker !== null,
+    readyAtStart: reranker !== null && typeof reranker?.isReady === 'function' ? reranker.isReady() === true : false,
+    active: 0, applied: 0, notApplied: 0, candidatesTotal: 0, elapsedMsTotal: 0, elapsedMsCount: 0,
+    maxCandidates: 0,
+  }
   const rows = []
   const buckets = new Map()
   const allBucket = newBucket()
@@ -342,7 +352,7 @@ export async function runLongMemEval({
     if (built.records.length === 0) throw new Error(`${instance.question_id}: 没有可索引的历史回合`)
     const logs = []
     const search = createSearch({
-      cfg, rankCfg: { ...cfg.decay, ...cfg.scoring }, embedder, logger: { info: (message) => logs.push(message) }, retrievalPolicy,
+      cfg, rankCfg: { ...cfg.decay, ...cfg.scoring }, embedder, reranker, logger: { info: (message) => logs.push(message) }, retrievalPolicy,
     })
     for (const record of built.records) search.upsertMemory(record)
     const current = { workspaceId: built.workspaceId, sessionId: `longmemeval-current:${instance.question_id}` }
@@ -353,6 +363,24 @@ export async function runLongMemEval({
     const hitIds = hits.map((hit) => hit.id)
     const cos = diag.cos ?? {}
     const cosExact = diag.cosExact ?? cos
+    const rerankDiag = diag.rerank ?? null
+    if (rerankDiag?.active === true) {
+      rerankSummary.active += 1
+      if (rerankDiag.applied === true) {
+        rerankSummary.applied += 1
+        if (Number.isFinite(rerankDiag.elapsedMs)) {
+          rerankSummary.elapsedMsTotal += rerankDiag.elapsedMs
+          rerankSummary.elapsedMsCount += 1
+        }
+      } else {
+        rerankSummary.notApplied += 1
+      }
+      if (Number.isFinite(rerankDiag.candidates)) {
+        rerankSummary.candidatesTotal += rerankDiag.candidates
+        if (rerankDiag.candidates > rerankSummary.maxCandidates) rerankSummary.maxCandidates = rerankDiag.candidates
+      }
+    }
+    const effectiveGateCos = rerankDiag?.applied === true && Number.isFinite(rerankDiag.gateSoloCos) ? rerankDiag.gateSoloCos : gateCos
     // 不套闸门的纯余弦 top-K 对照：只用于说明闸门/系数损失来自哪一层，不是插件实际行为。
     const rawIds = Object.entries(cos)
       .filter(([, value]) => Number.isFinite(value) && value >= cfg.vectorMinScore)
@@ -369,7 +397,8 @@ export async function runLongMemEval({
     let miss = null
     if (!abstention && !actual.any) {
       if (targetBestCos < cfg.vectorMinScore) miss = 'below-candidate'
-      else if (gateEnabled && targetBestCos < gateCos) miss = 'below-gate'
+      else if (gateEnabled && targetBestCos < effectiveGateCos) miss = 'below-gate'
+      else if (rerankDiag?.reason === 'inject-threshold') miss = 'below-inject-threshold'
       else miss = 'ranked-out'
     }
     const hitSessions = actual.sessions
@@ -409,6 +438,7 @@ export async function runLongMemEval({
         vectorHitsAfterGate: (diag.vectorIds ?? []).length,
         unvectored: diag.unvectored, dimMismatch: diag.dimMismatch,
         queryDim: diag.queryDim,
+        rerank: rerankDiag,
       },
     }
     if (typeof onTrace === 'function') {
@@ -423,7 +453,8 @@ export async function runLongMemEval({
       await onTrace({
         questionId: instance.question_id, category: type, abstention, question: instance.question, questionDate: instance.question_date, nowMs,
         evidenceSessionIds: [...evidence], latestEvidenceSessionIds: [...latest],
-        gate: { enabled: gateEnabled, soloCos: gateCos }, vectorMinScore: cfg.vectorMinScore, candidates,
+        gate: { enabled: gateEnabled, soloCos: gateCos }, effectiveGateCos, rerank: rerankDiag,
+        vectorMinScore: cfg.vectorMinScore, candidates,
       })
     }
     accumulate(row)
@@ -438,6 +469,33 @@ export async function runLongMemEval({
     if (bucket !== undefined && bucket !== null) byCategory[type] = finishBucket(bucket)
   }
   const overall = finishBucket(allBucket)
+  // 断点续跑行与新算行用同一口径重算摘要；阈值拦截单独计数，不伪装成重排未生效。
+  Object.assign(rerankSummary, {
+    active: 0, applied: 0, notApplied: 0, candidatesTotal: 0, elapsedMsTotal: 0, elapsedMsCount: 0, maxCandidates: 0,
+    thresholdBlocked: 0, zeroCandidates: 0, modelCalled: 0,
+  })
+  for (const row of rows) {
+    const d = row.searchDiagnostics?.rerank
+    if (d?.active !== true) continue
+    rerankSummary.active += 1
+    if (d.modelCalled === true) rerankSummary.modelCalled += 1
+    if (d.applied === true) {
+      rerankSummary.applied += 1
+      if (d.candidates === 0) rerankSummary.zeroCandidates += 1
+      if (d.reason === 'inject-threshold') rerankSummary.thresholdBlocked += 1
+      if (Number.isFinite(d.elapsedMs)) {
+        rerankSummary.elapsedMsTotal += d.elapsedMs
+        rerankSummary.elapsedMsCount += 1
+      }
+    } else {
+      rerankSummary.notApplied += 1
+    }
+    if (Number.isFinite(d.candidates)) {
+      rerankSummary.candidatesTotal += d.candidates
+      if (d.candidates > rerankSummary.maxCandidates) rerankSummary.maxCandidates = d.candidates
+    }
+  }
+  rerankSummary.avgElapsedMsApplied = rerankSummary.elapsedMsCount === 0 ? null : Math.round(rerankSummary.elapsedMsTotal / rerankSummary.elapsedMsCount)
   const kuWithEvidence = kuRows.filter((row) => evidenceSessionsOf(instances.find((item) => item.question_id === row.questionId)).size > 0)
   return {
     schema: 'dsh-memory/longmemeval-memory-read-v1',
@@ -452,6 +510,17 @@ export async function runLongMemEval({
     settings: {
       k, relevanceGate: { enabled: gateEnabled, soloCos: gateCos }, vectorMinScore: cfg.vectorMinScore,
       candidateMultiplier: cfg.candidateMultiplier, rrfK: cfg.rrfK, injectMaxChars: cfg.injectMaxChars,
+      inlineBudgetMs: cfg.inlineBudgetMs,
+      rerank: {
+        enabled: cfg.rerank?.enabled !== false,
+        model: basename(cfg.rerank?.modelPath ?? ''),
+        timeoutMs: cfg.rerank?.timeoutMs ?? null,
+        contextSize: cfg.rerank?.contextSize ?? null,
+        gateSoloCos: cfg.rerank?.gateSoloCos ?? null,
+        candidateMultiplier: cfg.rerank?.candidateMultiplier ?? null,
+        injectMinRelevance: cfg.rerank?.injectMinRelevance ?? null,
+        input: cfg.rerank?.input ?? null,
+      },
       chunking: { chunkPlainMaxChars: cfg.chunkPlainMaxChars, chunkSize: cfg.chunkSize, chunkOverlap: cfg.chunkOverlap },
       relevanceGateNote: '默认线上口径；本脚本不自动调阈值',
     },
@@ -461,6 +530,7 @@ export async function runLongMemEval({
     },
     overall,
     byCategory,
+    rerank: rerankSummary,
     abstention: {
       count: abstentionCount,
       injectedAny: abstentionFalse,
@@ -491,7 +561,10 @@ function printReport(report) {
   const o = report.overall
   console.log(`${'整体(有证据正例)'.padEnd(22)} ${String(o.count).padStart(2)}  ${pct(o.evidenceSessionRecallAt1).padStart(6)}  ${pct(o.evidenceSessionRecallAtKAny).padStart(10)}  ${pct(o.evidenceSessionRecallAtKAll).padStart(11)}  ${o.evidenceSessionMrr === null ? '—' : o.evidenceSessionMrr.toFixed(3)}  ${pct(o.evidenceTurnHitAtK).padStart(7)}  ${o.avgInjected?.toFixed(2) ?? '—'}`)
   console.log(`无闸门纯余弦对照(仅归因) 任一 ${pct(o.rawVectorTopK.evidenceSessionRecallAtKAny)} · 全部 ${pct(o.rawVectorTopK.evidenceSessionRecallAtKAll)} · 平均 ${o.rawVectorTopK.avgHits?.toFixed(2) ?? '—'} 条`)
-  console.log(`失手归因(未命中证据会话): 低于候选线 ${o.missedEvidenceSessionAttribution.belowCandidateMin} · 低于注入闸门 ${o.missedEvidenceSessionAttribution.belowInjectionGate} · 过线但被排序/截断 ${o.missedEvidenceSessionAttribution.passedVectorButRankedOrCut}`)
+  if (report.rerank?.configured === true) {
+    console.log(`本地重排: 生效 ${report.rerank.applied}/${report.selection.evaluated} 题（active=${report.rerank.active}, 未生效回退=${report.rerank.notApplied}, 阈值拦截=${report.rerank.thresholdBlocked}, 零候选=${report.rerank.zeroCandidates}, 实际调用=${report.rerank.modelCalled}）；平均重排耗时 ${report.rerank.avgElapsedMsApplied ?? '—'}ms`)
+  }
+  console.log(`失手归因(未命中证据会话): 低于候选线 ${o.missedEvidenceSessionAttribution.belowCandidateMin} · 低于注入闸门 ${o.missedEvidenceSessionAttribution.belowInjectionGate} · 低于注入阈值 ${o.missedEvidenceSessionAttribution.belowInjectThreshold} · 过线但被排序/截断 ${o.missedEvidenceSessionAttribution.passedVectorButRankedOrCut}`)
   console.log(`知识更新: ${report.knowledgeUpdate.latestEvidenceInjected}/${report.knowledgeUpdate.count} 注入最新证据 · ${report.knowledgeUpdate.olderEvidenceOnly} 题只命中旧证据`)
   console.log(`应拒答: ${report.abstention.cleanAbstentionRate === null ? '—' : pct(report.abstention.cleanAbstentionRate)} 零命中(${report.abstention.count - report.abstention.injectedAny}/${report.abstention.count})`)
 }
@@ -669,7 +742,7 @@ export async function loadCheckpointRows(path) {
 async function main(args = process.argv.slice(2)) {
   const dataPath = argValue(args, '--data')
   if (dataPath === undefined) {
-    console.error('用法: node tools/eval-longmemeval.mjs --data <longmemeval_s_cleaned.json> [--limit 14|0|N] [--ids id1,id2] [--split all|dev|holdout] [--out report.json] [--checkpoint rows.jsonl] [--cache cache.json | --cache-bin cache.bin] [--trace-out candidates.jsonl] [--retrieval-policy JSON] [--candidate-multiplier N] [--runtime-entry path] [--cpu] [--local-model path]')
+    console.error('用法: node tools/eval-longmemeval.mjs --data <longmemeval_s_cleaned.json> [--limit 14|0|N] [--ids id1,id2] [--split all|dev|holdout] [--out report.json] [--checkpoint rows.jsonl] [--cache cache.json | --cache-bin cache.bin] [--trace-out candidates.jsonl] [--retrieval-policy JSON] [--candidate-multiplier N] [--runtime-entry path] [--cpu] [--local-model path] [--rerank-model path] [--rerank-timeout ms] [--inline-budget ms] [--rerank-context tokens] [--rerank-input content|hitChunk]')
     process.exitCode = 2
     return
   }
@@ -696,6 +769,12 @@ async function main(args = process.argv.slice(2)) {
   const base = resolveConfig(Config['~standard'].validate(undefined).value)
   const modelId = argValue(args, '--model-id') ?? basename(modelPath)
   const cfg = evaluationConfig(base, { modelPath, modelId, cpu: args.includes('--cpu') })
+  const inlineBudgetRaw = argValue(args, '--inline-budget')
+  if (inlineBudgetRaw !== undefined) {
+    const inlineBudgetMs = Number(inlineBudgetRaw)
+    if (!(Number.isFinite(inlineBudgetMs) && inlineBudgetMs > 0)) throw new Error('--inline-budget 需要正数毫秒')
+    cfg.inlineBudgetMs = inlineBudgetMs
+  }
   const multiplierRaw = argValue(args, '--candidate-multiplier')
   if (multiplierRaw !== undefined) {
     const candidateMultiplier = Number(multiplierRaw)
@@ -707,6 +786,23 @@ async function main(args = process.argv.slice(2)) {
   if (retrievalPolicyRaw !== undefined) {
     retrievalPolicy = JSON.parse(retrievalPolicyRaw)
     if (retrievalPolicy === null || typeof retrievalPolicy !== 'object' || Array.isArray(retrievalPolicy)) throw new Error('--retrieval-policy 需要 JSON 对象')
+  }
+  const rerankModelPath = argValue(args, '--rerank-model')
+  if (rerankModelPath !== undefined) {
+    if (!existsSync(rerankModelPath)) throw new Error(`找不到本地重排模型: ${rerankModelPath}; 用 --rerank-model 指定真实 GGUF`)
+    const rerankTimeoutRaw = argValue(args, '--rerank-timeout')
+    const timeoutMs = Number(rerankTimeoutRaw ?? cfg.rerank.timeoutMs)
+    if (!(Number.isFinite(timeoutMs) && timeoutMs > 0)) throw new Error('--rerank-timeout 需要正数毫秒')
+    const contextSize = Number(argValue(args, '--rerank-context') ?? '1024')
+    if (!Number.isInteger(contextSize) || contextSize < 64) throw new Error('--rerank-context 需要 ≥64 的整数')
+    const input = argValue(args, '--rerank-input') ?? 'content'
+    if (!['content', 'hitChunk'].includes(input)) throw new Error('--rerank-input 只接受 content 或 hitChunk')
+    // 默认沿用产品默认预算（inlineBudgetMs=600、rerank.timeoutMs=1500），
+    // 测的是正式在线口径；要复现早期“放宽到 30s 的排名质量”口径可显式传 --rerank-timeout 30000。
+    // 为兼容旧命令：只给 --rerank-timeout 而没给 --inline-budget 时，总预算同步放宽到该值；
+    // 两者同时给则各按显式值。
+    cfg.rerank = { ...cfg.rerank, enabled: true, modelPath: rerankModelPath, contextSize, timeoutMs, input }
+    if (rerankTimeoutRaw !== undefined && inlineBudgetRaw === undefined) cfg.inlineBudgetMs = timeoutMs
   }
   const kRaw = argValue(args, '--k')
   const k = kRaw === undefined ? cfg.injectMaxItems : Number(kRaw)
@@ -725,6 +821,13 @@ async function main(args = process.argv.slice(2)) {
     logger: { info: (message) => console.error(message) },
     runtimeEntry: () => (existsSync(runtimeEntry) ? runtimeEntry : null),
   })
+  const reranker = rerankModelPath === undefined
+    ? null
+    : createLocalReranker({
+      cfg: cfg.rerank,
+      logger: { info: (message) => console.error(message) },
+      runtimeEntry: () => (existsSync(runtimeEntry) ? runtimeEntry : null),
+    })
   const cachePrefix = `${modelId}|${cfg.semanticSearch.contextSize}|${cfg.chunkPlainMaxChars}|${cfg.chunkSize}|${cfg.chunkOverlap}|`
   const cache = cachePath !== undefined
     ? await createEmbeddingCache(cachePath, cachePrefix, cfg)
@@ -738,9 +841,14 @@ async function main(args = process.argv.slice(2)) {
   try {
     await baseEmbedder.warm()
     if (baseEmbedder.describe().status !== 'ready') throw new Error(`本地 embedding 未就绪: ${baseEmbedder.describe().failure || baseEmbedder.lastFailure() || baseEmbedder.describe().status}`)
+    if (reranker !== null) {
+      const ready = await reranker.warm()
+      if (!ready) throw new Error(`本地重排未就绪: ${reranker.lastFailure() || reranker.describe().status}`)
+      console.error(`rerank: ${basename(reranker.describe().modelPath)} · contextSize=${reranker.describe().contextSize} · input=${cfg.rerank.input} · gate=${cfg.rerank.gateSoloCos} · poolMultiplier=${cfg.rerank.candidateMultiplier} · timeoutMs=${cfg.rerank.timeoutMs} · inlineBudgetMs=${cfg.inlineBudgetMs}`)
+    }
     console.error(`embedding: ${baseEmbedder.model} · ${JSON.stringify(baseEmbedder.backend())} · dim=${baseEmbedder.dimension()}; 样本 ${instances.length}/${all.length} · split=${splitName}，逐回合生成向量中(长文按${cfg.chunkPlainMaxChars}字符切段)…`)
     const report = await runLongMemEval({
-      instances, embedder, cfg, k, initialRows, traceTop, retrievalPolicy,
+      instances, embedder, cfg, k, initialRows, traceTop, retrievalPolicy, reranker,
       onRow: async (row) => {
         if (checkpointPath !== undefined) await appendFile(checkpointPath, `${JSON.stringify(row)}\n`, 'utf8')
       },
@@ -757,6 +865,9 @@ async function main(args = process.argv.slice(2)) {
       datasetSha256: createHash('sha256').update(raw).digest('hex'),
       datasetTotalQuestions: all.length,
       embeddingModel: baseEmbedder.model, embeddingDimension: baseEmbedder.dimension(), embeddingBackend: baseEmbedder.backend(),
+      rerankModel: reranker === null ? null : basename(reranker.describe().modelPath),
+      rerankContextSize: reranker === null ? null : reranker.describe().contextSize,
+      rerankBackend: reranker === null ? null : reranker.describe().backend,
       split: {
         name: splitName, ratio: split?.ratio ?? 1, salt: split?.salt ?? null,
         populations: split === null ? { all: all.length } : { dev: split.dev.size, holdout: split.holdout.size },
@@ -772,6 +883,7 @@ async function main(args = process.argv.slice(2)) {
     }
   } finally {
     await cache?.flush()
+    await reranker?.dispose?.()
     await baseEmbedder.dispose()
   }
 }

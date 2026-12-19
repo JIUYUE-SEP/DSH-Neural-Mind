@@ -1283,16 +1283,17 @@ test('词典:召回/审计源码里的 t("key") 中英文都有,片段内 key �
   // 不允许无声覆盖共享 base 词(同名 key 会让一种语言"看起来有、其实是旧文案")
   assert.deepEqual(Object.keys(rcZh).filter((key) => key in baseZh), [], '与 base 重复的 key')
   // 控制台重构后:召回(上下文/过期提示/诊断/预算/隐私拦截)与审计(双视图/日期分组/
-  // 常见 kind 标签/运行日志)的文案都收在本片段;每语言 139 条。
+  // 常见 kind 标签/运行日志)的文案都收在本片段;每语言 140 条(含本地重排降级标签)。
   // 按**实际条数**锁:新增文案要同时改这个数,删文案不会被"不少于 N 条"悄悄放过。
-  assert.equal(Object.keys(rcZh).length, 139, '召回/审计词条数量(zh)')
-  assert.equal(Object.keys(rcEn).length, 139, '召回/审计词条数量(en)')
+  assert.equal(Object.keys(rcZh).length, 140, '召回/审计词条数量(zh)')
+  assert.equal(Object.keys(rcEn).length, 140, '召回/审计词条数量(en)')
   // 单路口径与本次新增的关键文案必须在两种语言里都到位(删旧档时最容易漏掉一种)
   for (const key of [
     'rcGateInject', 'rcRuleInject', 'rcGateInjectHint',
     'rcContextTitle', 'rcStaleHint', 'rcDiagModel', 'rcBudgetTurn', 'rcBudgetSession', 'rcBlockedTitle',
     'auTabRecords', 'auTabLog', 'auDayToday', 'auDayYesterday', 'auScope',
     'auKindStagingConfirmed', 'auKindMemoryArchived', 'auLogTitle', 'auLogEmpty',
+    'auKindRerankDegraded',
   ]) {
     assert.ok(key in rcZh, `zh 缺 ${key}`)
     assert.ok(key in rcEn, `en 缺 ${key}`)

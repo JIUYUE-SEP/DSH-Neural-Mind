@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 宿主兼容性核查(DESIGN §8 v2.x 的机械复核;现行认证基线 DSH Desktop 0.3.0-rc.4 / build 63fc956a03bd,
+ * 宿主兼容性核查(插件实际消费接口的机械复核;最近认证基线 DSH Desktop 0.3.0-rc.4 / build 63fc956a03bd,
  * 历史核验覆盖 0.2.3-alpha.2 起的发行版;Session 格式 V4)。
  *
  * 用途:DSH 每次更新(rc.x 滚动)后,一条命令回答"插件依赖的接缝还在不在、语义变没变"。
@@ -11,7 +11,7 @@
  *  ① 宿主身份:桌面壳版本与 build commit、内置 Node/pnpm、宿主侧 Schemastery 版本、Session 格式版本;
  *  ② 逐文件差异(可选):有 `.scratch/dsh-ref/` 时,把插件用到的包与抽取物逐文件比哈希,
  *     把"只有 package.json 版本号变了"和"代码真变了"分开——后者才需要人工看;
- *  ③ 接缝断言:`文件:正则`,对应 DESIGN §8.1/§8.2 与代码里真正消费的 API(含 Session V4 消息表示);
+ *  ③ 接缝断言:`文件:正则`,对应代码里真正消费的 API(含 Session V4 消息表示);
  *  ④ 插件声明校验:`dsh.client.inject` 里的包必须真实存在(0.2.1 删掉 ui-slots 后,旧声明
  *     会成为静默 no-op;将来宿主若开始校验,就会变成安装/加载失败)。
  *
@@ -88,7 +88,7 @@ const ownSchemastery = JSON.parse(fs.readFileSync(new URL('../node_modules/@deep
 const ownPinned = ownPkg.dependencies?.['@deepseek-ai/schemastery']
 console.log(`   Schemastery:宿主内置 ${hostSchemastery} / 插件装的是 ${ownSchemastery}(锁 ${ownPinned})——`
   + `${hostSchemastery === ownSchemastery ? '版本一致' : '不同版本'};`.trim(),
-  `\n   (解析走插件自己那份,红线在插件侧:必须支持 .volatile(),见 §8.1 的「打开设置页」行)`)
+  `\n   (解析走插件自己那份,红线在插件侧:必须支持 .volatile(),能正常打开设置页)`)
 
 // ── ② 逐文件差异(可选,需要抽取物)──────────────────────────────────────
 const PKGS = {
@@ -159,7 +159,7 @@ const src = (k) => {
   if (!cache.has(k)) cache.set(k, readAsar(ASAR, `${ROOT}/${FILES[k]}`) ?? '')
   return cache.get(k)
 }
-/** 每条 = DESIGN §8/§8.1 里被消费的一个具体 API;措辞即"变了就必须重看这里"。 */
+/** 每条 = 插件实际消费的一个具体 API;措辞即"变了就必须重看这里"。 */
 const SEAMS = [
   ['设置服务', 'configure(presentation, owner = this.ctx.fiber) —— owner 默认值是服务自己的 fiber', 'settings', /configure\(presentation, owner = this\.ctx\.fiber\)/],
   ['设置服务', '同一 fiber 重复登记会抛(所以我们 catch)', 'settings', /Settings presentation is already configured/],
@@ -220,7 +220,7 @@ const SEAMS = [
   ['Session V4', '格式 catalog 的当前版本 = 4', 'sessionCatalog', /currentVersion: 4/],
   // 0.2.1 把 ui-slots 包删了,`slots` 服务改由 ui-renderer 提供(插件 dsh.client.inject 已据此更新)。
   ['ui-renderer', '`slots` 服务由 dsh-client-ui-renderer 提供', 'uiRenderer', /super\(ctx,\s*["'`]slots["'`]\)/],
-  // 0.2.1 新增的 DSH 版本兼容门禁(本插件现已在 engines.dsh 声明范围;rc4 接受并保持 active,声明见 DESIGN §8.2)。
+  // 0.2.1 新增的 DSH 版本兼容门禁(声明见 package.json 的 engines.dsh;rc4 接受并保持 active)。
   ['plugin-manager', '版本兼容门禁:engines.dsh / DSH peer 依赖', 'appBoot', /engines\.dsh/],
   ['plugin-manager', '不兼容版本可被显式豁免(用户承担风险)', 'pluginManager', /incompatible-version/],
 ]
@@ -257,6 +257,6 @@ if (typeof patchRel !== 'string' || !fs.existsSync(new URL(`../${patchRel.replac
 if (manifestBad === 0) console.log('   ✓ 插件清单声明与 live 宿主对得上')
 
 const failed = bad + manifestBad
-console.log(`\n结论:${failed === 0 ? '兼容 —— 插件依赖的接缝在 live 宿主上逐条存在,声明也与宿主对得上' : `有 ${failed} 项不通过(${bad} 条接缝 + ${manifestBad} 项声明)—— 按 DESIGN §8.1/§8.2 对应小节复核代码`}`)
-console.log('提示:本工具只证明"API 还在 + 声明对得上";"语义没变"要靠 npm test 与隔离 profile 端到端(HANDOFF 第四轮:Session V4 就是存在但语义变了的坑)。')
+console.log(`\n结论:${failed === 0 ? '兼容 —— 插件依赖的接缝在 live 宿主上逐条存在,声明也与宿主对得上' : `有 ${failed} 项不通过(${bad} 条接缝 + ${manifestBad} 项声明)—— 按失败项复核插件代码与宿主契约`}`)
+console.log('提示:本工具只证明"API 还在 + 声明对得上";"语义没变"要靠 npm test 与隔离 profile 端到端。')
 process.exit(failed === 0 ? 0 : 1)

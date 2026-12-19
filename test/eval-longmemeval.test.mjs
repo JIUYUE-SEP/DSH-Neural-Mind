@@ -155,7 +155,7 @@ test('LongMemEval 记忆读侧基线：真实调用检索闸门，分项报告�
     evidenceSessionMrr: 1, avgHits: 1.75,
   })
   assert.deepEqual(o.missedEvidenceSessionAttribution, {
-    belowCandidateMin: 0, belowInjectionGate: 1, passedVectorButRankedOrCut: 0,
+    belowCandidateMin: 0, belowInjectionGate: 1, belowInjectThreshold: 0, passedVectorButRankedOrCut: 0,
   })
 
   assert.equal(report.byCategory['knowledge-update'].count, 2)
@@ -182,6 +182,51 @@ test('LongMemEval 记忆读侧基线：真实调用检索闸门，分项报告�
   assert.equal(miss.rawVector.any, true, '无闸门纯余弦能看到 0.4 的证据，说明是注入闸门造成失手')
   assert.equal(report.rows.find((row) => row.questionId === 'q_abs').injectedAny, true)
   assert.equal(report.rows.find((row) => row.questionId === 'q_clean_abs').injectedAny, false)
+})
+
+test('LongMemEval 报告单列重排阈值拦截与真实模型调用，不归入排序/截断失手', async () => {
+  const base = resolveConfig(Config['~standard'].validate(undefined).value)
+  const target = fixture().find((item) => item.question_id === 'q_ku')
+  let rankCalls = 0
+  const reranker = {
+    isReady: () => true,
+    rank: async (_query, docs) => {
+      rankCalls += 1
+      return { scores: docs.map(() => 0.0005), elapsedMs: 2 }
+    },
+  }
+  const report = await runLongMemEval({
+    instances: [target], embedder: fakeEmbedder(), cfg: base, reranker, nowIso: '2026-12-19T00:00:00.000Z',
+  })
+  const row = report.rows[0]
+  assert.equal(rankCalls, 1)
+  assert.deepEqual(row.hits, [], '最低重排分低于 0.001，整题零命中')
+  assert.equal(row.miss, 'below-inject-threshold')
+  assert.equal(row.searchDiagnostics.rerank.reason, 'inject-threshold')
+  assert.equal(row.searchDiagnostics.rerank.modelCalled, true)
+  assert.equal(report.rerank.applied, 1)
+  assert.equal(report.rerank.notApplied, 0)
+  assert.equal(report.rerank.modelCalled, 1)
+  assert.equal(report.rerank.thresholdBlocked, 1)
+  assert.equal(report.rerank.zeroCandidates, 0)
+  assert.equal(report.overall.evidenceSessionRecallAtKAny, 0)
+  assert.equal(report.overall.missedEvidenceSessionAttribution.belowInjectThreshold, 1)
+  assert.equal(report.overall.missedEvidenceSessionAttribution.passedVectorButRankedOrCut, 0)
+
+  const resumed = await runLongMemEval({
+    instances: [target], embedder: fakeEmbedder(), cfg: base, reranker, initialRows: report.rows, nowIso: '2026-12-19T00:00:00.000Z',
+  })
+  assert.equal(resumed.rerank.thresholdBlocked, 1, '断点续跑也计入阈值拦截摘要')
+  assert.equal(resumed.rerank.modelCalled, 1, '续跑摘要来自已有行，不丢统计')
+
+  const timedOut = await runLongMemEval({
+    instances: [target], embedder: fakeEmbedder(), cfg: base,
+    reranker: { isReady: () => true, rank: async () => null },
+    nowIso: '2026-12-19T00:00:00.000Z',
+  })
+  assert.equal(timedOut.rerank.applied, 0)
+  assert.equal(timedOut.rerank.notApplied, 1)
+  assert.equal(timedOut.rerank.modelCalled, 1, '发起后超时/失败也算实际模型调用，不能显示调用0次')
 })
 
 test('LongMemEval 评估器不把无向量/空题静默评成通过', async () => {
