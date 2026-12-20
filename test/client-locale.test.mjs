@@ -89,8 +89,8 @@ test('词典:base 与各面板片段之间没有重复 key(避免无声覆盖)',
   }
 })
 
-test('词典:九个页签的标签与页面标题都在两种语言里', () => {
-  for (const key of ['tab', 'pageIntro', 'navOverview', 'navMemories', 'navRecall', 'navConfig', 'navProfile', 'navIdentity', 'navSoul', 'navRules', 'navAudit']) {
+test('词典:十个页签的标签与页面标题都在两种语言里', () => {
+  for (const key of ['tab', 'pageIntro', 'navOverview', 'navMemories', 'navRecall', 'navConfig', 'navProfile', 'navAbout', 'navIdentity', 'navSoul', 'navRules', 'navAudit']) {
     assert.ok(typeof zh[key], 'string' && zh[key].trim().length > 0, `zh 缺 ${key}`)
     assert.ok(typeof en[key], 'string' && en[key].trim().length > 0, `en 缺 ${key}`)
   }

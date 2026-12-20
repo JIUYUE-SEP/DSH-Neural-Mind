@@ -63,7 +63,7 @@ async function bootConsole({ services = {}, patch = {} } = {}) {
     if (name === 'webServer') return { register: (definition) => { route = definition; return () => {} } }
     return services[name]
   }
-  await apply(fake.ctx, Config['~standard'].validate(patch).value)
+    await apply(fake.ctx, Config['~standard'].validate({ memoryPipeline: 'legacy', ...patch }).value)
   const call = async (body) => {
     assert.notEqual(route, null, '/neural-mind/api 已注册')
     const { req, res } = fakeReqRes(body)

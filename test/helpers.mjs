@@ -56,7 +56,8 @@ export const modeBitsMeaningful = process.platform !== 'win32'
  * @returns 解包后的纯值配置。
  */
 export function testConfig(patch) {
-  return resolveConfig(Config['~standard'].validate(patch).value)
+  // 旧测试夹具默认锁到 legacy 管线;新“纪要→主题笔记”测试显式传 memoryPipeline:'notes'。
+  return resolveConfig(Config['~standard'].validate({ memoryPipeline: 'legacy', ...patch }).value)
 }
 
 // ── 词袋向量(2026-11-24:向量路是唯一召回入口,测试必须能"真有向量")──────────────

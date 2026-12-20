@@ -1,5 +1,5 @@
 /**
- * 控制台外壳(§18)：九入口三组、共享总览、单枚全局摘要、懒挂载、页头刷新与律法专用动作。
+ * 控制台外壳(§18)：十个入口三组(原九入口 + 新增「关于用户」)、共享总览、单枚全局摘要、懒挂载、页头刷新与律法专用动作。
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
@@ -31,18 +31,18 @@ test('外壳:模块 id 等于包名;主侧栏入口 + main 面板成对注册,id
   assert.equal(main.descriptor.inject().form, form)
 })
 
-test('外壳:九个一级入口按三组排列;只有律法/SOUL 带待办徽标;默认总览且懒挂载', async () => {
+test('外壳:十个一级入口按三组排列(新增关于用户);只有律法/SOUL 带待办徽标;默认总览且懒挂载', async () => {
   const mounted = await mountMemoryPage({ payloads: { overview: healthyOverview() } })
   try {
     const { harness, tree } = mounted
     assert.deepEqual(collectByProp(tree, 'data-tab').map((n) => n.props['data-tab']), [
-      'overview', 'memories', 'recall', 'profile', 'identity', 'soul', 'rules', 'config', 'audit',
-    ], '九入口顺序：日常 → 常驻 → 管理')
+      'overview', 'memories', 'recall', 'profile', 'about', 'identity', 'soul', 'rules', 'config', 'audit',
+    ], '十入口顺序：日常 → 常驻(新增 about 紧挨 profile) → 管理')
     const groups = collectByProp(tree, 'data-nav-group')
     assert.deepEqual(groups.map((n) => n.props['data-nav-group']), ['daily', 'layers', 'manage'])
     assert.deepEqual(groups.map((g) => collectByProp(g, 'data-tab').map((n) => n.props['data-tab'])), [
       ['overview', 'memories', 'recall'],
-      ['profile', 'identity', 'soul', 'rules'],
+      ['profile', 'about', 'identity', 'soul', 'rules'],
       ['config', 'audit'],
     ])
     assert.equal(collectByProp(tree, 'data-tab').filter((n) => n.props['aria-selected'] === true).length, 1)
@@ -56,14 +56,14 @@ test('外壳:九个一级入口按三组排列;只有律法/SOUL 带待办徽标
     assert.deepEqual(badges.map((n) => [n.props['data-badge'], collectText(n).join('')]), [['soul', '1'], ['rules', '2']])
     assert.equal(findTab(tree, 'memories').children?.some?.((c) => c?.props?.['data-badge'] !== undefined) ?? false, false, '普通记忆暂存数不再挂在页签上')
 
-    for (const id of ['memories', 'recall', 'profile', 'identity', 'soul', 'rules', 'config', 'audit']) {
+    for (const id of ['memories', 'recall', 'profile', 'about', 'identity', 'soul', 'rules', 'config', 'audit']) {
       assert.ok(findPanel(tree, id).children.every((c) => c === null), `${id} 首次进入前不挂载`)
     }
     assert.equal(mounted.calls.filter((c) => c.action === 'overview').length, 1, '首屏只拉一次 overview')
     assert.equal(collectByProp(tree, 'data-global-status').length, 1, '页头只有一枚全局摘要')
     assert.equal(collectByProp(tree, 'data-global-status')[0].props['data-global-status'], 'ok')
 
-    // 方向键在九个入口间移动并挂载目标
+    // 方向键在十个入口间移动并挂载目标
     const right = { key: 'ArrowRight', preventDefault() {} }
     findTab(tree, 'overview').props.onKeyDown(right)
     await harness.settle(4)

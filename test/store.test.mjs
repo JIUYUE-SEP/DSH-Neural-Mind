@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { openStore } from '../lib/store.js'
-import { DIGEST_DOMAIN_NAME, DOMAIN_NAME, BATCH_DOMAIN_NAME, USAGE_DOMAIN_NAME } from '../lib/schema.js'
+import { DIGEST_DOMAIN_NAME, DOMAIN_NAME, BATCH_DOMAIN_NAME, USAGE_DOMAIN_NAME, NOTES_DOMAIN_NAME } from '../lib/schema.js'
 
 const logger = { info: () => {} }
 
@@ -103,8 +103,8 @@ test('存储:打开 digest 域(独立域、两张表),与主域表不共用', as
   }
   const store = await openStore({ get: () => storageDomain }, logger, { timeoutMs: 50 })
   try {
-    assert.deepEqual(opens, [DOMAIN_NAME, BATCH_DOMAIN_NAME, USAGE_DOMAIN_NAME, DIGEST_DOMAIN_NAME],
-      '四个域各打开一次;顺序固定(主域不依赖附加域,但记录顺序便于诊断)')
+    assert.deepEqual(opens, [DOMAIN_NAME, BATCH_DOMAIN_NAME, USAGE_DOMAIN_NAME, DIGEST_DOMAIN_NAME, NOTES_DOMAIN_NAME],
+      '五个域各打开一次;顺序固定(主域不依赖附加域,但记录顺序便于诊断)')
     assert.equal(store.digestPersisted, true, 'digest 域已持久化')
     assert.notEqual(store.digest.topics, store.memories, 'topics 是独立表,不是主域 memories')
     assert.notEqual(store.digest.runs, store.memories)

@@ -1,6 +1,6 @@
 {
   "name": "neural-mind",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "DSH 心智插件(原名 dsh-plugin-memory):长期记忆池 + SOUL 人格自我设定 + L1 用户画像;热缓冲 + 双速写入 + 证据驱动生命周期(DSH 0.3.0-rc.4 / Session 格式 V4 接缝)",
   "type": "module",
   "license": "MIT",

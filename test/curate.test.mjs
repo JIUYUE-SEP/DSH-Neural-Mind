@@ -1274,7 +1274,7 @@ async function bootApi(patch) {
     }
     return undefined
   }
-  const config = Config['~standard'].validate(patch ?? {}).value
+    const config = Config['~standard'].validate({ memoryPipeline: 'legacy', ...(patch ?? {}) }).value
   await apply(fake.ctx, config)
   assert.ok(route !== null, 'webServer 注册 /neural-mind/api')
   const call = async (body) => {

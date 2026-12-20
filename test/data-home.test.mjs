@@ -77,7 +77,7 @@ test('数据主目录：默认独立目录、~/ 展开、非法值回退，legac
   assert.equal(legacy.soul, join(env.DSH_HOME, 'SOUL.md'))
 })
 
-test('新安装：四个存储域与模型/运行时在独立目录，DSH_HOME 只留下可写的目录链接', async (t) => {
+test('新安装：五个存储域（含新版主题笔记域）与模型/运行时在独立目录，DSH_HOME 只留下可写的目录链接', async (t) => {
   const root = tempRoot(t)
   const dsh = join(root, 'dsh')
   const home = join(root, 'my-neural-mind')
@@ -258,9 +258,27 @@ test('校验不一致或链接失败时不丢旧数据；新安装无法建链�
     env: { DSH_HOME: dsh2 },
     ops: { makeLink: () => { throw new Error('EPERM link') } },
   })
-  assert.equal(failedLinks.warnings.filter((w) => w.code === 'link-failed').length, 6)
+  assert.equal(failedLinks.warnings.filter((w) => w.code === 'link-failed').length, 2 + PLUGIN_STORAGE_DOMAINS.length)
   for (const name of PLUGIN_STORAGE_DOMAINS) assert.equal(existsSync(join(dsh2, 'storages', name)), false)
   for (const rel of ['models', 'runtime', ...PLUGIN_STORAGE_DOMAINS.map((n) => `storages/${n}`)]) assert.equal(existsSync(join(home2, rel)), false, `失败不残留 ${rel}`)
+})
+
+test('清库后旧位置 junction 悬空但目标仍指向本数据目录：重启补建空目录恢复链接，不报链接源缺失', async (t) => {
+  const root = tempRoot(t)
+  const dsh = join(root, 'dsh')
+  const home = join(root, 'dest')
+  const first = await prepareDataHome({ configured: home, env: { DSH_HOME: dsh } })
+  assert.deepEqual(first.warnings, [])
+  const paths = pathsForDataHome(resolve(home), { DSH_HOME: dsh })
+  for (const name of PLUGIN_STORAGE_DOMAINS) rmSync(paths.storage(name), { recursive: true, force: true })
+  const second = await prepareDataHome({ configured: home, env: { DSH_HOME: dsh } })
+  assert.equal(second.warnings.some((w) => w.code === 'link-source-missing'), false)
+  for (const name of PLUGIN_STORAGE_DOMAINS) {
+    assert.equal(existsSync(paths.storage(name)), true, `空目标目录已补建: ${name}`)
+    assert.equal(readdirSync(paths.storage(name)).length, 0)
+    assert.equal(lstatSync(join(dsh, 'storages', name)).isSymbolicLink(), true)
+  }
+  assert.ok(PLUGIN_STORAGE_DOMAINS.includes('neural_mind_notes'))
 })
 
 test('修改数据主目录：从旧独立目录复制到新目录并改链接，旧位置数据进备份', async (t) => {

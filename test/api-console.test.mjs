@@ -142,7 +142,7 @@ async function bootConsole({ patch = {}, seed, services = {} } = {}) {
     if (name === 'webServer') return { register: (definition) => { route = definition; return () => {} } }
     return services[name]
   }
-  const config = Config['~standard'].validate(patch).value
+    const config = Config['~standard'].validate({ memoryPipeline: 'legacy', ...patch }).value
   apply(fake.ctx, config)
   assert.ok(await waitFor(() => route !== null), 'webServer 注册 /neural-mind/api')
   const call = async (body) => {

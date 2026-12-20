@@ -6,7 +6,9 @@ export function makeConfig(overrides = {}) {
   // 测试默认放宽内联预算与查询 deadline(5000ms):全套并行时事件循环拥塞会超过默认值,
   // 预算门/查询超时会把注入整轮丢掉造成断言抖动(实测 flaky,1/6 左右)。
   // 这两个机制本身各由专门用例锁定,管线用例只关心"该注入的有没有注入"。
-  return testConfig({ inlineBudgetMs: 5000, timeoutMs: 5000, ...overrides })
+  // 旧管线(事件/未决/旧整理器)的回归夹具显式锁到 legacy;默认生产管线是 notes,
+  // 新管线的契约测试见 test/notes-pipeline.test.mjs 与其他显式指定 notes 的用例。
+  return testConfig({ inlineBudgetMs: 5000, timeoutMs: 5000, memoryPipeline: 'legacy', ...overrides })
 }
 
 export function bootPlugin({

@@ -480,6 +480,17 @@ test('运行详情:立即归并/整理的全部返回状态、节流秒数、不
       [{ ok: true, status: 'throttled', retryInMs: 5000 }, 'info', 'ovCurateThrottled{"s":5}'],
       [{ ok: true, status: 'unavailable', reason: 'curation-disabled' }, 'warn', 'ovCurateDisabled'],
       [{ ok: true, status: 'unavailable', reason: 'other' }, 'warn', 'ovCurateUnavailable'],
+      // notes 管线新状态:完成/无新增/无待整理/已关闭/失败原因都如实反馈,不再一律落“不可用”。
+      [{ ok: true, status: 'applied', processed: 2, notes: 1, archived: 0 }, 'ok', 'ovCurateApplied{"processed":2,"notes":1,"archived":0}'],
+      [{ ok: true, status: 'noop', processed: 1 }, 'info', 'ovCurateNoop'],
+      [{ ok: true, status: 'empty', processed: 0 }, 'info', 'ovCurateEmpty'],
+      [{ ok: true, status: 'disabled', processed: 0 }, 'warn', 'ovCurateDisabled'],
+      [{ ok: false, status: 'failed', reason: '非法 JSON 输出' }, 'error', 'ovCurateFailed{"reason":"非法 JSON 输出"}'],
+      [{ ok: false, status: 'model-unavailable', reason: '模型路由未配置' }, 'error', 'ovCurateModelUnavailable{"reason":"模型路由未配置"}'],
+      [{ ok: false, status: 'hidden-ranges-blocked', reason: '区间表不可读' }, 'warn', 'ovCurateHiddenRanges{"reason":"区间表不可读"}'],
+      [{ ok: true, status: 'abandoned' }, 'info', 'ovCurateAbandoned'],
+      // API 异常边界:旧后端 ok:false + unavailable + curation-error 无 error 时曾把 HTTP 200 当原因;现在给稳定提示。
+      [{ ok: false, status: 'unavailable', reason: 'curation-error', error: '整理未完成，请稍后重试' }, 'error', 'ovCurateUnfinished'],
       [new Error('整理请求超时'), 'error', 'ovCurateFailed{"reason":"整理请求超时"}'],
     ]
     for (const [result, tone, text] of curateCases) {

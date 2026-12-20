@@ -202,9 +202,9 @@ const injectionLogCode = fileByBase('injectionlog.js')
 check('§13 v1.15 注入日志不记注入正文/用户查询原文', 'injectionlog.js 只落白名单元数据(无 content/query 字段)',
   injectionLogCode !== '' && !/\bcontent\s*:/.test(injectionLogCode) && !/\bquery\s*:/.test(injectionLogCode), '', '强')
 const shellCode = fileByBase('shell.js')
-const tabIds = [...shellCode.matchAll(/\bid: "(overview|memories|recall|config|profile|identity|soul|rules|audit)"/g)].map((m) => m[1])
-check('§13 v1.15 记忆页 9 页签 + 懒挂载', 'shell.js 的 TABS 恰为 9 项(§16 新增「律法」、§17 新增「身份」),面板由 visited 集合门控',
-  new Set(tabIds).size === 9 && /visited\.has\(tab\.id\)/.test(shellCode), `tabs=${tabIds.join(',')}`)
+const tabIds = [...shellCode.matchAll(/\bid: "(overview|memories|recall|config|profile|about|identity|soul|rules|audit)"/g)].map((m) => m[1])
+check('§13 v1.15 记忆页 10 页签 + 懒挂载', 'shell.js 的 TABS 恰为 10 项(§16 新增「律法」、§17 新增「身份」、新增「关于用户」about),面板由 visited 集合门控',
+  new Set(tabIds).size === 10 && /visited\.has\(tab\.id\)/.test(shellCode), `tabs=${tabIds.join(',')}`)
 
 // ── R15a 整理过程可见(v1.25)─────────────────────────────────────────────
 // 只验"接线确实存在":stats 带 lastExtract/drops、失败写 extract-failed、总览健康检查真的读它。
