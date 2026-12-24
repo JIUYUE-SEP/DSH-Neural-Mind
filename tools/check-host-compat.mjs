@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 宿主兼容性核查(插件实际消费接口的机械复核;最近认证基线 DSH Desktop 0.3.0-rc.4 / build 63fc956a03bd,
+ * 宿主兼容性核查(插件实际消费接口的机械复核;最近认证基线 DSH Desktop 0.4.0-alpha.1 / build 30555dc7f7cc,
  * 历史核验覆盖 0.2.3-alpha.2 起的发行版;Session 格式 V4)。
  *
  * 用途:DSH 每次更新(rc.x 滚动)后,一条命令回答"插件依赖的接缝还在不在、语义变没变"。
@@ -140,6 +140,7 @@ const FILES = {
   settings: 'dsh-settings/lib/index.js', loader: 'cordis-plugin-loader/lib/index.js',
   cosmokit: 'cosmokit/lib/index.js', cordis: 'cordis/lib/index.js',
   schemastery: 'schemastery/lib/index.mjs', sessionQuery: 'dsh-session-query/lib/index.js',
+  workspace: 'dsh-workspace/lib/index.js',
   credentials: 'dsh-credentials/lib/index.js', llmDeepseek: 'dsh-llm-deepseek/lib/index.js',
   tools: 'dsh-tools/lib/index.js', webserver: 'dsh-host-webserver/lib/index.js',
   storage: 'dsh-storage-domain/lib/index.js', prompt: 'dsh-system-prompt/lib/index.js',
@@ -220,7 +221,10 @@ const SEAMS = [
   ['Session V4', '格式 catalog 的当前版本 = 4', 'sessionCatalog', /currentVersion: 4/],
   // 0.2.1 把 ui-slots 包删了,`slots` 服务改由 ui-renderer 提供(插件 dsh.client.inject 已据此更新)。
   ['ui-renderer', '`slots` 服务由 dsh-client-ui-renderer 提供', 'uiRenderer', /super\(ctx,\s*["'`]slots["'`]\)/],
-  // 0.2.1 新增的 DSH 版本兼容门禁(声明见 package.json 的 engines.dsh;rc4 接受并保持 active)。
+  // 0.4.0-alpha.1 移除 Workspace.path:实体改为经注册表的 environments.mainDirectory(defaultEnvironmentId) 取主目录。
+  ['workspace', 'Workspace 实体带 defaultEnvironmentId(0.4 起主目录不在实体上)', 'workspace', /get defaultEnvironmentId\(\)/],
+  ['workspace', 'environments.mainDirectory(id) 解析工作区主目录', 'workspace', /mainDirectory\(id\)/],
+  // 0.2.1 新增的 DSH 版本兼容门禁(声明见 package.json 的 engines.dsh;声明必须覆盖当前运行版本,否则启动时被拒)。
   ['plugin-manager', '版本兼容门禁:engines.dsh / DSH peer 依赖', 'appBoot', /engines\.dsh/],
   ['plugin-manager', '不兼容版本可被显式豁免(用户承担风险)', 'pluginManager', /incompatible-version/],
 ]

@@ -9,8 +9,8 @@
 
 ## 兼容性
 
-- 支持范围以 [package.json](package.json) 的 `engines` 为准：DSH `^0.2.3-alpha.2 || ^0.3.0-rc.4`，Node `^22.19 || >=24`。
-- 当前核验基线：**DSH Desktop 0.3.0-rc.4 / Session 格式 V4**。
+- 支持范围以 [package.json](package.json) 的 `engines` 为准：DSH `^0.2.3-alpha.2 || ^0.3.0-rc.4 || ^0.4.0-alpha.1`，Node `^22.19 || >=24`。
+- 当前核验基线：**DSH Desktop 0.4.0-alpha.1 / Session 格式 V4**。
 - 本地推理内核目前只提供 Windows x64 安装包；外部 embedding 端点与其余功能不受此限制。
 
 ## 安装

@@ -810,6 +810,87 @@ test('/neural-mind/api workspaces:合并 DSH 工作区注册表(全新安装、�
   }
 })
 
+test('/neural-mind/api workspaces:0.4 注册表按 defaultEnvironmentId 经 environments.mainDirectory 取主目录(实体无 path)', async () => {
+  const notes = [
+    note('n_ws1', { workspaceId: 'A:\\proj\\dsh-memory', workspaceLabel: 'dsh-memory' }),
+    note('n_ws2', { workspaceId: 'A:/proj/dsh-memory/packages/core', workspaceLabel: 'dsh-memory/packages/core' }),
+  ]
+  const environments = new Map([
+    ['env-1', 'A:\\proj\\dsh-memory'],
+    ['env-2', 'A:\\proj\\project-b'],
+    ['env-3', 'A:\\proj\\project-c'],
+  ])
+  const asked = []
+  const registry = {
+    // 0.4.0-alpha.1 的 Workspace 实体:没有 path 字段,只有 defaultEnvironmentId。
+    list: () => [
+      { id: 'uuid-1', title: 'dsh-memory', defaultEnvironmentId: 'env-1', sessionIds: [] },
+      { id: 'uuid-2', title: 'project-b', defaultEnvironmentId: 'env-2', sessionIds: [] },
+      { id: 'uuid-3', title: 'project-c', defaultEnvironmentId: 'env-3', sessionIds: [] },
+    ],
+    environments: {
+      mainDirectory: (environmentId) => {
+        asked.push(environmentId)
+        const directory = environments.get(environmentId)
+        if (directory === undefined) throw new Error(`unknown environment ${environmentId}`)
+        return directory
+      },
+    },
+  }
+  const booted = await bootConsole({
+    patch: { disabledWorkspaces: ['A:\\proj\\project-b'] },
+    seed: seedMemories([], { notes }),
+    services: { workspaceRegistry: registry },
+  })
+  try {
+    const body = await booted.call({ action: 'workspaces' })
+    assert.equal(body.ok, true)
+    assert.deepEqual(body.workspaces.map((row) => row.label), ['dsh-memory', 'project-b', 'project-c'], '注册表行按主目录解析,标题与顺序保持')
+    assert.deepEqual(body.workspaces.map((row) => row.id), ['A:\\proj\\dsh-memory', 'A:\\proj\\project-b', 'A:\\proj\\project-c'], '行 id 仍是主目录路径(disabledWorkspaces 的写入口径)')
+    assert.deepEqual(asked, ['env-1', 'env-2', 'env-3'], '每个工作区都按自己的 defaultEnvironmentId 解析主目录')
+    assert.equal(body.workspaces[0].count, 2, '仓库根行把 monorepo 子路径的记忆一并计数')
+    assert.equal(body.workspaces[1].disabled, true, '停用判定仍按解析后的路径前缀')
+    assert.equal(body.workspaces[2].disabled, false)
+
+    const overview = await booted.call({ action: 'overview' })
+    assert.equal(overview.workspaces.total, 3, '总览的工作区计数走同一解析')
+    assert.equal(overview.workspaces.disabled, 1)
+  } finally {
+    await booted.fake.dispose()
+  }
+})
+
+test('/neural-mind/api workspaces:0.4 单个工作区主目录解析失败只跳过该行,其它来源照常', async () => {
+  const registry = {
+    list: () => [
+      { id: 'uuid-bad', title: '坏环境', defaultEnvironmentId: 'env-missing', sessionIds: [] },
+      { id: 'uuid-good', title: 'project-good', defaultEnvironmentId: 'env-good', sessionIds: [] },
+    ],
+    environments: {
+      mainDirectory: (environmentId) => {
+        if (environmentId === 'env-missing') throw new Error('unknown environment env-missing')
+        return 'A:\\proj\\project-good'
+      },
+    },
+  }
+  const booted = await bootConsole({
+    seed: (fake) => {
+      seedGlobal({ version: 1, seenWorkspaces: [{ id: '/repo/seen', label: 'seen', lastSeenMs: 1_700_000_000_000 }] })(fake)
+    },
+    services: { workspaceRegistry: registry },
+  })
+  try {
+    const body = await booted.call({ action: 'workspaces' })
+    assert.equal(body.ok, true, '单个环境读取失败不拖垮接口')
+    assert.deepEqual(body.workspaces.map((row) => [row.id, row.label]), [
+      ['A:\\proj\\project-good', 'project-good'],
+      ['/repo/seen', 'seen'],
+    ])
+  } finally {
+    await booted.fake.dispose()
+  }
+})
+
 test('injectionlog:onRecord 旁路 sink 收到同一行;回调抛错不影响注入记录', () => {
   const seen = []
   const log = createInjectionLog({ max: 5, onRecord: (row) => seen.push(row) })
