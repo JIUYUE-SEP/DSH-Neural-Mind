@@ -772,12 +772,21 @@ test('prepared 更新重放：baseRevision+1 且正文一致仅来源分支落�
     assert.equal(result.replayed, true)
     const refreshed = store.notes.get(noteId)
     assert.equal(refreshed.revision, 2, '自己 base+1 已写入版本只刷新来源分支，不再涨 revision')
+    assert.equal(refreshed.vectorsRevision, 2, '重嵌入生成的向量版本必须等于最终落盘 revision，不能停留在 base+2')
+    assert.ok(Array.isArray(refreshed.vectors?.['lex-test']?.chunks) && refreshed.vectors['lex-test'].chunks.length > 0, '刷新后仍有可用向量')
     assert.deepEqual(refreshed.branchNames, ['feat/a', 'feat/b', 'feat/old'], '同时保留旧标签并并入最新纪要的新分支')
     assert.ok(refreshed.content.includes('更新后的当前结论'))
     assert.equal(store.captures.get(newCap.id).status, 'done')
     assert.equal(store.captures.get(newCap.id).attempts, 0)
     assert.equal(store.noteBatches.get(plan.id).status, 'applied')
     assert.deepEqual(upserted.at(-1).branchNames, ['feat/a', 'feat/b', 'feat/old'])
+    assert.equal(upserted.at(-1).vectorsRevision, 2)
+    // 不只看落盘字段：真实 upsert 到检索语料后应能被语义路召回，而不是因 vectorsRevision ≠ revision 被跳过。
+    const rankCfg = { ...cfg.decay, ...cfg.scoring }
+    const search = createTestSearch({ cfg, rankCfg, embedder, logger, turns: new TurnTracker() })
+    search.upsertMemory(refreshed)
+    const hits = await search.search({ query: '更新后的当前结论', current: { workspaceId: '/repo/a', sessionId: 's-semantic-refresh' }, purpose: 'inject', limit: 5 })
+    assert.ok(Array.isArray(hits) && hits.some((hit) => hit.id === noteId), '刷新分支后的笔记应立即进入语义召回，不需等后台重嵌入')
   } finally {
     curator?.dispose?.()
     await store.close()
@@ -899,6 +908,74 @@ test('同批多主题精准继承：B 显式承接被归档 A 的来源分支，
   })
   assert.deepEqual(ambiguousLegacy.b.branchNames, ['feat/b', 'feat/new1'], '无语义映射的旧响应不猜测承接者')
   assert.deepEqual(ambiguousLegacy.c.branchNames, ['feat/c', 'feat/new2'], '更不把归档来源套给无关主题')
+})
+
+test('归档承接无歧义边界：两篇归档拆成两篇新建且旧响应无映射时不串来源；显式空 inheritsFrom 不被回退覆盖', async () => {
+  const cfg = testConfig({ llm: { extract: 'fake/model', overview: 'fake/model' } })
+  const embed = {
+    model: 'lex-test', available: () => true,
+    embedChunksFor: async (_ws, text) => [{ model: 'lex-test', chunks: [{ text, embedding: lexicalVector(text) }] }],
+  }
+  const runWithReply = async (reply) => {
+    const store = await openStore({ get: () => undefined }, logger)
+    for (const [id, title, content, branch] of [
+      ['n_split_a', '旧规范甲', '甲规范旧结论。', 'feat/a'],
+      ['n_split_b', '旧规范乙', '乙规范旧结论。', 'feat/b'],
+    ]) {
+      await store.notes.put(id, noteOf({ id, title, content, branchNames: [branch] }))
+    }
+    const baseCap = { workspaceId: '/repo/a', workspaceLabel: 'a', sessionId: 's1', partIndex: 0, turnStart: 1, turnEnd: 1, status: 'pending', attempts: 0, createdAt: NOW, updatedAt: NOW }
+    await store.captures.put('c_split_one', { ...baseCap, id: 'c_split_one', startSeq: 1, endSeq: 2, content: '甲拆出的新规范。', branchNames: ['feat/new1'] })
+    await store.captures.put('c_split_two', { ...baseCap, id: 'c_split_two', partIndex: 1, startSeq: 3, endSeq: 4, content: '乙拆出的新规范。', branchNames: ['feat/new2'] })
+    const llm = {
+      listProviders: () => [{ id: 'fake' }],
+      stream: () => (async function* () {
+        yield { type: 'text-delta', index: 0, text: JSON.stringify(reply) }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      })(),
+    }
+    const curator = createNoteCurator({
+      ctx: { get: (name) => (name === 'llm' ? llm : name === 'agentDefaultModel' ? { currentSelection: () => ({ provider: 'fake', model: 'fake-chat' }) } : undefined), on: () => () => {} },
+      store, cfg, embedder: embed, search: null, audit, logger,
+    })
+    try {
+      const result = await curator.runNow()
+      assert.equal(result.ok, true, JSON.stringify(result))
+      return {
+        notes: [...store.notes.entries()].map(([, note]) => note),
+        plan: [...store.noteBatches.entries()].map(([, batch]) => batch).find((batch) => batch.status === 'applied'),
+      }
+    } finally {
+      curator.dispose()
+      await store.close()
+    }
+  }
+  const legacyAmbiguous = await runWithReply({
+    notes: [
+      { scope: 'workspace', title: '甲拆出子篇', scopeNote: '范围', blocks: [{ id: 'b1', role: 'summary', text: '甲拆出的新结论。' }], sourceCaptureIds: ['c_split_one'] },
+      { scope: 'workspace', title: '乙拆出子篇', scopeNote: '范围', blocks: [{ id: 'b1', role: 'summary', text: '乙拆出的新结论。' }], sourceCaptureIds: ['c_split_two'] },
+    ],
+    archiveNoteIds: ['n_split_a', 'n_split_b'],
+  })
+  const childA = legacyAmbiguous.notes.find((note) => note.title === '甲拆出子篇')
+  const childB = legacyAmbiguous.notes.find((note) => note.title === '乙拆出子篇')
+  assert.deepEqual(childA.branchNames, ['feat/new1'], '两篇归档对两篇新建且无声明时，甲子篇只算自己的新来源，不带入乙的 feat/b')
+  assert.deepEqual(childB.branchNames, ['feat/new2'], '乙子篇也不带入甲的 feat/a')
+  assert.equal(legacyAmbiguous.plan.notes.every((op) => Array.isArray(op.inheritsFrom) && op.inheritsFrom.length === 0), true, '歧义映射冻结为空而非全局归档并集')
+  assert.equal(legacyAmbiguous.notes.find((note) => note.id === 'n_split_a').status, 'archived')
+  assert.equal(legacyAmbiguous.notes.find((note) => note.id === 'n_split_b').status, 'archived')
+
+  const explicitEmpty = await runWithReply({
+    notes: [{
+      id: 'n_split_b', baseRevision: 1, scope: 'workspace', title: '旧规范乙', scopeNote: '只更新乙',
+      blocks: [{ id: 'b1', role: 'summary', text: '乙承接的新结论。' }], sourceCaptureIds: ['c_split_one'], inheritsFrom: [],
+    }],
+    archiveNoteIds: ['n_split_a'],
+  })
+  const retained = explicitEmpty.notes.find((note) => note.id === 'n_split_b')
+  assert.deepEqual(retained.branchNames, ['feat/b', 'feat/new1'], '模型显式声明无承接时，即使只有一篇写出也不回退继承已归档 A 的 feat/a')
+  assert.deepEqual(explicitEmpty.plan.notes[0].inheritsFrom, [], '显式空数组原样冻结，供重放只读')
+  assert.equal(explicitEmpty.notes.find((note) => note.id === 'n_split_a').status, 'archived')
 })
 
 test('软优先评分矩阵：同工作区且来源包含当前分支的笔记才 ×1.05；旧/全局/跨区/别分支/L0 中性，不硬过滤也不绕过阈值', async () => {
