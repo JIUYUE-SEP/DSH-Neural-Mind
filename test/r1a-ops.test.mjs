@@ -1,60 +1,157 @@
 /**
- * R1a(0.6.6)记忆管理操作·基础版:
- *  - 后台 `archive` / `restore` / `sensitive` / `hide`(彻底隐藏)——沿用现有存储与操作记录;
- *  - `detail` 补来源追溯:`sessionId` / `sourceRange`;`hb_…` 临时原文缓存支持只读详情;
- *  - `expandSource` 展开来源轮次(与 `memory_recall` 的展开逻辑同源,过滤 hard forget 区间)。
+ * R1a(0.6.6)记忆管理操作·现行范围:
+ *  - 后台 `archive` / `restore` 只服务主题笔记;历史 event/pending、纪要、热缓冲不适用;
+ *  - `hide`(彻底隐藏)服务 notes / captures / hot,保留级联隐藏派生 rule/SOUL、来源纪要、
+ *    同源主题笔记、终止同源 outbox 与审计打码;旧 setSensitive / confirm / reject 通道已退役;
+ *  - `detail` / `expandSource`:笔记与热缓冲只读详情、热缓冲来源展开(过滤 hard forget 区间);
+ *  - 通用记忆页操作拒绝 rule/SOUL 专用通道,被拒时不改记录也不写审计。
  *
  * 与 `test/api-console.test.mjs` 一样走 `/neural-mind/api` 的真实路由;`extractEnabled:false`
- * 让本文件只测操作面,不被后台提炼干扰(失败/丢弃计数由 extract-visibility 用例覆盖)。
+ * 让本文件只测操作面,不被后台提炼干扰。
  */
 import assert from 'node:assert/strict'
 import { after, test } from 'node:test'
 import { apply, Config } from '../lib/index.js'
 import {
   createFakeCtx,
-  fakeToolsService,
   memoryTable,
   semanticSearchConfig,
   startLexicalEmbedEndpoint,
   turnEvents,
 } from './helpers.mjs'
 
-/** 向量路测试端点(2026-11-24:recallPreview 走注入路径,没有向量就返回 null)。 */
 const embedEndpoint = await startLexicalEmbedEndpoint()
 after(() => embedEndpoint.close())
 
-// ── 基建 ────────────────────────────────────────────────────────────────────
+// ── 夹具 ────────────────────────────────────────────────────────────────────
 
-function record(overrides = {}) {
+const T0 = '2026-11-05T08:00:00.000Z'
+
+function noteRecord(overrides = {}) {
+  const title = overrides.title ?? '依赖管理'
+  const body = overrides.body ?? '项目统一使用 pnpm 管理依赖'
   return {
-    id: 'm_a',
-    content: '用 pnpm 管理 workspace 依赖',
+    id: 'n_a',
+    kind: 'note',
+    scope: 'workspace',
+    scopeId: 'ws-a',
+    workspaceId: 'ws-a',
+    workspaceLabel: 'proj-a',
+    title,
+    scopeNote: '只记这个项目的依赖管理约定',
+    blocks: [{ id: 'b1', role: 'summary', text: body }],
+    content: `【${title}】\n范围：只记这个项目的依赖管理约定\n${body}`,
+    topic: title,
+    sourceCaptureIds: ['c_src'],
+    revision: 1,
+    status: 'active',
+    source: 'user',
+    importance: 6,
+    confidence: 0.9,
+    eventTime: T0,
+    createdAt: T0,
+    updatedAt: '2026-11-05T08:10:00.000Z',
+    evidence: [],
+    sessionId: 'sess-a',
+    tz: 'Asia/Shanghai',
+    ...overrides,
+  }
+}
+
+function captureRecord(overrides = {}) {
+  return {
+    id: 'c_src',
+    workspaceId: 'ws-a',
+    workspaceLabel: 'proj-a',
+    sessionId: 'sess-a',
+    partIndex: 0,
+    turnStart: 1,
+    turnEnd: 2,
+    startSeq: 0,
+    endSeq: 3,
+    content: '用户说项目统一使用 pnpm 管理依赖',
+    status: 'done',
+    attempts: 0,
+    createdAt: T0,
+    updatedAt: T0,
+    ...overrides,
+  }
+}
+
+function ruleRecord(overrides = {}) {
+  return {
+    id: 'r_derived',
+    content: '派生律法:提交前先跑测试',
+    kind: 'rule',
+    source: 'assistant',
+    importance: 6,
+    confidence: 0.7,
+    eventTime: T0,
+    workspaceId: 'ws-a',
+    sessionId: 'sess-a',
+    sourceCaptureIds: ['c_src'],
+    evidence: [],
+    status: 'staged',
+    stagedBy: 'model',
+    createdAt: T0,
+    ...overrides,
+  }
+}
+
+function soulRecord(overrides = {}) {
+  return {
+    id: 'm_soul_derived',
+    content: '派生 SOUL 提议:先验证再下结论',
+    kind: 'soul',
+    entity: 'soul',
+    source: 'assistant',
+    importance: 6,
+    confidence: 0.7,
+    eventTime: T0,
+    workspaceId: 'ws-a',
+    sessionId: 'sess-a',
+    sourceCaptureIds: ['c_src'],
+    evidence: [],
+    status: 'staged',
+    stagedBy: 'model',
+    soulMode: 'replace',
+    createdAt: T0,
+    ...overrides,
+  }
+}
+
+function legacyRecord(overrides = {}) {
+  return {
+    id: 'm_old_event',
+    content: '旧事件正文',
     kind: 'event',
     source: 'user',
     importance: 5,
     confidence: 0.8,
-        eventTime: '2026-11-05T08:00:00.000Z',
+    eventTime: T0,
     workspaceId: 'ws-a',
     workspaceLabel: 'proj-a',
     sessionId: 'sess-a',
     sourceRange: { startSeq: 0, endSeq: 3 },
     evidence: [],
     status: 'active',
-    createdAt: '2026-11-05T08:00:00.000Z',
+    createdAt: T0,
     ...overrides,
   }
 }
 
-function hotEntry(overrides = {}) {
+function hotRecord(overrides = {}) {
   return {
     id: 'hb_aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
     sessionId: 'sess-a',
+    workspaceId: 'ws-a',
+    workspaceLabel: 'proj-a',
     turn: 1,
     startSeq: 0,
     endSeq: 3,
     content: '[用户] 用 pnpm 管理 workspace 依赖\n[助手] 好的,记下了。',
     digested: false,
-    createdAt: '2026-11-05T08:00:00.000Z',
+    createdAt: T0,
     ...overrides,
   }
 }
@@ -81,40 +178,35 @@ function fakeReqRes(body) {
 }
 
 /** 启动带 fake webServer 的插件;seed 在 apply 前写表。 */
-async function boot({ memories = [], hot = [], outbox = [], audit = [], sessions = {}, services = {}, patch = {}, tools = false } = {}) {
+async function boot({
+  notes = [], captures = [], soulSignals = [], memories = [], hot = [], outbox = [], audit = [],
+  sessions = {}, services = {}, patch = {},
+} = {}) {
   const fake = createFakeCtx({})
-  const toolService = tools ? fakeToolsService(fake.tools) : undefined
-  if (memories.length > 0) {
-    fake.tables.memories = memoryTable()
-    for (const item of memories) await fake.tables.memories.put(item.id, item)
+  const seedTable = async (name, rows) => {
+    if (rows.length === 0) return
+    fake.tables[name] = memoryTable()
+    for (const row of rows) await fake.tables[name].put(row.id, row)
   }
-  if (hot.length > 0) {
-    fake.tables.hotbuffer = memoryTable()
-    for (const item of hot) await fake.tables.hotbuffer.put(item.id, item)
-  }
-  if (outbox.length > 0) {
-    fake.tables.outbox = memoryTable()
-    for (const item of outbox) await fake.tables.outbox.put(item.id, item)
-  }
-  if (audit.length > 0) {
-    fake.tables.audit = memoryTable()
-    for (const item of audit) await fake.tables.audit.put(item.id, item)
-  }
+  await seedTable('notes', notes)
+  await seedTable('captures', captures)
+  await seedTable('soul_signals', soulSignals)
+  await seedTable('memories', memories)
+  await seedTable('hotbuffer', hot)
+  await seedTable('outbox', outbox)
+  await seedTable('audit', audit)
   let route = null
   const sessionQuery = { readSession: async (sessionId) => sessions[sessionId] ?? null }
   fake.ctx.get = (name) => {
     if (name === 'storageDomain') return fake.fakeStorageDomain
     if (name === 'webServer') return { register: (definition) => { route = definition; return () => {} } }
     if (name === 'sessionQuery') return sessionQuery
-    if (name === 'tools' && toolService !== undefined) return toolService
     return services[name]
   }
-  // recallPreview 走注入路径:本文件所有用例的池子都很小、词袋 cos 常低于注入线 0.55,
-  // 这里显式关掉闸门,把被测对象收敛到"操作与过滤"本身(闸门由 search.test.mjs 覆盖)。
   await apply(fake.ctx, Config['~standard'].validate({
     extractEnabled: false,
     semanticSearch: semanticSearchConfig(embedEndpoint, { apiKeyOptional: true }),
-    relevanceGate: { enabled: false },
+    rerank: { enabled: true, modelPath: '/fake/r.gguf' },
     ...patch,
   }).value)
   const call = async (body) => {
@@ -125,197 +217,329 @@ async function boot({ memories = [], hot = [], outbox = [], audit = [], sessions
   }
   const auditKinds = () => [...fake.tables.audit.entries()].map(([, row]) => row.kind)
   const auditRows = () => [...fake.tables.audit.entries()].map(([, row]) => row)
+  const noteOf = (id) => fake.tables.notes.get(id)
+  const captureOf = (id) => fake.tables.captures.get(id)
   const memoryOf = (id) => fake.tables.memories.get(id)
   const hotOf = (id) => fake.tables.hotbuffer.get(id)
   const outboxOf = (id) => fake.tables.outbox.get(id)
-  return { fake, call, auditKinds, auditRows, memoryOf, hotOf, outboxOf }
+  const soulSignalOf = (id) => fake.tables.soul_signals.get(id)
+  return { fake, call, auditKinds, auditRows, noteOf, captureOf, memoryOf, hotOf, outboxOf, soulSignalOf }
 }
 
-// ── 状态与标记 ──────────────────────────────────────────────────────────────
+// ── 主题笔记 archive / restore ────────────────────────────────────────────────
 
-test('R1a:archive / restore / sensitive —— 可停用、可恢复、可改敏感标记,均有操作记录', async () => {
-  // 打开 sensitiveNoCross 才能验证"手动敏感标记真的影响跨工作区检索"(R4 起默认关)
-  const env = await boot({ memories: [record({ id: 'm_a' })], patch: { sensitiveNoCross: true } })
-  try {
-    const archived = await env.call({ action: 'archive', id: 'm_a' })
-    assert.equal(archived.ok, true)
-    assert.equal(archived.row.status, 'archived')
-    assert.equal(env.memoryOf('m_a').status, 'archived')
-    assert.ok(env.auditKinds().includes('memory-archived'), '停用留痕')
-
-    const restored = await env.call({ action: 'restore', id: 'm_a' })
-    assert.equal(restored.ok, true)
-    assert.equal(restored.row.status, 'active')
-    assert.equal(env.memoryOf('m_a').status, 'active')
-    assert.ok(env.auditKinds().includes('memory-restored'), '恢复留痕')
-
-    // 敏感标记生效:打开 sensitiveNoCross 时,别的 workspace 的自动带入路径不再命中。
-    // 用 recallPreview(=注入路径);标记前能命中,取消后又能命中。
-    const before = await env.call({ action: 'recallPreview', query: 'pnpm 管理 workspace 依赖', workspaceId: 'ws-b' })
-    assert.equal(before.ok, true)
-    assert.equal(before.hits.length, 1, '标记前:跨工作区能检索到')
-
-    const on = await env.call({ action: 'sensitive', id: 'm_a', sensitive: true })
-    assert.equal(on.ok, true)
-    assert.equal(on.row.sensitive, true)
-    assert.equal(env.memoryOf('m_a').sensitive, true)
-    const blocked = await env.call({ action: 'recallPreview', query: 'pnpm 管理 workspace 依赖', workspaceId: 'ws-b' })
-    assert.equal(blocked.ok, true)
-    assert.equal(blocked.hits.length, 0, '标敏感 + sensitiveNoCross:跨工作区检索被拦')
-
-    const off = await env.call({ action: 'sensitive', id: 'm_a', sensitive: false })
-    assert.equal(off.ok, true)
-    assert.equal(off.row.sensitive, false)
-    assert.notEqual(env.memoryOf('m_a').sensitive, true, '取消标记 = 字段不存在(旧数据的默认口径)')
-    const visible = await env.call({ action: 'recallPreview', query: 'pnpm 管理 workspace 依赖', workspaceId: 'ws-b' })
-    assert.equal(visible.hits.length, 1, '取消标记后恢复跨工作区检索')
-    assert.equal(env.auditKinds().filter((kind) => kind === 'memory-sensitive-set').length, 2)
-
-    // 不存在的 id 与缺参:明确报错,不静默成功
-    assert.equal((await env.call({ action: 'archive', id: 'm_missing' })).ok, false)
-    assert.equal((await env.call({ action: 'sensitive', id: 'm_a' })).ok, false, '缺 sensitive 参数应报错')
-  } finally {
-    await env.fake.dispose()
-  }
-})
-
-test('R1a:restore 拒绝已彻底隐藏;恢复时清 negativeSince(不再有 state 续期)', async () => {
+test('R1a:archive / restore 只服务主题笔记——可停用可恢复、状态变更留审计,历史旧行与纪要/热缓冲不可操作', async () => {
   const env = await boot({
+    notes: [
+      noteRecord({ id: 'n_a' }),
+      noteRecord({ id: 'n_arch', status: 'archived', archiveReason: 'user-archived' }),
+      noteRecord({ id: 'n_hidden', status: 'archived', hidden: true }),
+    ],
+    captures: [captureRecord({ id: 'c_plain' })],
+    hot: [hotRecord({ id: 'hb_plain' })],
     memories: [
-      record({ id: 'm_hidden', status: 'archived', hidden: true }),
-      record({
-        id: 'm_neg',
-        status: 'archived',
-        negativeSince: '2026-10-01T00:00:00.000Z',
-        evidence: [{ ts: '2026-09-30T00:00:00.000Z', weight: 1, kind: 'challenge' }],
-      }),
-      // §16.3.1(B4=b):state TTL / expiresAt 已删除。恢复只改状态,不得再补写有效期字段。
-      record({
-        id: 'm_state',
-        status: 'archived',
-        content: '当前项目进度:等待发布',
-      }),
+      legacyRecord({ id: 'm_old_event', kind: 'event' }),
+      legacyRecord({ id: 'm_old_pending', kind: 'pending', content: '旧未决正文' }),
     ],
   })
   try {
-    const blocked = await env.call({ action: 'restore', id: 'm_hidden' })
-    assert.equal(blocked.ok, false, '已彻底隐藏不能恢复')
-    assert.match(blocked.error, /隐藏/)
+    const archived = await env.call({ action: 'archive', id: 'n_a' })
+    assert.equal(archived.ok, true, JSON.stringify(archived))
+    assert.equal(archived.row.status, 'archived')
+    const stored = env.noteOf('n_a')
+    assert.equal(stored.status, 'archived')
+    assert.equal(stored.archiveReason, 'user-archived')
+    assert.equal(stored.updatedAt, '2026-11-05T08:10:00.000Z', '归档只变状态,不伪装成刚更新正文')
+    assert.ok(env.auditKinds().includes('memory-archived'), '停用留痕')
 
-    const neg = await env.call({ action: 'restore', id: 'm_neg' })
-    assert.equal(neg.ok, true)
-    assert.equal(env.memoryOf('m_neg').negativeSince, undefined, '用户恢复 = 不再按旧质疑自动归档')
-    assert.equal(env.memoryOf('m_neg').status, 'active')
+    const restored = await env.call({ action: 'restore', id: 'n_a' })
+    assert.equal(restored.ok, true, JSON.stringify(restored))
+    assert.equal(restored.row.status, 'active')
+    assert.equal(env.noteOf('n_a').status, 'active')
+    assert.equal(env.noteOf('n_a').archiveReason, undefined, '恢复清掉归档原因')
+    assert.ok(env.auditKinds().includes('memory-restored'), '恢复留痕')
 
-    const state = await env.call({ action: 'restore', id: 'm_state' })
-    assert.equal(state.ok, true)
-    assert.equal(env.memoryOf('m_state').expiresAt, undefined, '恢复不再写 expiresAt(字段已随 §16 删除)')
+    const seededArchived = await env.call({ action: 'restore', id: 'n_arch' })
+    assert.equal(seededArchived.ok, true)
+    assert.equal(env.noteOf('n_arch').status, 'active')
+    assert.equal(env.noteOf('n_arch').archiveReason, undefined)
+
+    for (const action of ['archive', 'restore']) {
+      const hidden = await env.call({ action, id: 'n_hidden' })
+      assert.equal(hidden.ok, false, `已彻底隐藏的笔记不能 ${action}`)
+      assert.match(hidden.error, /隐藏/)
+      assert.equal(env.noteOf('n_hidden').status, 'archived', '被拒后记录不变')
+      assert.equal(env.noteOf('n_hidden').hidden, true)
+    }
+
+    for (const id of ['n_missing', 'c_plain', 'hb_plain', 'm_old_event', 'm_old_pending']) {
+      for (const action of ['archive', 'restore']) {
+        const res = await env.call({ action, id })
+        assert.equal(res.ok, false, `${action} 只服务主题笔记: ${id}`)
+      }
+    }
+    assert.equal(env.captureOf('c_plain').status, 'done', '纪要不受通用归档/恢复影响')
+    assert.equal(env.hotOf('hb_plain').hidden, undefined, '热缓冲不受通用归档/恢复影响')
+    for (const id of ['m_old_event', 'm_old_pending']) {
+      assert.equal(env.memoryOf(id).status, 'active', '历史 event/pending 行保持原样,不被现行操作触碰')
+      const detail = await env.call({ action: 'detail', id })
+      assert.equal(detail.ok, false, '历史旧行不可从现行详情入口读回')
+      assert.equal(detail.error, '记忆不存在')
+    }
   } finally {
     await env.fake.dispose()
   }
 })
 
-// ── 彻底隐藏(与工具同口径)──────────────────────────────────────────────────
+// ── 彻底隐藏 notes / captures / hot 的级联、审计与隐私 ───────────────────────
 
-test('R1a:hide —— archived+hidden、级联 L0、终止同源 outbox、审计打码,与工具同口径', async () => {
-  const secret = '秘密内容:银行密码是 123456'
+test('R1a:hide 主题笔记 → 隐藏来源纪要与派生 rule/SOUL、撤销来源信号、审计打码且不误伤无关笔记', async () => {
+  const NOTE_CANARY = 'NOTE-SECRET-7731'
+  const CAPTURE_CANARY = 'CAPTURE-SECRET-8842'
+  const rule = ruleRecord({ id: 'r_derived', content: '派生律法:整理前先读来源' })
+  const soul = soulRecord({ id: 'm_soul_derived' })
   const env = await boot({
-    memories: [record({ id: 'm_secret', content: secret })],
-    hot: [hotEntry({ content: secret })],
-    outbox: [{
-      id: 'ob_1',
-      sessionId: 'sess-a',
-      turn: 1,
-      startSeq: 0,
-      endSeq: 3,
-      status: 'pending',
-      retries: 0,
-      createdAt: '2026-11-05T08:00:00.000Z',
-    }],
-    audit: [{
-      id: 'au_old',
-      ts: '2026-11-05T09:00:00.000Z',
-      kind: 'extract-done',
-      detail: `提炼落盘 1 条:${secret}`,
-      sessionId: 'sess-a',
-    }],
+    notes: [
+      noteRecord({ id: 'n_target', content: `【依赖管理】\n${NOTE_CANARY}`, vectors: { 'lex-test': { dim: 1, at: T0, chunks: [{ text: 'x', embedding: [1] }] } }, vectorsRevision: 1 }),
+      noteRecord({ id: 'n_related', content: '同源纪要的另一篇笔记', sourceCaptureIds: ['c_src'] }),
+      noteRecord({ id: 'n_other', content: '只引用另一条纪要', sourceCaptureIds: ['c_other'] }),
+    ],
+    captures: [
+      captureRecord({ id: 'c_src', content: `用户原话 ${CAPTURE_CANARY}` }),
+      captureRecord({ id: 'c_other', content: '另一条无关纪要', sessionId: 'sess-b' }),
+    ],
+    memories: [
+      rule,
+      soul,
+      ruleRecord({ id: 'r_keep', content: '无关的律法', sourceCaptureIds: ['c_other'], workspaceId: 'ws-a' }),
+    ],
+    soulSignals: [
+      { id: 'ss_src', ts: T0, sessionId: 'sess-a', quote: '来自目标纪要的原话', status: 'open', sourceCaptureId: 'c_src' },
+      { id: 'ss_other', ts: T0, sessionId: 'sess-b', quote: '另一条原话', status: 'open', sourceCaptureId: 'c_other' },
+    ],
+    audit: [
+      { id: 'au_note', ts: T0, kind: 'notes-curated', detail: `整理笔记 n_target:${NOTE_CANARY}`, sessionId: 'sess-a' },
+      { id: 'au_cap', ts: T0, kind: 'capture-saved', detail: `保存纪要 c_src:${CAPTURE_CANARY}`, sessionId: 'sess-a' },
+      { id: 'au_rule', ts: T0, kind: 'rule-candidate-staged', detail: `暂存 ${rule.id}:${rule.content}`, sessionId: 'sess-a' },
+    ],
   })
   try {
-    const hidden = await env.call({ action: 'hide', id: 'm_secret' })
-    assert.equal(hidden.ok, true)
+    const hidden = await env.call({ action: 'hide', id: 'n_target' })
+    assert.equal(hidden.ok, true, JSON.stringify(hidden))
+    assert.equal(hidden.hidden, true)
+    assert.ok(Array.isArray(hidden.notesAffected))
+    assert.ok(hidden.notesAffected.includes('n_target'))
+    assert.ok(hidden.notesAffected.includes('n_related'), '引用同一来源纪要的笔记一并下架')
+    assert.equal(hidden.notesAffected.includes('n_other'), false)
 
-    const memory = env.memoryOf('m_secret')
-    assert.equal(memory.status, 'archived')
-    assert.equal(memory.hidden, true)
-    assert.equal(env.hotOf('hb_aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee').hidden, true, '级联屏蔽同源 L0')
-    assert.equal(env.outboxOf('ob_1').status, 'skipped', '终止同源待提炼任务')
-    assert.ok(env.auditKinds().includes('forget-hard'), '与 memory_forget(hard) 同一条操作记录')
-    assert.ok(env.auditKinds().includes('forget-hard-outbox-skipped'))
-    assert.ok(env.auditKinds().includes('forget-hard-redacted'), '审计正文打码')
-    assert.ok(!env.auditRows().find((row) => row.id === 'au_old').detail.includes('123456'), '旧审计不得继续带正文')
+    const target = env.noteOf('n_target')
+    assert.equal(target.hidden, true)
+    assert.equal(target.status, 'archived')
+    assert.equal(target.archiveReason, 'forget-cascade')
+    assert.equal(target.vectors, undefined, '下架笔记同时清掉向量')
+    assert.equal(target.vectorsRevision, undefined)
+    const related = env.noteOf('n_related')
+    assert.equal(related.hidden, true, '同源笔记被级联隐藏')
+    assert.equal(related.status, 'archived')
+    const other = env.noteOf('n_other')
+    assert.equal(other.hidden, undefined)
+    assert.equal(other.status, 'active', '无关笔记不牵连')
 
-    const again = await env.call({ action: 'hide', id: 'm_secret' })
-    assert.equal(again.ok, false, '已隐藏再点:明确报错,不假装成功')
+    const cap = env.captureOf('c_src')
+    assert.equal(cap.hidden, true)
+    assert.equal(cap.status, 'hidden')
+    assert.equal(cap.content, '', '隐私承诺:隐藏纪要清空正文')
+    const otherCap = env.captureOf('c_other')
+    assert.equal(otherCap.hidden, undefined)
+    assert.equal(otherCap.content, '另一条无关纪要')
 
-    // L0 条目同样支持彻底隐藏(控制台详情只读也能操作)
-    const hot = hotEntry({ id: 'hb_11111111-2222-3333-4444-555555555555', content: '另一段原文' })
-    await env.fake.tables.hotbuffer.put(hot.id, hot)
-    const hiddenHot = await env.call({ action: 'hide', id: hot.id })
-    assert.equal(hiddenHot.ok, true)
-    assert.equal(env.hotOf(hot.id).hidden, true)
+    for (const id of ['r_derived', 'm_soul_derived']) {
+      const row = env.memoryOf(id)
+      assert.equal(row.hidden, true, `${id}:由隐藏来源派生的条目必须下架`)
+      assert.equal(row.status, 'archived')
+    }
+    assert.equal(env.memoryOf('m_soul_derived').soulDecision, 'ignored', '派生 SOUL 提议同时记为已忽略')
+    assert.equal(env.memoryOf('r_keep').hidden, undefined, '其它来源的律法不受牵连')
+    assert.equal(env.memoryOf('r_keep').status, 'staged')
+
+    assert.equal(env.soulSignalOf('ss_src'), undefined, '来源被隐藏的信号撤销')
+    assert.notEqual(env.soulSignalOf('ss_other'), undefined, '其它来源信号保留')
+
+    const kinds = env.auditKinds()
+    assert.ok(kinds.includes('forget-hard-note'), '操作留痕')
+    assert.ok(kinds.includes('forget-cascade-derived'), '派生条目的级联隐藏留痕')
+    assert.ok(kinds.includes('forget-cascade-soul-signals'), '撤销信号留痕')
+    assert.ok(kinds.includes('forget-hard-redacted'), '旧审计正文打码留痕')
+    for (const canary of [NOTE_CANARY, CAPTURE_CANARY, rule.content]) {
+      assert.equal(env.auditRows().some((row) => String(row.detail).includes(canary)), false, `审计中不得残留正文:${canary}`)
+    }
+    const oldNoteAudit = env.auditRows().find((row) => row.id === 'au_note')
+    assert.ok(String(oldNoteAudit.detail).includes('n_target'), '操作记录保留可追溯 id,只去掉正文')
+
+    const again = await env.call({ action: 'hide', id: 'n_target' })
+    assert.equal(again.ok, false, '已隐藏的笔记再次 hide 明确报错')
+    assert.match(again.error, /隐藏/)
   } finally {
     await env.fake.dispose()
   }
 })
 
-// ── 来源追溯 ────────────────────────────────────────────────────────────────
-
-test('R1a:detail —— 记忆带 sessionId/sourceRange;hb_ 临时原文缓存支持只读详情', async () => {
+test('R1a:hide 会话纪要 → 清空正文、隐藏引用它的笔记与派生律法、审计打码;无关纪要与笔记不动', async () => {
+  const CAP_CANARY = 'CAPTURE-ONLY-SECRET-5521'
   const env = await boot({
-    memories: [record({ id: 'm_a' })],
-    hot: [hotEntry()],
+    notes: [
+      noteRecord({ id: 'n_from_cap', sourceCaptureIds: ['c_target'], content: '引用目标纪要的笔记' }),
+      noteRecord({ id: 'n_keep', sourceCaptureIds: ['c_keep'], content: '引用另一条纪要的笔记' }),
+    ],
+    captures: [
+      captureRecord({ id: 'c_target', content: `待隐藏纪要 ${CAP_CANARY}`, status: 'pending' }),
+      captureRecord({ id: 'c_keep', content: '保留的纪要', status: 'pending', sessionId: 'sess-b' }),
+    ],
+    memories: [ruleRecord({ id: 'r_cap_derived', sourceCaptureIds: ['c_target'], content: '从目标纪要派生的律法' })],
+    audit: [{ id: 'au_old', ts: T0, kind: 'capture-saved', detail: `保存 c_target:待隐藏纪要 ${CAP_CANARY}`, sessionId: 'sess-a' }],
   })
   try {
-    const memory = await env.call({ action: 'detail', id: 'm_a' })
-    assert.equal(memory.ok, true)
-    assert.equal(memory.row.sessionId, 'sess-a')
-    assert.deepEqual(memory.row.sourceRange, { startSeq: 0, endSeq: 3 })
-    assert.equal(memory.row.sourceExpandable, true, '有来源区间才给"展开来源轮次"')
+    const hidden = await env.call({ action: 'hide', id: 'c_target' })
+    assert.equal(hidden.ok, true, JSON.stringify(hidden))
+    assert.equal(hidden.hidden, true)
+    assert.deepEqual(hidden.notesAffected, ['n_from_cap'])
+
+    const cap = env.captureOf('c_target')
+    assert.equal(cap.hidden, true)
+    assert.equal(cap.status, 'hidden')
+    assert.equal(cap.content, '')
+    assert.equal(cap.soulSignal, undefined, '隐藏纪要附带的信号字段一并清理')
+    assert.equal(cap.ruleHints, undefined)
+
+    assert.equal(env.noteOf('n_from_cap').hidden, true)
+    assert.equal(env.noteOf('n_from_cap').status, 'archived')
+    assert.equal(env.noteOf('n_keep').hidden, undefined, '引用其它纪要的笔记不受牵连')
+    assert.equal(env.noteOf('n_keep').status, 'active')
+    assert.equal(env.captureOf('c_keep').hidden, undefined)
+    assert.equal(env.captureOf('c_keep').content, '保留的纪要')
+    assert.equal(env.memoryOf('r_cap_derived').hidden, true)
+    assert.equal(env.memoryOf('r_cap_derived').status, 'archived')
+
+    const kinds = env.auditKinds()
+    assert.ok(kinds.includes('forget-hard-capture'))
+    assert.ok(kinds.includes('forget-cascade-derived'))
+    assert.ok(kinds.includes('forget-hard-redacted'))
+    assert.equal(env.auditRows().some((row) => String(row.detail).includes(CAP_CANARY)), false, '旧审计不留被隐藏纪要正文')
+    const again = await env.call({ action: 'hide', id: 'c_target' })
+    assert.equal(again.ok, false)
+    assert.match(again.error, /隐藏/)
+  } finally {
+    await env.fake.dispose()
+  }
+})
+
+test('R1a:hide 热缓冲 → hidden、级联同源纪要/笔记、终止同源 outbox、审计打码,不误伤无关回合', async () => {
+  const HOT_CANARY = 'HOT-SECRET-9901'
+  const hot = hotRecord({ id: 'hb_target', content: `[用户] ${HOT_CANARY}\n[助手] 好的`, sessionId: 'sess-a', turn: 1, startSeq: 0, endSeq: 3 })
+  const unrelatedHot = hotRecord({ id: 'hb_other', content: '无关回合的热缓冲原文', sessionId: 'sess-b', turn: 2, startSeq: 10, endSeq: 13 })
+  const env = await boot({
+    hot: [hot, unrelatedHot],
+    captures: [
+      captureRecord({ id: 'c_hot', sessionId: 'sess-a', startSeq: 0, endSeq: 3, content: '同源纪要' }),
+      captureRecord({ id: 'c_other_hot', sessionId: 'sess-b', startSeq: 10, endSeq: 13, content: '无关纪要' }),
+    ],
+    notes: [
+      noteRecord({ id: 'n_hot', sourceCaptureIds: ['c_hot'], content: '引用同源纪要的笔记' }),
+      noteRecord({ id: 'n_other_hot', sourceCaptureIds: ['c_other_hot'], content: '引用无关纪要的笔记' }),
+    ],
+    outbox: [
+      { id: 'ob_match', sessionId: 'sess-a', workspaceId: 'ws-a', turn: 1, startSeq: 0, endSeq: 3, status: 'pending', retries: 0, createdAt: T0 },
+      { id: 'ob_other', sessionId: 'sess-b', workspaceId: 'ws-a', turn: 2, startSeq: 10, endSeq: 13, status: 'pending', retries: 0, createdAt: T0 },
+    ],
+    audit: [
+      { id: 'au_hot', ts: T0, kind: 'extract-done', detail: `提炼落盘 ${hot.id}:${HOT_CANARY}`, sessionId: 'sess-a' },
+      { id: 'au_keep', ts: T0, kind: 'capture-saved', detail: '无关审计正文', sessionId: 'sess-b' },
+    ],
+  })
+  try {
+    const hidden = await env.call({ action: 'hide', id: hot.id })
+    assert.equal(hidden.ok, true, JSON.stringify(hidden))
+    assert.equal(hidden.hidden, true)
+    assert.ok(hidden.notesAffected.includes('n_hot'), '同源笔记随热缓冲隐藏一并回报')
+
+    assert.equal(env.hotOf(hot.id).hidden, true, 'L0 直接 hidden')
+    assert.equal(env.outboxOf('ob_match').status, 'skipped', '同源待提炼任务终止,不会复活')
+    assert.equal(env.captureOf('c_hot').hidden, true, '同源纪要隐藏')
+    assert.equal(env.captureOf('c_hot').content, '', '同源纪要清空正文')
+    assert.equal(env.noteOf('n_hot').hidden, true, '同源笔记下架')
+    assert.equal(env.noteOf('n_hot').status, 'archived')
+    assert.equal(env.noteOf('n_hot').archiveReason, 'forget-cascade')
+
+    assert.equal(env.hotOf(unrelatedHot.id).hidden, undefined, '无关热缓冲不被隐藏')
+    assert.equal(env.outboxOf('ob_other').status, 'pending', '无关 outbox 不被终止')
+    assert.equal(env.captureOf('c_other_hot').hidden, undefined)
+    assert.equal(env.noteOf('n_other_hot').hidden, undefined)
+    assert.equal(env.noteOf('n_other_hot').status, 'active')
+
+    const kinds = env.auditKinds()
+    assert.ok(kinds.includes('forget-hard'))
+    assert.ok(kinds.includes('forget-hard-outbox-skipped'))
+    assert.ok(kinds.includes('forget-cascade-derived') === false, '没有派生 rule/SOUL 时不写派生级联记录')
+    assert.equal(env.auditRows().some((row) => String(row.detail).includes(HOT_CANARY)), false, '热缓冲正文与旧审计都不得继续带原文')
+    assert.ok(String(env.auditRows().find((row) => row.id === 'au_hot').detail).includes('(正文已按 hard 屏蔽打码)'))
+    assert.equal(env.auditRows().find((row) => row.id === 'au_keep').detail, '无关审计正文', '无关审计不变')
+  } finally {
+    await env.fake.dispose()
+  }
+})
+
+// ── 来源追溯(只读)────────────────────────────────────────────────────────────
+
+test('R1a:detail —— 主题笔记与热缓冲只读详情;历史 event/pending、hidden 条目不可见', async () => {
+  const env = await boot({
+    notes: [noteRecord({ id: 'n_detail' }), noteRecord({ id: 'n_hidden', hidden: true, status: 'archived' })],
+    hot: [hotRecord()],
+    memories: [legacyRecord({ id: 'm_old_event' }), legacyRecord({ id: 'm_old_pending', kind: 'pending' })],
+  })
+  try {
+    const note = await env.call({ action: 'detail', id: 'n_detail' })
+    assert.equal(note.ok, true, JSON.stringify(note))
+    assert.equal(note.row.kind, 'note')
+    assert.equal(note.row.title, '依赖管理')
+    assert.deepEqual(note.row.sourceCaptureIds, ['c_src'])
+    assert.equal(note.row.sessionId, '', '主题笔记是整篇级来源,不冒充单会话范围')
+    assert.equal(note.row.sourceExpandable, false)
 
     const hot = await env.call({ action: 'detail', id: 'hb_aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' })
-    assert.equal(hot.ok, true)
+    assert.equal(hot.ok, true, JSON.stringify(hot))
     assert.equal(hot.row.status, 'hot', 'L0 没有 archived 态,详情如实标 hot')
-    assert.equal(hot.row.readOnly, true, '热缓冲详情只读')
+    assert.equal(hot.row.readOnly, true)
     assert.ok(hot.row.content.includes('pnpm'))
     assert.equal(hot.row.sessionId, 'sess-a')
     assert.deepEqual(hot.row.sourceRange, { startSeq: 0, endSeq: 3 })
+    assert.equal(hot.row.sourceExpandable, true)
 
-    // 没有来源区间(旧数据):detail 正常,但不给展开入口
-    await env.fake.tables.memories.put('m_legacy', record({ id: 'm_legacy', sourceRange: undefined }))
-    const legacy = await env.call({ action: 'detail', id: 'm_legacy' })
-    assert.equal(legacy.ok, true)
-    assert.equal(legacy.row.sourceExpandable, false)
+    for (const id of ['n_hidden', 'm_old_event', 'm_old_pending', 'm_missing']) {
+      const res = await env.call({ action: 'detail', id })
+      assert.equal(res.ok, false, `${id} 不应有可用详情`)
+      assert.equal(res.error, '记忆不存在')
+    }
+    const hiddenHot = hotRecord({ id: 'hb_hidden', hidden: true, content: '已被彻底隐藏' })
+    await env.fake.tables.hotbuffer.put(hiddenHot.id, hiddenHot)
+    const hotRes = await env.call({ action: 'detail', id: hiddenHot.id })
+    assert.equal(hotRes.ok, false)
+    assert.equal(hotRes.error, '记忆不存在')
   } finally {
     await env.fake.dispose()
   }
 })
 
-test('R1a:expandSource —— 读回来源轮次;hard forget 的区间不展示;无来源/隐藏明确报错', async () => {
-  const hiddenRange = record({ id: 'm_covered', sessionId: 'sess-b' })
+test('R1a:expandSource —— 只展开热缓冲来源轮次;hard forget 区间/隐藏/无区间/旧式事件明确报错', async () => {
+  const fresh = new Date().toISOString()
   const env = await boot({
-    memories: [
-      record({ id: 'm_a' }),
-      hiddenRange,
-      record({ id: 'm_legacy', sourceRange: undefined }),
-      // 已彻底隐藏的记忆:给独立会话,别让它把 sess-a 的整个区间也一起藏掉
-      record({ id: 'm_hidden', hidden: true, status: 'archived', sessionId: 'sess-h' }),
+    hot: [
+      hotRecord({ id: 'hb_visible', sessionId: 'sess-a', startSeq: 0, endSeq: 3, createdAt: fresh }),
+      hotRecord({ id: 'hb_covered', sessionId: 'sess-b', startSeq: 0, endSeq: 3, content: '要覆盖的区间', createdAt: fresh }),
+      hotRecord({ id: 'hb_cover_hidden', sessionId: 'sess-b', startSeq: 0, endSeq: 3, hidden: true, content: '这段被 hard forget', createdAt: fresh }),
+      hotRecord({ id: 'hb_hidden', sessionId: 'sess-h', hidden: true, content: '这段已隐藏', createdAt: fresh }),
+      { ...hotRecord({ id: 'hb_norange', createdAt: fresh }), startSeq: undefined, endSeq: undefined },
     ],
-    hot: [hotEntry({
-      id: 'hb_bbbbbbbb-cccc-dddd-eeee-ffffffffffff',
-      sessionId: 'sess-b',
-      hidden: true,
-      content: '这段被 hard forget',
-    })],
+    memories: [legacyRecord({ id: 'm_a' })],
     sessions: {
       'sess-a': {
         session: { cwd: '/repo/a' },
@@ -328,116 +552,108 @@ test('R1a:expandSource —— 读回来源轮次;hard forget 的区间不展示;
     },
   })
   try {
-    const expanded = await env.call({ action: 'expandSource', id: 'm_a' })
+    const expanded = await env.call({ action: 'expandSource', id: 'hb_visible' })
     assert.equal(expanded.ok, true, JSON.stringify(expanded))
     assert.equal(expanded.sessionId, 'sess-a')
     assert.deepEqual(expanded.sourceRange, { startSeq: 0, endSeq: 3 })
     assert.ok(expanded.text.includes('我们用 pnpm 管理依赖'), '读回用户原文')
     assert.ok(expanded.text.includes('好的,记住了。'), '读回助手原文')
 
-    const covered = await env.call({ action: 'expandSource', id: 'm_covered' })
+    const covered = await env.call({ action: 'expandSource', id: 'hb_covered' })
     assert.equal(covered.ok, false, '整个区间都被 hard forget:不展示任何内容')
+    assert.match(covered.error, /来源区间读不回来/)
 
-    const legacy = await env.call({ action: 'expandSource', id: 'm_legacy' })
-    assert.equal(legacy.ok, false)
-    assert.match(legacy.error, /来源区间/)
-
-    const hidden = await env.call({ action: 'expandSource', id: 'm_hidden' })
+    const hidden = await env.call({ action: 'expandSource', id: 'hb_hidden' })
     assert.equal(hidden.ok, false)
     assert.match(hidden.error, /隐藏/)
 
+    const noRange = await env.call({ action: 'expandSource', id: 'hb_norange' })
+    assert.equal(noRange.ok, false)
+    assert.match(noRange.error, /来源区间/)
+
+    const legacy = await env.call({ action: 'expandSource', id: 'm_a' })
+    assert.equal(legacy.ok, false, '旧式事件的来源展开已退役')
+    assert.equal(legacy.error, '记忆不存在')
+
     const missing = await env.call({ action: 'expandSource', id: 'm_missing' })
     assert.equal(missing.ok, false)
+    assert.equal(missing.error, '记忆不存在')
   } finally {
     await env.fake.dispose()
   }
 })
 
-test('SOUL 提议不能从记忆页通用 restore 恢复:回 use-soul-channel,原记录与审计都不动', async () => {
+// ── 专用通道隔离:rule / SOUL 不被通用操作误伤 ──────────────────────────────
+
+test('通用 archive / restore / hide 拒绝 rule 与 SOUL 记录:返回专用错误码,原记录与审计逐行不变', async () => {
   const env = await boot({
     memories: [
-      record({
-        id: 'm_soul',
-        entity: 'soul',
-        kind: 'soul',
-        source: 'assistant',
-        stagedBy: 'model',
-        status: 'archived',
-        content: '我回复倾向于简短',
-        importance: 6,
-        confidence: 0.7,
-      }),
+      ruleRecord({ id: 'r_channel', content: '一条律法', status: 'active', sourceCaptureIds: [] }),
+      soulRecord({ id: 'm_soul_archived', status: 'archived', soulDecision: 'ignored', sourceCaptureIds: [] }),
+      soulRecord({ id: 'm_soul_staged', status: 'staged', sourceCaptureIds: [] }),
     ],
   })
   try {
     const auditBefore = env.auditRows()
-    const restored = await env.call({ action: 'restore', id: 'm_soul' })
-    assert.equal(restored.ok, false, '通用恢复只服务普通记忆')
-    assert.equal(restored.code, 'use-soul-channel', '稳定错误码指向 SOUL 专用通道')
-    assert.match(restored.error, /SOUL/)
-    assert.equal(env.memoryOf('m_soul').status, 'archived', '被拒后原状态不变')
-    assert.deepEqual(env.auditRows(), auditBefore, '被拒后整张审计表不变，不只是没有 memory-restored')
-    // SOUL 通道:普通暂存确认继续拒绝,避免被当成普通记忆转正
-    const confirmed = await env.call({ action: 'confirm', id: 'm_soul' })
-    assert.equal(confirmed.ok, false)
-    assert.equal(confirmed.code, 'use-soul-channel')
+    const cases = [
+      ['archive', 'r_channel', 'use-rule-channel'],
+      ['restore', 'r_channel', 'use-rule-channel'],
+      ['hide', 'r_channel', 'use-rule-channel'],
+      ['restore', 'm_soul_archived', 'use-soul-channel'],
+      ['archive', 'm_soul_staged', 'use-soul-channel'],
+      ['hide', 'm_soul_staged', 'use-soul-channel'],
+    ]
+    for (const [action, id, code] of cases) {
+      const res = await env.call({ action, id })
+      assert.equal(res.ok, false, `${action} ${id} 必须被拒`)
+      assert.equal(res.code, code, `${action} ${id} 返回稳定错误码`)
+      assert.match(res.error, /未改动任何记录/)
+    }
+    assert.equal(env.memoryOf('r_channel').status, 'active')
+    assert.equal(env.memoryOf('m_soul_archived').status, 'archived')
+    assert.equal(env.memoryOf('m_soul_staged').status, 'staged')
+    assert.equal(env.memoryOf('m_soul_staged').hidden, undefined)
+    assert.equal(env.memoryOf('m_soul_staged').soulDecision, undefined)
+    assert.deepEqual(env.auditRows(), auditBefore, '被拒后整张审计表逐行不变')
   } finally {
     await env.fake.dispose()
   }
 })
 
-test('R1a×SOUL:通用 archive / hide 不再处理 SOUL 提议(use-soul-channel,记录不动),只能走 SOUL 专用忽略', async () => {
+test('R1a:hide 短正文记录只按 id 引用打码旧审计,不误伤仅恰好含相同短正文的无关审计', async () => {
   const env = await boot({
-    memories: [
-      record({ id: 'm_soul_a', entity: 'soul', status: 'staged', content: '我说话简短,不奉承。', soulMode: 'replace' }),
-      record({ id: 'm_soul_b', entity: 'soul', status: 'staged', content: '我宁可慢也要先验证。', soulMode: 'replace' }),
-    ],
-  })
-  try {
-    const auditBefore = env.auditRows()
-    // 通用通道必须拒绝并保持原记录不变;归档/隐藏不再代替 SOUL 的"忽略"(无理由、审计口径不同)。
-    const archived = await env.call({ action: 'archive', id: 'm_soul_a' })
-    assert.equal(archived.ok, false)
-    assert.equal(archived.code, 'use-soul-channel')
-    assert.equal(env.memoryOf('m_soul_a').status, 'staged', '被拒不归档')
-    assert.equal(env.memoryOf('m_soul_a').soulDecision, undefined, '被拒也不写 soulDecision')
-
-    // 彻底隐藏不可逆,更不能由通用通道误触 SOUL 提议。
-    const hidden = await env.call({ action: 'hide', id: 'm_soul_b' })
-    assert.equal(hidden.ok, false)
-    assert.equal(hidden.code, 'use-soul-channel')
-    assert.equal(env.memoryOf('m_soul_b').hidden, undefined, '被拒不隐藏')
-    assert.equal(env.memoryOf('m_soul_b').status, 'staged')
-    assert.equal(env.memoryOf('m_soul_b').soulDecision, undefined)
-    assert.deepEqual(env.auditRows(), auditBefore, '两次拒绝后整张审计表逐行不变，不只排除几个 kind')
-  } finally {
-    await env.fake.dispose()
-  }
-})
-
-test('工具 memory_forget(hard:true) 仍把 SOUL 提议记为 ignored 并级联隐藏/归档、留一条打码审计', async () => {
-  const env = await boot({
-    tools: true,
-    memories: [
-      record({
-        id: 'm_soul_tool', entity: 'soul', kind: 'soul', source: 'assistant', status: 'staged',
-        content: '不要奉承我，先验证再回答。', importance: 6, confidence: 0.7,
+    notes: [
+      noteRecord({
+        id: 'n_short', title: '好的', content: '好的',
+        blocks: [{ id: 'b1', role: 'summary', text: '好的' }],
+        sourceCaptureIds: [],
       }),
     ],
+    audit: [
+      { id: 'au_ref', ts: T0, kind: 'notes-curated', detail: '整理完成 n_short:好的', sessionId: 'sess-a' },
+      { id: 'au_same_session', ts: T0, kind: 'capture-saved', detail: '助手只回复了好的', sessionId: 'sess-a' },
+      { id: 'au_other_session', ts: T0, kind: 'chat-note', detail: '好的', sessionId: 'sess-b' },
+    ],
   })
   try {
-    const tool = env.fake.tools.get('memory_forget')
-    assert.ok(tool !== undefined, '启用 tools 服务后 memory_forget 真正注册')
-    const out = await tool.execute({ id: 'm_soul_tool', hard: true }, { agent: { session: { id: 'sess-a' } } })
-    assert.ok(out !== undefined)
-    const row = env.memoryOf('m_soul_tool')
-    assert.ok(row !== undefined, '工具路径硬遗忘保留隐藏记录，不物理删除')
-    assert.equal(row.hidden, true)
-    assert.equal(row.status, 'archived')
-    assert.equal(row.soulDecision, 'ignored', '工具归档即忽略：SOUL 回执链不能因控制台专用通道隔离而断掉')
-    const audits = env.auditRows().filter((r) => r.kind === 'forget-hard')
-    assert.equal(audits.length, 1)
-    assert.equal(String(audits[0].detail).includes('不要奉承我'), false, '硬遗忘审计不能落原始正文')
+    const hidden = await env.call({ action: 'hide', id: 'n_short' })
+    assert.equal(hidden.ok, true, JSON.stringify(hidden))
+    assert.equal(env.noteOf('n_short').hidden, true)
+
+    const rows = env.auditRows()
+    const byId = (id) => rows.find((row) => row.id === id)
+    assert.equal(
+      byId('au_ref').detail,
+      '(正文已按 hard 屏蔽打码)[n_short] notes-curated',
+      '引用被隐藏记录 id 的旧审计正文仍按既有脱敏文案打码',
+    )
+    assert.equal(byId('au_same_session').detail, '助手只回复了好的', '不引用 id、仅同会话且含“好的”的无关审计保持原样')
+    assert.equal(byId('au_other_session').detail, '好的', '只含“好的”的其他审计保持原样')
+    const redacted = rows.filter((row) => row.kind === 'forget-hard-redacted')
+    assert.equal(redacted.length, 1, '只给真正引用 id 的旧审计记一条打码审计')
+    assert.ok(redacted[0].detail.includes('n_short'))
+    assert.equal(rows.some((row) => row.kind !== 'forget-hard-redacted' && String(row.detail).includes('好的')),
+      true, '无关审计仍保留“好的”原文')
   } finally {
     await env.fake.dispose()
   }

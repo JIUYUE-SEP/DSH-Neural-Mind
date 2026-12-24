@@ -5,11 +5,10 @@
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { createSearch } from '../lib/search.js'
 import { createMemoryOps } from '../lib/ops.js'
 import { createRecallTool } from '../lib/tools/recall.js'
 import { INJECT_WRAPPER_HEADER } from '../lib/admission.js'
-import { createFakeCtx, lexicalEmbedder, memoryTable, testConfig } from './helpers.mjs'
+import { createFakeCtx, createTestSearch as createSearch, lexicalEmbedder, memoryTable, testConfig } from './helpers.mjs'
 
 const NOTE_ID = 'n_0123456789abcdef0123'
 const HIDDEN_NOTE_ID = 'n_aaaaaaaaaaaaaaaaaaaa'
@@ -43,7 +42,7 @@ function sessionEvents(userText, assistantText = '好的。') {
 
 async function buildEnv({ notes = [], captures = [], sessions = {}, hot = [], withSessionQuery = true, cfgOver = {} } = {}) {
   const cfg = testConfig({
-    memoryPipeline: 'notes', recallFullMaxChars: 120,
+    recallFullMaxChars: 120,
     privateWorkspaces: ['/repo/secret'], disabledWorkspaces: ['/repo/off'], ...cfgOver,
   })
   const rankCfg = { ...cfg.decay, ...cfg.scoring }

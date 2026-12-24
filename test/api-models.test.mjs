@@ -48,12 +48,13 @@ function fakeModels({
   download = async () => ({ ok: true }),
   cancel = () => true,
   verify = async () => ({ ok: true }),
+  list = async () => [],
 } = {}) {
   const calls = { download: [], cancel: 0, verify: [] }
   const models = {
     catalog,
     dir: 'C:/models',
-    list: async () => [],
+    list: () => list(),
     status: () => status(),
     download: (id) => {
       calls.download.push(id)
@@ -133,4 +134,20 @@ test('modelVerify:下载中拒绝校验,不给"校验失败"的假结论;下载�
   const accepted = await modelVerify({ id: 'm1' })
   assert.equal(accepted.ok, true)
   assert.deepEqual(calls.verify, ['m1'])
+})
+
+test('modelsAction:清单行透出 corrupt 校验结论,刷新后的面板仍能据此显示失败与重下入口', async () => {
+  // 旧实现:rowOf 白名单把 list() 透出的 corrupt 剥掉了,页面刷新后同一坏文件又显示成
+  // 「已安装/可使用」,重新下载入口也消失。API 必须把这个结论原样带给客户端。
+  const { models } = fakeModels({
+    list: async () => [
+      { ...catalog[0], installed: true, corrupt: true, path: 'C:/models/m1.gguf' },
+      { ...catalog[0], id: 'm2', installed: true, path: 'C:/models/m2.gguf' },
+    ],
+  })
+  const { modelsAction } = handlersFor(models)
+  const result = await modelsAction()
+  assert.equal(result.ok, true)
+  assert.equal(result.rows[0].corrupt, true, '宿主实例记下的校验失败必须透出到 models.rows')
+  assert.equal(result.rows[1].corrupt, false, '没有校验失败结论的行明确给 false(不是缺字段)')
 })

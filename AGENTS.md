@@ -20,9 +20,9 @@
 ## 约定与陷阱
 
 - **测试隔离**：插件自有数据默认在用户主目录的 `~/.dsh-neural-mind`（`NEURAL_MIND_HOME` 可覆盖，独立于 `DSH_HOME`）。任何会启动真实 DSH 的测试、冒烟或诊断，必须同时把 `DSH_HOME` 与 `NEURAL_MIND_HOME` 指向自己的临时目录；绝不能拿用户真实记忆库试探。现有 `tools/e2e-conversation.mjs` 已这样做，新脚本照此处理。
-- **记忆不物理删除**：记忆条目只归档或屏蔽；唯一允许的物理删除是提炼落盘竞态里回收本轮刚写入、随即被硬遗忘覆盖的新记录（`rollbackMemoryRecord`）。`check:policies` 对 `memories.delete` 的检查只是文本级，不代表改生命周期代码可以自行扩大例外。
+- **记忆不物理删除**：记忆与来源纪要只归档、屏蔽或清空正文/向量；旧提炼落盘的 `rollbackMemoryRecord` 例外随旧管线移除，现在存储域不做物理 `delete`。`check:policies` 仍是文本级检查，不代表改生命周期代码可以自行增加删除例外。
 - **隐私边界**：`privateWorkspaces` 只保证正文不发给外部 embedding，且不跨工作区召回或注入；提炼与概览仍会把正文发给当前或选定的 LLM（可为云端）。不要把这层写成或改成“内容不出机器”。
-- **模型配置失败不静默回退**：`llm.extract` / `llm.overview` 显式配置后不可用时不换回默认模型；配置类错误的提炼批次走 `outbox.markDeferred`（退回 `pending`、不涨重试、不进死信）。死信会连 L0 一起清掉，改失败语义时不要并回普通重试。
+- **模型配置失败不静默回退**：`llm.extract` / `llm.overview` 显式配置后不可用时不换回默认模型；现行 notes 纪要采集/主题笔记整理按各自退避与配置类失败语义处理（保留纪要为待重试、不涨重试不进死信），不要并回静默回退。旧事件/未决提炼与整理管线已整体退役，不再产出或读取 `event`/`pending` 记忆。
 - **存储版本纪律**：数据模型字段变更要升 `version` 并把旧版本列入 `compatibleVersions`，新增字段一律 optional（见 `lib/schema.js` 头部）。
 - **依赖白名单**：新增或更换依赖先问用户，不自行修改 `ALLOWED_DEPS`。当前 `check:policies` 只允许运行时依赖 `@deepseek-ai/schemastery`、`zod` 与开发依赖 `yaml`；清单在 `tools/check-code-policies.mjs` 的 `ALLOWED_DEPS`。
 - **改行为要有测试**：改行为要补或改测试，并确认新增或改动的测试能因目标缺陷变红（必要时故意改坏被测行为验证）；单测沿用 `test/helpers.mjs` 的 fake ctx / storage 模式，不碰真实库。
@@ -37,5 +37,5 @@
 - `README.md`：项目用途、兼容性、安装、数据位置、隐私边界与许可。
 - `docs/STATE.md`：需要跨会话恢复时的当前状态快照。
 - `docs/ROADMAP.md`：用户认可的长期愿景与暂不实施方向（自我叙事、关系记忆、有连续性但不乱长的人格、主动想起）；只是以后讨论的起点，不当作现行需求或验收。
-- `docs/specs/`：活跃变更 Brief；当前为本地重排接入检索排序层与重排后的最小注入阈值。LLM 拒答闸门已放弃，其研究材料不在默认文档路径。
+- `docs/specs/`：活跃/待验收变更 Brief；当前包括[记忆来源分支标签与当前分支软优先](docs/specs/branch-source-labels.md)、[接回自动注入的近期上下文重复保护](docs/specs/reconnect-visible-context-dedupe.md)、[压缩 shadow 精确到单条消息](docs/specs/message-level-compaction-shadow.md)、[持久保存待提炼回合的真实工作目录](docs/specs/persist-workspace-path.md)、[修复八条记忆边缘缺陷](docs/specs/fix-memory-edge-bugs.md)、[移除旧式事件与未决记忆通道](docs/specs/remove-legacy-event-pending.md)、[删除近期动态与取消三层字数上限](docs/specs/delete-opening-digest-and-static-caps.md)、[常驻人格与规矩的独立开关](docs/specs/resident-layer-switches.md)，以及本地重排/最小注入阈值等已批准方案。LLM 拒答闸门已放弃，其研究材料不在默认文档路径。
 - `docs/reports/`：用户要求留存的诊断结论文档；当前为[小规模真实链路试点最终结论](docs/reports/small-real-chain-conclusion.md)。做提炼优化或继续调整检索/阈值前先读，里面是阶段性证据与局限，不是已批准方案。

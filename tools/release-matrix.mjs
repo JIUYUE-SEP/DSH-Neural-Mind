@@ -22,7 +22,6 @@ import { fileURLToPath } from 'node:url'
 const REPO = resolve(fileURLToPath(new URL('..', import.meta.url)))
 const argv = process.argv.slice(2)
 const keep = argv.includes('--keep')
-const skipDefaultSmoke = argv.includes('--skip-default-smoke')
 const updateSums = argv.includes('--update-sums')
 const nodeBin = process.execPath
 const nodeDir = dirname(nodeBin)
@@ -89,19 +88,6 @@ const upgrade = spawnSync(
 )
 if (upgrade.status !== 0) fail(`升级 smoke 失败（退出码 ${String(upgrade.status)}）`)
 
-if (!skipDefaultSmoke) runE2E('默认配置冒烟（extract/SOUL 开启，批次=1）', ['--default-smoke'])
-
-// N1:headless 一次性任务看不到后台提炼,改用 SDK stdio 长驻 profile 做确定性验收。
-if (!skipDefaultSmoke) {
-  console.log('\n▶ 默认提炼长驻验收（N1：SDK stdio，默认批次=6）')
-  const n1 = spawnSync(nodeBin, [join(REPO, 'tools/default-extract-smoke.mjs'), '--plugin', tarballPath, '--report', join(tmp, 'n1-report.json')], {
-    stdio: 'inherit',
-    env,
-    cwd: REPO,
-  })
-  if (n1.status !== 0) fail(`N1 默认提炼长驻验收失败（退出码 ${String(n1.status)}）`)
-}
-
 // 产物校验和必须落盘可查:发布物与校验和只写 bench-results/artifacts/SHA256SUMS。
 // 该文件是受控的已发布事实：默认只读比对同名行，绝不覆盖既有登记；
 // 只有显式 `--update-sums`（登记新发布物或人工确认更新）才写回。
@@ -145,8 +131,6 @@ const report = {
   node: process.version,
   platform: process.platform,
   upgrade: true,
-  defaultSmoke: !skipDefaultSmoke,
-  defaultExtract: !skipDefaultSmoke,
 }
 writeFileSync(join(tmp, 'release-matrix.json'), `${JSON.stringify(report, null, 2)}\n`, 'utf8')
 console.log(`\n${JSON.stringify(report, null, 2)}`)

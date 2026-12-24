@@ -19,11 +19,9 @@ import { createPersonaHandlers } from '../lib/api/persona.js'
 import { createEmbedRouter } from '../lib/embed-route.js'
 import { createFeedback } from '../lib/feedback.js'
 import { createInjectionLog } from '../lib/injectionlog.js'
-import { createSearch } from '../lib/search.js'
 import { registerRules } from '../lib/sections.js'
 import { createUsage } from '../lib/usage.js'
-import { expireRules } from '../lib/curate-rule.js'
-import { memoryTable, testConfig, withVectors } from './helpers.mjs'
+import { createTestSearch as createSearch, memoryTable, testConfig, withVectors } from './helpers.mjs'
 
 const logger = { info: () => {} }
 
@@ -111,6 +109,8 @@ function auditSpy() {
 function makeStore({ memories, hotbuffer, usage } = {}) {
   const store = {
     memories: memoryTable(),
+    notes: memoryTable(),
+    captures: memoryTable(),
     hotbuffer: memoryTable(),
     outbox: memoryTable(),
     audit: memoryTable(),
@@ -127,18 +127,25 @@ async function seedMemories(store, records) {
 
 // ── API-01 overview:工作台只读聚合 ────────────────────────────────────────────
 
-test('overview 工作台字段:memoryStats 只数 event/pending(排 hidden),decisions 只列 staged 候选与提议,recentLearned 最新 5 条', async () => {
+test('overview 工作台字段:notes 只数主题笔记(排 hidden),decisions 只列 staged 律法候选与 SOUL 提议,recentNotes 为最近更新的笔记', async () => {
   const store = makeStore()
   const long = '新'.repeat(200)
+  const note = (id, over = {}) => ({
+    id, kind: 'note', title: '标题 ' + id, content: '正文 ' + id,
+    scope: 'workspace', status: 'active', hidden: false, workspaceId: 'ws-a', workspaceLabel: 'A',
+    createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z', ...over,
+  })
+  for (const record of [
+    note('n_ev_active', { content: long, updatedAt: '2026-12-05T00:00:00.000Z', workspaceLabel: 'A' }),
+    note('n_ev_archived', { updatedAt: '2026-12-07T00:00:00.000Z', status: 'archived' }),
+    note('n_ev_hidden', { updatedAt: '2026-12-20T00:00:00.000Z', hidden: true }),
+    note('n_pe_global', { updatedAt: '2026-12-08T00:00:00.000Z', scope: 'global', workspaceId: '', workspaceLabel: '', content: '全局笔记' }),
+    note('n_old', { updatedAt: '2026-12-01T00:00:00.000Z', content: '最旧' }),
+    note('n_mid', { updatedAt: '2026-12-03T00:00:00.000Z', content: '中间' }),
+    note('n_mid2', { updatedAt: '2026-12-04T00:00:00.000Z', content: '中间二' }),
+    note('n_mid3', { updatedAt: '2026-12-02T00:00:00.000Z', content: '中间三' }),
+  ]) await store.notes.put(record.id, record)
   await seedMemories(store, [
-    mem('ev_active', { createdAt: '2026-12-05T00:00:00.000Z', content: long, workspaceLabel: 'A' }),
-    mem('ev_archived', { createdAt: '2026-12-07T00:00:00.000Z', status: 'archived' }),
-    mem('ev_hidden', { createdAt: '2026-12-20T00:00:00.000Z', status: 'active', hidden: true }),
-    mem('pe_staged', { createdAt: '2026-12-08T00:00:00.000Z', kind: 'pending', status: 'staged', workspaceLabel: '', workspaceId: 'ws-b', content: '未决事项' }),
-    mem('ev_old', { createdAt: '2026-12-01T00:00:00.000Z', content: '最旧' }),
-    mem('ev_mid', { createdAt: '2026-12-03T00:00:00.000Z', content: '中间' }),
-    mem('ev_mid2', { createdAt: '2026-12-04T00:00:00.000Z', content: '中间二' }),
-    mem('ev_mid3', { createdAt: '2026-12-02T00:00:00.000Z', content: '中间三' }),
     mem('rule_s4', { kind: 'rule', status: 'staged', createdAt: '2026-12-04T00:00:00.000Z', content: '候选四', workspaceLabel: '规则区' }),
     mem('rule_s3', { kind: 'rule', status: 'staged', createdAt: '2026-12-03T00:00:00.000Z', content: '候选三' }),
     mem('rule_s2', { kind: 'rule', status: 'staged', createdAt: '2026-12-02T00:00:00.000Z', content: '候选二' }),
@@ -155,34 +162,34 @@ test('overview 工作台字段:memoryStats 只数 event/pending(排 hidden),deci
   const observe = createObserveHandlers({ cfg, store, logger })
   const body = await observe.overview()
   assert.equal(body.ok, true)
-  // 旧字段保留
   assert.equal(body.stats.ok, true)
-  assert.equal(body.kinds.event > 0, true)
-  assert.equal(body.injection, null, '注入日志与 usage 都未接线时旧行为仍是 null')
-
-  assert.deepEqual(body.memoryStats, { active: 5, staged: 1, archived: 1 }, '只计非 hidden 的 event/pending(5 条活跃事件 / pe_staged / ev_archived)')
-  assert.equal(body.decisions.rules.count, 4, 'count 是全部待决定候选,不受 items 预览 3 条限制')
-  assert.deepEqual(body.decisions.rules.items.map((item) => item.id), ['rule_s4', 'rule_s3', 'rule_s2'], '最近 3 条,新→旧')
+  assert.equal(body.injection, null, '注入日志与 usage 都未接线时仍是 null')
+  assert.equal('memoryStats' in body, false)
+  assert.equal('kinds' in body, false)
+  assert.equal('recentLearned' in body, false)
+  assert.equal('topics' in body, false)
+  assert.deepEqual(body.notes, {
+    total: 7, active: 6, archived: 1, hidden: 1,
+    global: { total: 1, active: 1, archived: 0 },
+    workspace: { total: 6, active: 5, archived: 1 },
+  })
+  assert.equal(body.decisions.rules.count, 4)
+  assert.deepEqual(body.decisions.rules.items.map((item) => item.id), ['rule_s4', 'rule_s3', 'rule_s2'])
   assert.deepEqual(Object.keys(body.decisions.rules.items[0]).sort(), ['content', 'createdAt', 'id', 'workspaceLabel'])
   assert.equal(body.decisions.rules.items[0].workspaceLabel, '规则区')
-  assert.equal(body.decisions.rules.items[1].content, '候选三')
   assert.equal(body.decisions.soul.count, 2)
   assert.deepEqual(body.decisions.soul.items.map((item) => item.id), ['soul_s2', 'soul_s1'])
   assert.deepEqual(Object.keys(body.decisions.soul.items[0]).sort(), ['chars', 'content', 'createdAt', 'id', 'mode', 'reason'])
-  assert.deepEqual(body.decisions.soul.items[0], {
-    id: 'soul_s2', content: '先验证再断言', mode: 'append', reason: '', chars: 6, createdAt: '2026-12-02T00:00:00.000Z',
-  })
   assert.equal(body.decisions.soul.items[1].mode, 'replace')
   assert.equal(body.decisions.soul.items[1].reason, '理由一')
-
-  assert.deepEqual(body.recentLearned.map((row) => row.id), ['pe_staged', 'ev_active', 'ev_mid2', 'ev_mid', 'ev_mid3'], '只收未归档未隐藏的 event/pending,新→旧最多 5 条')
-  assert.equal(body.recentLearned.some((row) => ['ev_archived', 'ev_hidden', 'rule_s4', 'soul_s1'].includes(row.id)), false)
-  const learned = body.recentLearned.find((row) => row.id === 'ev_active')
-  assert.deepEqual(Object.keys(learned).sort(), ['createdAt', 'excerpt', 'id', 'kind', 'status', 'workspaceLabel'])
-  assert.equal(learned.excerpt.startsWith('新'.repeat(160)), true, '摘要保留前 160 字符并附截断标记,不把长正文整段下发')
-  assert.equal(learned.excerpt.length < long.length, true)
-  assert.equal(learned.workspaceLabel, 'A')
-  assert.equal(body.recentLearned.find((row) => row.id === 'pe_staged').workspaceLabel, 'ws-b', '缺 workspaceLabel 时退回 workspaceId')
+  assert.deepEqual(body.recentNotes.map((row) => row.id), ['n_pe_global', 'n_ev_archived', 'n_ev_active', 'n_mid2', 'n_mid'], '最近更新的未隐藏主题笔记,新→旧最多 5 条')
+  assert.equal(body.recentNotes.some((row) => ['n_ev_hidden', 'rule_s4', 'soul_s1'].includes(row.id)), false)
+  const recent = body.recentNotes.find((row) => row.id === 'n_ev_active')
+  assert.deepEqual(Object.keys(recent).sort(), ['excerpt', 'id', 'scope', 'status', 'title', 'updatedAt', 'workspaceLabel'])
+  assert.equal(recent.excerpt.startsWith('新'.repeat(160)), true)
+  assert.equal(recent.excerpt.length < long.length, true)
+  assert.equal(recent.workspaceLabel, 'A')
+  assert.equal(body.recentNotes.find((row) => row.id === 'n_pe_global').scope, 'global')
 })
 
 test('overview 工作台字段:空库给真实零值/空清单,不伪造预览', async () => {
@@ -190,12 +197,14 @@ test('overview 工作台字段:空库给真实零值/空清单,不伪造预览',
   const observe = createObserveHandlers({ cfg: testConfig(undefined), store, logger })
   const body = await observe.overview()
   assert.equal(body.ok, true)
-  assert.deepEqual(body.memoryStats, { active: 0, staged: 0, archived: 0 })
+  assert.equal(body.notes.total, 0)
+  assert.equal(body.notes.active, 0)
+  assert.equal(body.notes.archived, 0)
   assert.deepEqual(body.decisions, {
     rules: { count: 0, items: [] },
     soul: { count: 0, items: [] },
   })
-  assert.deepEqual(body.recentLearned, [])
+  assert.deepEqual(body.recentNotes, [])
 })
 
 // ── API-06 统一注入记录:持久化优先 + 进程内合并 ────────────────────────────────
@@ -203,10 +212,9 @@ test('overview 工作台字段:空库给真实零值/空清单,不伪造预览',
 test('overview.injection.recent / injections 统一形状:持久化历史不丢、进程内行合并去重、hidden 不泄露、verdict 取 feedback', async () => {
   const store = makeStore()
   const visibleContent = '可见记忆的正文,用于注入摘要'
-  await seedMemories(store, [
-    mem('m_visible', { content: visibleContent }),
-    mem('m_hidden', { content: '绝密隐藏正文-不得回显', hidden: true, status: 'archived' }),
-  ])
+  // 注入遥测按 id 回查现行主题笔记摘要(退役事件/未决不再回查,另有专门回归)。
+  await store.notes.put('m_visible', { id: 'm_visible', kind: 'note', title: '可见笔记', content: visibleContent, scope: 'workspace', status: 'active', hidden: false, workspaceId: 'ws-a' })
+  await store.notes.put('m_hidden', { id: 'm_hidden', kind: 'note', title: '隐藏笔记', content: '绝密隐藏正文-不得回显', scope: 'workspace', status: 'archived', hidden: true, workspaceId: 'ws-a' })
   const injectionLog = createInjectionLog({ max: 3 }) // 环形缓冲很小:最新的进程内行会把旧行挤出内存
   const T_NEW = '2026-12-10T12:00:00.000Z'
   const T_ENV = '2026-12-10T11:00:00.000Z'
@@ -351,7 +359,7 @@ test('overview.injection.recent / injections 统一形状:持久化历史不丢�
 
 test('统一注入记录:injectionLog 未接线但 usage 有持久化明细时仍可读(跨重启仅剩盘上数据)', async () => {
   const store = makeStore()
-  await seedMemories(store, [mem('m_1', { content: '盘上仍在的记忆' })])
+  await store.notes.put('m_1', { id: 'm_1', kind: 'note', title: '盘上仍在的笔记', content: '盘上仍在的记忆', scope: 'workspace', status: 'active', hidden: false, workspaceId: 'ws-a' })
   const usage = {
     snapshot: ({ recent = 20 } = {}) => ({
       available: true,
@@ -386,10 +394,8 @@ test('真实 usage + injectionLog:重启后持久化注入行仍可渲染,有新
   const fixedNow = () => NOW
   const store = makeStore({ usage: { days: memoryTable(), recent: memoryTable() } })
   store.usagePersisted = true
-  await seedMemories(store, [
-    mem('mem_visible', { content: '真实链路:这条注入摘要跨重启仍可读' }),
-    mem('mem_hidden', { content: '真实链路:隐藏后不得回显', hidden: true }),
-  ])
+  await store.notes.put('mem_visible', { id: 'mem_visible', kind: 'note', title: '现行可见笔记', content: '真实链路:这条注入摘要跨重启仍可读', scope: 'workspace', status: 'active', hidden: false, workspaceId: 'ws-a' })
+  await store.notes.put('mem_hidden', { id: 'mem_hidden', kind: 'note', title: '隐藏笔记', content: '真实链路:隐藏后不得回显', scope: 'workspace', status: 'archived', hidden: true, workspaceId: 'ws-a' })
   const cfg = testConfig(undefined)
   const T_OLD = '2026-12-10T10:00:00.000Z'
   const T_INJECT = '2026-12-10T11:00:00.000Z'
@@ -588,102 +594,121 @@ function mountMemories(cfg, records, store = makeStore(), spy = null) {
   return { handlers, store, seed: () => seedMemories(store, records) }
 }
 
-test('list scope=memory:先过滤 event/pending 再 facets/total/分页;不传 scope 保持旧行为(含 rule/soul)', async () => {
-  const { handlers, seed } = mountMemories(testConfig(undefined), [
-    mem('ev_active', { createdAt: '2026-12-05T00:00:00.000Z', topic: 'alpha' }),
-    mem('pe_staged', { kind: 'pending', status: 'staged', createdAt: '2026-12-06T00:00:00.000Z', topic: 'alpha' }),
-    mem('pe_archived', { kind: 'pending', status: 'archived', createdAt: '2026-12-07T00:00:00.000Z', topic: 'alpha' }),
-    mem('ev_a2', { createdAt: '2026-12-08T00:00:00.000Z', topic: 'alpha2' }),
-    mem('ev_ws_b', { createdAt: '2026-12-09T00:00:00.000Z', topic: 'alpha', workspaceId: 'ws-b', workspaceLabel: 'B' }),
-    mem('ev_no_topic', { createdAt: '2026-12-04T00:00:00.000Z', content: '无主题' }),
-    mem('ev_hidden', { createdAt: '2026-12-10T00:00:00.000Z', hidden: true, status: 'archived', topic: 'alpha' }),
+test('list scope=memory:只列工作区主题笔记并算 facets/total/分页;历史事件/未决与 rule/soul 不进 memory 范围', async () => {
+  const { handlers, store, seed } = mountMemories(testConfig(undefined), [
+    // 历史行即使仍在旧表里也不能被列出。
+    mem('legacy_event', { createdAt: '2026-12-05T00:00:00.000Z', topic: 'alpha', content: '旧事件正文' }),
+    mem('legacy_pending', { kind: 'pending', status: 'staged', createdAt: '2026-12-06T00:00:00.000Z', topic: 'alpha', content: '旧未决正文' }),
     mem('rule_alpha', { kind: 'rule', status: 'staged', createdAt: '2026-12-11T00:00:00.000Z', topic: 'alpha', content: '规则' }),
     mem('soul_alpha', { kind: 'soul', entity: 'soul', status: 'staged', createdAt: '2026-12-12T00:00:00.000Z', topic: 'alpha', content: 'SOUL' }),
   ])
+  const note = (id, over = {}) => ({
+    id, kind: 'note', title: '标题 ' + id, content: '正文 ' + id, scope: 'workspace', status: 'active', hidden: false,
+    workspaceId: 'ws-a', workspaceLabel: 'A', createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z', ...over,
+  })
+  for (const n of [
+    note('ev_active', { updatedAt: '2026-12-05T00:00:00.000Z', topic: 'alpha' }),
+    note('pe_staged', { updatedAt: '2026-12-06T00:00:00.000Z', topic: 'alpha' }),
+    note('pe_archived', { status: 'archived', updatedAt: '2026-12-07T00:00:00.000Z', topic: 'alpha' }),
+    note('ev_a2', { updatedAt: '2026-12-08T00:00:00.000Z', topic: 'alpha2' }),
+    note('ev_ws_b', { updatedAt: '2026-12-09T00:00:00.000Z', topic: 'alpha', workspaceId: 'ws-b', workspaceLabel: 'B' }),
+    note('ev_no_topic', { updatedAt: '2026-12-04T00:00:00.000Z', content: '无主题' }),
+    note('ev_hidden', { updatedAt: '2026-12-10T00:00:00.000Z', hidden: true, status: 'archived', topic: 'alpha', content: '隐藏笔记正文' }),
+    note('global_note', { scope: 'global', workspaceId: '', workspaceLabel: '', topic: 'alpha', content: '全局笔记' }),
+  ]) await store.notes.put(n.id, n)
   await seed()
 
-  const legacy = handlers.list({ limit: 50 })
-  assert.equal(legacy.ok, true)
-  assert.equal(legacy.total, 8, '不传 scope:旧行为仍返回全部可见记录,含 rule/soul')
-  assert.equal(legacy.rows.some((row) => row.id === 'rule_alpha'), true)
-  assert.equal(legacy.rows.some((row) => row.id === 'soul_alpha'), true)
-  assert.equal(Object.hasOwn(legacy, 'ruleBudget'), false, '非律法查询不附带无意义的预算')
-  assert.equal(legacy.rows.some((row) => Object.hasOwn(row, 'resident')), false)
+  const all = handlers.list({ limit: 50 })
+  assert.equal(all.ok, true)
+  assert.equal(all.total, 8, '不传 scope 时只返回现行控制记录(rule/soul 2)与工作区主题笔记(6);旧事件/未决和全局笔记不出现')
+  assert.equal(all.rows.some((row) => row.id === 'rule_alpha'), true)
+  assert.equal(all.rows.some((row) => row.id === 'soul_alpha'), true)
+  assert.equal(all.rows.some((row) => ['legacy_event', 'legacy_pending'].includes(row.id)), false)
+  assert.equal(Object.hasOwn(all, 'ruleBudget'), false)
+  assert.equal(all.rows.some((row) => Object.hasOwn(row, 'resident')), false)
 
   const memory = handlers.list({ scope: 'memory', limit: 50 })
   assert.equal(memory.ok, true)
   assert.equal(memory.total, 6)
   assert.deepEqual(memory.rows.map((row) => row.id).sort(), ['ev_a2', 'ev_active', 'ev_no_topic', 'ev_ws_b', 'pe_archived', 'pe_staged'])
-  assert.equal(memory.rows.every((row) => row.kind === 'event' || row.kind === 'pending'), true, '永不混入 rule/soul')
-  assert.deepEqual(memory.facets.status, { active: 4, staged: 1, archived: 1 }, 'facets 只统计 event/pending')
-  assert.deepEqual(memory.facets.kinds, { event: 4, pending: 2, rule: 0, soul: 0 }, '类型分面 rule/soul 为零')
+  assert.equal(memory.rows.every((row) => row.kind === 'note'), true, '永不混入 rule/soul/旧记录')
+  assert.deepEqual(memory.facets.status, { active: 5, staged: 0, archived: 1 })
+  assert.deepEqual(memory.facets.kinds, { rule: 0, soul: 0, note: 6 })
   assert.deepEqual(memory.facets.workspaces.map((row) => [row.id, row.count]), [['ws-a', 5], ['ws-b', 1]])
   assert.equal(Object.hasOwn(memory, 'ruleBudget'), false)
   assert.equal(memory.rows.some((row) => Object.hasOwn(row, 'resident')), false)
 
   const paged = handlers.list({ scope: 'memory', limit: 2, offset: 1 })
-  assert.equal(paged.total, 6, 'total 是过滤后全量,不是当前页长度')
+  assert.equal(paged.total, 6)
   assert.equal(paged.rows.length, 2)
-  assert.deepEqual(paged.rows.map((row) => row.id), ['ev_a2', 'pe_archived'], '分页作用于范围过滤后的排序结果')
+  assert.deepEqual(paged.rows.map((row) => row.id), ['ev_a2', 'pe_archived'], '按 updatedAt 倒序后分页')
 
   const stagedOnly = handlers.list({ scope: 'memory', status: 'staged' })
-  assert.deepEqual(stagedOnly.rows.map((row) => row.id), ['pe_staged'])
-  assert.deepEqual(stagedOnly.facets.status, { active: 4, staged: 1, archived: 1 }, '状态筛选不清空其它状态分面')
-  const pendingOnly = handlers.list({ scope: 'memory', kind: 'pending' })
-  assert.deepEqual(pendingOnly.rows.map((row) => row.id), ['pe_archived', 'pe_staged'])
-  assert.equal(pendingOnly.facets.kinds.event, 4, '类型筛选不改变 facets')
+  assert.deepEqual(stagedOnly.rows, [])
+  assert.deepEqual(stagedOnly.facets.status, { active: 5, staged: 0, archived: 1 }, '状态筛选不清空其它状态分面')
+  const archivedOnly = handlers.list({ scope: 'memory', kind: 'note', status: 'archived' })
+  assert.deepEqual(archivedOnly.rows.map((row) => row.id), ['pe_archived'])
+  const legacyKind = handlers.list({ scope: 'memory', kind: 'event' })
+  assert.equal(legacyKind.ok, true)
+  assert.equal(legacyKind.total, 0, '旧 event/pending kind 查询不返回任何行')
   const contradictory = handlers.list({ scope: 'memory', kind: 'rule' })
   assert.equal(contradictory.ok, true)
   assert.equal(contradictory.total, 0, 'memory 范围里 rule 永远为空')
   assert.deepEqual(contradictory.rows, [])
+  // hidden 笔记也不出现在 facets/其他筛选里。
+  assert.equal(memory.rows.some((row) => row.id === 'ev_hidden'), false)
 })
 
-test('list topic:精确匹配(非子串/非包含),先于 facets/total/分页,可与状态/类型/工作区/关键词组合', async () => {
-  const { handlers, seed } = mountMemories(testConfig(undefined), [
-    mem('ev_a_active', { createdAt: '2026-12-05T00:00:00.000Z', topic: 'alpha', content: 'pnpm 部署手册' }),
-    mem('pe_a_staged', { kind: 'pending', status: 'staged', createdAt: '2026-12-06T00:00:00.000Z', topic: 'alpha', content: 'pnpm 待确认' }),
-    mem('pe_a_archived', { kind: 'pending', status: 'archived', createdAt: '2026-12-07T00:00:00.000Z', topic: 'alpha', content: 'pnpm 已归档' }),
-    mem('ev_a2_active', { createdAt: '2026-12-08T00:00:00.000Z', topic: 'alpha2', content: 'pnpm 不应被 alpha 命中' }),
-    mem('ev_b_active', { createdAt: '2026-12-09T00:00:00.000Z', topic: 'alpha', workspaceId: 'ws-b', workspaceLabel: 'B', content: 'beta 另一区' }),
-    mem('ev_no_topic', { createdAt: '2026-12-04T00:00:00.000Z', content: '无主题' }),
-    mem('ev_hidden', { createdAt: '2026-12-10T00:00:00.000Z', topic: 'alpha', hidden: true, status: 'archived', content: '隐藏' }),
+test('list topic:主题笔记精确匹配(非子串/非包含),先于 facets/total/分页,可与状态/类型/工作区/关键词组合', async () => {
+  const { handlers, store, seed } = mountMemories(testConfig(undefined), [
+    mem('legacy_event', { kind: 'event', topic: 'alpha', content: 'pnpm 旧事件' }),
     mem('rule_alpha', { kind: 'rule', status: 'staged', createdAt: '2026-12-11T00:00:00.000Z', topic: 'alpha', content: '规则' }),
     mem('soul_alpha', { kind: 'soul', entity: 'soul', status: 'staged', createdAt: '2026-12-12T00:00:00.000Z', topic: 'alpha', content: 'SOUL' }),
   ])
+  const note = (id, over = {}) => ({
+    id, kind: 'note', title: '标题 ' + id, content: '正文 ' + id, scope: 'workspace', status: 'active', hidden: false,
+    workspaceId: 'ws-a', workspaceLabel: 'A', createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z', ...over,
+  })
+  for (const n of [
+    note('n_a_active', { updatedAt: '2026-12-05T00:00:00.000Z', topic: 'alpha', content: 'pnpm 部署手册' }),
+    note('n_a_staged', { updatedAt: '2026-12-06T00:00:00.000Z', topic: 'alpha', content: 'pnpm 待确认' }),
+    note('n_a_archived', { status: 'archived', updatedAt: '2026-12-07T00:00:00.000Z', topic: 'alpha', content: 'pnpm 已归档' }),
+    note('n_a2_active', { updatedAt: '2026-12-08T00:00:00.000Z', topic: 'alpha2', content: 'pnpm 不应被 alpha 命中' }),
+    note('n_b_active', { updatedAt: '2026-12-09T00:00:00.000Z', topic: 'alpha', workspaceId: 'ws-b', workspaceLabel: 'B', content: 'beta 另一区' }),
+    note('n_no_topic', { updatedAt: '2026-12-04T00:00:00.000Z', content: '无主题' }),
+    note('n_hidden', { updatedAt: '2026-12-10T00:00:00.000Z', topic: 'alpha', hidden: true, status: 'archived', content: '隐藏' }),
+  ]) await store.notes.put(n.id, n)
   await seed()
 
   const topicPage = handlers.list({ scope: 'memory', topic: 'alpha', limit: 2 })
-  // alpha 的 event/pending:ev_a_active / pe_a_staged / pe_a_archived / ev_ws_b 共 4 条;alpha2 不命中。
   assert.equal(topicPage.total, 4, 'total 是该主题全部记录数,不是当前页里的命中数')
-  assert.deepEqual(topicPage.rows.map((row) => row.id), ['ev_b_active', 'pe_a_archived'], '按 createdAt 倒序后的第一页')
-  assert.deepEqual(topicPage.facets.status, { active: 2, staged: 1, archived: 1 }, 'facets 只统计该主题、该 scope 的记录')
-  assert.deepEqual(topicPage.facets.kinds, { event: 2, pending: 2, rule: 0, soul: 0 })
+  assert.deepEqual(topicPage.rows.map((row) => row.id), ['n_b_active', 'n_a_archived'], '按 updatedAt 倒序后的第一页')
+  assert.deepEqual(topicPage.facets.status, { active: 3, staged: 0, archived: 1 })
+  assert.deepEqual(topicPage.facets.kinds, { rule: 0, soul: 0, note: 4 })
   assert.deepEqual(topicPage.facets.workspaces.map((row) => [row.id, row.count]), [['ws-a', 3], ['ws-b', 1]])
 
   const secondPage = handlers.list({ scope: 'memory', topic: 'alpha', limit: 2, offset: 2 })
-  assert.deepEqual(secondPage.rows.map((row) => row.id), ['pe_a_staged', 'ev_a_active'])
+  assert.deepEqual(secondPage.rows.map((row) => row.id), ['n_a_staged', 'n_a_active'])
   const exact = handlers.list({ scope: 'memory', topic: 'alpha2' })
-  assert.deepEqual(exact.rows.map((row) => row.id), ['ev_a2_active'], 'topic 精确匹配:alpha 不命中 alpha2')
+  assert.deepEqual(exact.rows.map((row) => row.id), ['n_a2_active'], 'topic 精确匹配:alpha 不命中 alpha2')
   assert.equal(exact.total, 1)
   const topicAndStatus = handlers.list({ scope: 'memory', topic: 'alpha', status: 'active' })
-  assert.deepEqual(topicAndStatus.rows.map((row) => row.id), ['ev_b_active', 'ev_a_active'])
-  assert.deepEqual(topicAndStatus.facets.status, { active: 2, staged: 1, archived: 1 }, '状态筛选仍在 facets 之后')
+  assert.deepEqual(topicAndStatus.rows.map((row) => row.id), ['n_b_active', 'n_a_staged', 'n_a_active'])
+  assert.deepEqual(topicAndStatus.facets.status, { active: 3, staged: 0, archived: 1 }, '状态筛选仍在 facets 之后')
 
   const combo = handlers.list({
-    scope: 'memory', topic: 'alpha', workspaceId: 'ws-a', status: 'active', kind: 'event', query: 'pnpm 部署', limit: 1,
+    scope: 'memory', topic: 'alpha', workspaceId: 'ws-a', status: 'active', kind: 'note', query: 'pnpm 部署', limit: 1,
   })
   assert.equal(combo.ok, true)
   assert.equal(combo.total, 1)
-  assert.deepEqual(combo.rows.map((row) => row.id), ['ev_a_active'], 'topic 与既有 workspace/status/kind/query 可组合')
+  assert.deepEqual(combo.rows.map((row) => row.id), ['n_a_active'])
   assert.equal(handlers.list({ scope: 'memory', topic: '' }).total, 6, '空 topic 视为未筛选')
   const legacyRule = handlers.list({ topic: 'alpha', kind: 'rule' })
-  assert.deepEqual(legacyRule.rows.map((row) => row.id), ['rule_alpha'], '精确 topic 也适用于旧调用式 kind=rule')
+  assert.deepEqual(legacyRule.rows.map((row) => row.id), ['rule_alpha'], '精确 topic 也适用于 kind=rule')
 
   const badScope = handlers.list({ scope: 'soul' })
   assert.equal(badScope.ok, false)
   assert.equal(badScope.code, 'invalid-scope')
-  assert.match(badScope.error, /memory/)
-  assert.equal(handlers.list({}).total, 8, '非法 scope 被拒且不改变旧调用行为')
 })
 
 test('律法读取预算/常驻:与 registerRules 的真实渲染算法一致(新→旧、空行跳过、注入/密钥拦截、按行计费),只读无副作用', async () => {
@@ -714,7 +739,7 @@ test('律法读取预算/常驻:与 registerRules 的真实渲染算法一致(�
   const byScope = handlers.list({ scope: 'rule', limit: 200 })
   assert.equal(byScope.ok, true)
   assert.equal(byScope.total, 7, '只含可见律法:不含 hidden,也不含普通事件')
-  assert.deepEqual(byScope.ruleBudget, { limit: 14, used: 10, residentCount: 2, totalActive: 5, overflowCount: 1 })
+  assert.deepEqual(byScope.ruleBudget, { enabled: true, limit: 14, used: 10, residentCount: 2, totalActive: 5, overflowCount: 1 })
   const residentMap = Object.fromEntries(byScope.rows.map((row) => [row.id, row.resident]))
   assert.equal(residentMap.r3, true, '最新的先占预算')
   assert.equal(residentMap.r2, true)
@@ -759,7 +784,7 @@ test('律法读取预算/常驻:与 registerRules 的真实渲染算法一致(�
   assert.deepEqual(byKind.rows.map((row) => [row.id, row.resident]), byScope.rows.map((row) => [row.id, row.resident]))
   const memory = handlers.list({ scope: 'memory', limit: 200 })
   assert.equal('ruleBudget' in memory, false)
-  assert.equal(Object.hasOwn(memory.rows[0], 'resident'), false)
+  assert.equal(memory.rows.every((row) => !Object.hasOwn(row, 'resident')), true)
   assert.equal('ruleBudget' in handlers.list({ limit: 200 }), false)
   const paged = handlers.list({ scope: 'rule', limit: 1 })
   assert.equal(paged.rows.length, 1, '预算与 resident 计算不被分页截断影响')
@@ -823,11 +848,14 @@ function memorySearchEnv({ records, hotEntries = [], embedder, cfgPatch = {} }) 
   return { handlers, search, cfg }
 }
 
-test('search scope=memory:语义命中只留 event/pending(排 hb_ 热缓冲/rule/soul),不传 scope 旧行为仍含 L0', async () => {
+test('search scope=memory:只留工作区生效主题笔记(排归档/全局/热缓冲/rule/soul与历史事件/未决),不传 scope 含主题笔记和 L0', async () => {
   const records = [
-    vectorRecord('m_event', { content: '部署口令 手册', createdAt: '2026-12-01T00:00:00.000Z' }, 'local-test'),
-    vectorRecord('m_pending', { kind: 'pending', status: 'staged', content: '部署口令 待定', createdAt: '2026-12-02T00:00:00.000Z' }, 'local-test'),
-    vectorRecord('m_archived', { kind: 'event', status: 'archived', content: '部署口令 旧档', createdAt: '2026-12-03T00:00:00.000Z' }, 'local-test'),
+    vectorRecord('m_event', { content: '部署口令 历史事件', createdAt: '2026-12-01T00:00:00.000Z' }, 'local-test'),
+    vectorRecord('m_pending', { kind: 'pending', status: 'staged', content: '部署口令 历史未决', createdAt: '2026-12-02T00:00:00.000Z' }, 'local-test'),
+    vectorRecord('m_active', { kind: 'note', scope: 'workspace', status: 'active', title: '部署手册', content: '部署口令 手册', createdAt: '2026-12-01T00:00:00.000Z' }, 'local-test'),
+    vectorRecord('m_global', { kind: 'note', scope: 'global', status: 'active', title: '全局偏好', content: '部署口令 全局', createdAt: '2026-12-01T00:00:00.000Z' }, 'local-test'),
+    vectorRecord('m_archived', { kind: 'note', scope: 'workspace', status: 'archived', content: '部署口令 旧档', createdAt: '2026-12-03T00:00:00.000Z' }, 'local-test'),
+    vectorRecord('m_hidden', { kind: 'note', scope: 'workspace', status: 'active', hidden: true, content: '部署口令 隐藏', createdAt: '2026-12-04T00:00:00.000Z' }, 'local-test'),
     vectorRecord('m_rule', { kind: 'rule', status: 'active', content: '部署口令 规则' }, 'local-test'),
     vectorRecord('m_soul', { kind: 'soul', entity: 'soul', status: 'staged', content: '部署口令 SOUL' }, 'local-test'),
   ]
@@ -843,14 +871,15 @@ test('search scope=memory:语义命中只留 event/pending(排 hb_ 热缓冲/rul
   assert.equal(legacy.ok, true)
   assert.equal(legacy.matchedBy, 'semantic')
   assert.equal(legacy.rows.some((row) => row.id === 'hb_hot'), true, '旧调用不传 scope:owner 语义仍包含未消化热缓冲')
-  assert.equal(legacy.rows.some((row) => row.id === 'm_event'), true)
-  assert.equal(legacy.rows.some((row) => ['m_rule', 'm_soul', 'hb_digested'].includes(row.id)), false, '旧行为本来就不含 rule/soul/已消化 L0')
+  assert.equal(legacy.rows.some((row) => row.id === 'm_active'), true)
+  assert.equal(legacy.rows.some((row) => row.id === 'm_global'), true)
+  assert.equal(legacy.rows.some((row) => ['m_event', 'm_pending', 'm_archived', 'm_hidden', 'm_rule', 'm_soul', 'hb_digested'].includes(row.id)), false, '退役行/归档/隐藏/rule/soul/已消化 L0 不进语料')
 
   const scoped = await handlers.searchAction({ query: '部署口令', scope: 'memory', limit: 20 })
   assert.equal(scoped.ok, true)
   assert.equal(scoped.matchedBy, 'semantic')
-  assert.deepEqual(scoped.rows.map((row) => row.id).sort(), ['m_archived', 'm_event', 'm_pending'], '只留长期记忆(含归档/暂存在 owner 视角可见)')
-  assert.equal(scoped.rows.every((row) => row.kind === 'event' || row.kind === 'pending' && !row.id.startsWith('hb_')), true)
+  assert.deepEqual(scoped.rows.map((row) => row.id), ['m_active'], '只留工作区生效主题笔记')
+  assert.equal(scoped.rows.every((row) => row.kind === 'note' && row.id !== 'm_global' && !row.id.startsWith('hb_')), true)
   assert.equal(scoped.rows.some((row) => row.id.startsWith('hb_')), false)
   assert.equal(scoped.rows.some((row) => ['m_rule', 'm_soul'].includes(row.id)), false)
 })
@@ -863,9 +892,10 @@ function hotStruct(id, patch = {}) {
   }
 }
 
-test('search scope=memory:语义命中只有 L0 时过滤为空 → 走限定范围的字面回退,只返回 event/pending', async () => {
+test('search scope=memory:语义命中只有 L0 时过滤为空 → 如实返回语义 0 命中,不再自动回退字面', async () => {
   const records = [
-    vectorRecord('m_lit', { content: 'HOTONLY 字面兜底记忆', createdAt: '2026-12-01T00:00:00.000Z' }, 'local-test', [0, 0, 1]),
+    // 没有当前模型向量 → 不进入 embedding 粗召回候选;字面查询走列表的字面筛选(list query),不冒充语义结果。
+    mem('m_lit', { kind: 'note', scope: 'workspace', status: 'active', title: '无向量笔记', content: 'HOTONLY 字面兜底笔记', createdAt: '2026-12-01T00:00:00.000Z' }),
   ]
   const hotEntries = [vectorHot('hb_hot2', { content: 'HOTONLY 热缓冲正文' }, 'local-test', [1, 0, 0])]
   const local = countBackend('local-test', { vectorFor: () => [1, 0, 0] })
@@ -879,17 +909,16 @@ test('search scope=memory:语义命中只有 L0 时过滤为空 → 走限定范
 
   const scoped = await handlers.searchAction({ query: 'HOTONLY', scope: 'memory', limit: 10 })
   assert.equal(scoped.ok, true)
-  assert.equal(scoped.matchedBy, 'literal', '语义原始命中被范围过滤为空,必须继续走字面回退')
+  assert.equal(scoped.matchedBy, 'semantic', '语义路成功但范围过滤为空仍是语义 0 命中')
   assert.equal(scoped.semanticAvailable, true, '语义路本身可用')
   assert.equal(scoped.semanticBlocked, undefined)
-  assert.deepEqual(scoped.rows.map((row) => row.id), ['m_lit'], '字面回退也不得混入 hb_ 热缓冲')
-  assert.equal(scoped.rows.every((row) => row.kind === 'event' || row.kind === 'pending'), true)
+  assert.deepEqual(scoped.rows, [], '不得偷偷改跑字面把 m_lit 当成命中')
 })
 
-test('search scope=memory:隐私拦截语义保持 fail-closed(semanticBlocked 不是错误),字面结果仍只含长期记忆', async () => {
+test('search scope=memory:隐私拦截语义 fail-closed 返回明确错误且不带字面结果', async () => {
   const MARKER = 'ZQ-PRIV-MEMORY-ONLY'
   const records = [
-    vectorRecord('m_priv', { content: `隐私工作区的正文 ${MARKER}`, workspaceId: '/repo/priv/proj', workspaceLabel: 'priv' }, 'http-test'),
+    vectorRecord('m_priv', { kind: 'note', scope: 'workspace', status: 'active', title: '隐私区笔记', content: `隐私工作区的正文 ${MARKER}`, workspaceId: '/repo/priv/proj', workspaceLabel: 'priv' }, 'http-test'),
   ]
   const hotEntries = [hotStruct('hb_priv_hot', { content: `热缓冲也含 ${MARKER}` })]
   const external = countBackend('http-test')
@@ -897,20 +926,22 @@ test('search scope=memory:隐私拦截语义保持 fail-closed(semanticBlocked �
   const { handlers } = memorySearchEnv({ records, hotEntries, embedder })
 
   const body = await handlers.searchAction({ query: MARKER, scope: 'memory', limit: 10 })
-  assert.equal(body.ok, true, '请求本身成功:语义被策略挡住不是异常')
-  assert.equal(body.matchedBy, 'literal')
+  assert.equal(body.ok, false, '隐私挡住语义时明确失败,不冒充成功')
+  assert.match(body.error, /不外发/)
+  assert.match(body.error, /内置推理/)
   assert.equal(body.semanticAvailable, false)
   assert.equal(body.semanticBlocked, true, '隐私拦截标记保持')
   assert.match(body.semanticBlockedReason, /不外发/)
   assert.match(body.semanticBlockedReason, /内置推理/)
-  assert.deepEqual(body.rows.map((row) => row.id), ['m_priv'], '字面照常返回,但 scope=memory 不含热缓冲')
+  assert.equal(Object.hasOwn(body, 'rows'), false, 'fail-closed 不返回任何字面兜底行')
   assert.deepEqual(external.calls, [], '被隐私策略挡住时外部端点一次都不调')
 
-  // 旧 scope 省略仍是原行为,证明 privacy 结论没有因新 scope 被改写。
+  // 旧 scope 省略同样遵循统一机制:不自动退回字面,也不含未消化热缓冲。
   const legacy = await handlers.searchAction({ query: MARKER, limit: 10 })
-  assert.equal(legacy.ok, true)
+  assert.equal(legacy.ok, false)
   assert.equal(legacy.semanticBlocked, true)
-  assert.deepEqual(legacy.rows.map((row) => row.id).sort(), ['hb_priv_hot', 'm_priv'], '旧调用的字面结果照旧包含未消化热缓冲')
+  assert.equal(Object.hasOwn(legacy, 'rows'), false)
+  assert.deepEqual(external.calls, [], '旧调用也不得改用字面后偷看外部策略')
 
   for (const scope of ['rule', 'soul', 'memory ', 'ALL']) {
     const bad = await handlers.searchAction({ query: MARKER, scope })
@@ -932,15 +963,15 @@ test('recallPreview:透传 vectorModel/unvectored/dimMismatch/candidates/vectorH
     coldStartMinLocal: 0,
   }
   const records = [
-    vectorRecord('m_ok', { content: '部署 手册 可用向量', workspaceId: 'ws-a' }, 'local-test', [1, 0, 0]),
-    mem('m_unvect', { content: '部署 缺当前模型向量', workspaceId: 'ws-a' }),
-    vectorRecord('m_baddim', { content: '部署 旧维度向量', workspaceId: 'ws-a' }, 'local-test', [1, 0]),
+    vectorRecord('m_ok', { kind: 'note', scope: 'workspace', status: 'active', title: '部署手册', content: '部署 手册 可用向量', workspaceId: 'ws-a' }, 'local-test', [1, 0, 0]),
+    mem('m_unvect', { kind: 'note', scope: 'workspace', status: 'active', title: '缺向量', content: '部署 缺当前模型向量', workspaceId: 'ws-a' }),
+    vectorRecord('m_baddim', { kind: 'note', scope: 'workspace', status: 'active', title: '旧维度', content: '部署 旧维度向量', workspaceId: 'ws-a' }, 'local-test', [1, 0]),
   ]
   const local = countBackend('local-test', { vectorFor: () => [1, 0, 0] })
   const embedder = createEmbedRouter({ local, privateWorkspaces: ['/repo/priv'] })
   const { handlers, cfg } = memorySearchEnv({ records, embedder, cfgPatch })
   assert.equal(cfg.sessionInjectMaxChars, 3210)
-  const body = await handlers.recallPreview({ query: '部署', limit: 5 })
+  const body = await handlers.recallPreview({ query: '部署', limit: 5, workspaceId: 'ws-a' })
   assert.equal(body.ok, true, JSON.stringify(body))
   // 旧字段一个不少
   for (const key of ['query', 'workspaceId', 'vectorRan', 'coldStart', 'lanes', 'gate', 'budgets', 'hits', 'preview']) {
@@ -969,14 +1000,14 @@ test('recallPreview:透传 vectorModel/unvectored/dimMismatch/candidates/vectorH
   assert.equal(body.lanes.vector, body.hits[0].lanes.vector === true ? 1 : 0)
 })
 
-test('recallPreview:透传重排阈值拦截与实际生效闸门,不把阈值前候选数当最终命中', async () => {
+test('recallPreview:透传重排阈值拦截与唯一重排分闸门,不把阈值前候选数当最终命中', async () => {
   const cfg = testConfig({ sessionInjectMaxChars: 4321 })
   const rerank = {
-    active: true, applied: true, modelCalled: true, candidates: 5, gateSoloCos: 0.46,
+    active: true, required: true, applied: true, modelCalled: true, candidates: 5,
     injectMinRelevance: 0.001, injectTopRelevance: 0.0005, injectGatePassed: false, reason: 'inject-threshold',
   }
   const stubSearch = {
-    diagnose: async () => ({ hits: [], cos: {}, vectorIds: ['a', 'b', 'c', 'd', 'e'], poolSize: 9, gate: { enabled: true, soloCos: 0.55 }, rerank }),
+    diagnose: async () => ({ hits: [], cos: {}, vectorIds: ['a', 'b', 'c', 'd', 'e'], poolSize: 9, gate: { enabled: true, kind: 'rerank', threshold: 0.001 }, rerank }),
     upsertMemory: () => {},
   }
   const handlers = createMemoriesHandlers({
@@ -990,7 +1021,7 @@ test('recallPreview:透传重排阈值拦截与实际生效闸门,不把阈值�
   assert.equal(body.rerank.reason, 'inject-threshold')
   assert.equal(body.rerank.injectGatePassed, false)
   assert.equal(body.rerank.injectTopRelevance, 0.0005)
-  assert.deepEqual(body.gate, { enabled: true, soloCos: 0.46, source: 'rerank' })
+  assert.deepEqual(body.gate, { enabled: true, kind: 'rerank', threshold: 0.001 })
 })
 
 test('recallPreview:search.diagnose 缺诊断字段时如实给 null(不伪造成 0),旧错误/空 query 行为不变', async () => {
@@ -1026,9 +1057,9 @@ test('recallPreview:search.diagnose 缺诊断字段时如实给 null(不伪造�
   assert.equal(Object.hasOwn(unavailable, 'diagnostics'), false, '诊断不可用时保持旧错误形状')
 })
 
-// ── API-07 只读元信息:profile.maxChars、soul 截断标志/源长度 ─────────────────────
+// ── API-07 只读元信息:三层取消字数上限后不再下发 maxChars/truncated ───────────────
 
-test('profile 快照:旧字段保留并新增 maxChars=20000(含空文件/超长截断两种态)', async () => {
+test('profile 快照:空文件/普通/超旧上限都返回全文,不再有 maxChars 或 truncated', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'nm-profile-meta-'))
   const file = join(dir, 'PROFILE.md')
   const cfg = testConfig({ profileFile: file, profilePollSeconds: 5 })
@@ -1039,33 +1070,35 @@ test('profile 快照:旧字段保留并新增 maxChars=20000(含空文件/超长
     assert.equal(missing.ok, true)
     assert.equal(missing.exists, false)
     assert.equal(missing.chars, 0)
-    assert.equal(missing.maxChars, 20000, '文件不存在时快照仍带上限')
-    for (const key of ['path', 'content', 'chars', 'truncated', 'exists', 'injectionChars', 'pollSeconds']) {
+    for (const key of ['path', 'content', 'chars', 'exists', 'injectionChars', 'pollSeconds']) {
       assert.equal(Object.hasOwn(missing, key), true, `旧字段 ${key} 保留`)
     }
+    assert.equal('maxChars' in missing, false)
+    assert.equal('truncated' in missing, false)
     await writeFile(file, '画像正文\n', 'utf8')
     const saved = await handlers.profileSnapshot()
     assert.equal(saved.ok, true)
     assert.equal(saved.exists, true)
     assert.equal(saved.content, '画像正文\n')
     assert.equal(saved.chars, 5)
-    assert.equal(saved.truncated, false)
-    assert.equal(saved.maxChars, 20000)
+    assert.equal('truncated' in saved, false)
+    assert.equal('maxChars' in saved, false)
     assert.equal(saved.pollSeconds, 5)
-    // 超长只读快照:chars 仍是源长度、content 截到 20000、truncated=true、maxChars 权威。
-    await writeFile(file, '甲'.repeat(20001), 'utf8')
+    // 超旧上限只读快照:仍返回完整原文与真实长度,尾部不丢。
+    const hugeBody = '甲'.repeat(20_001) + '\n画像尾部'
+    await writeFile(file, hugeBody, 'utf8')
     const huge = await handlers.profileSnapshot()
     assert.equal(huge.ok, true)
-    assert.equal(huge.truncated, true)
-    assert.equal(huge.chars, 20001)
-    assert.equal(huge.content.length, 20000)
-    assert.equal(huge.maxChars, 20000)
+    assert.equal(huge.content, hugeBody, '快照返回全文')
+    assert.equal(huge.chars, hugeBody.length)
+    assert.equal('truncated' in huge, false)
+    assert.equal('maxChars' in huge, false)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
 })
 
-test('soul 快照:超 20 万字符预览加 truncated 与 sourceChars,chars 仍是返回预览长度;未截断时全等且旧字段保留', async () => {
+test('soul 快照:超 20 万字符也返回全文,不再有 truncated/sourceChars/maxChars', async () => {
   const cfg = testConfig({ soulMaxChars: 2000, soulEnabled: true, soulSelfEditEnabled: true, soulEditDailyBudget: 5 })
   const makeSoul = (full) => ({
     path: '/virtual/SOUL.md',
@@ -1085,13 +1118,12 @@ test('soul 快照:超 20 万字符预览加 truncated 与 sourceChars,chars 仍�
   assert.equal(full.length, 200_001)
   const snap = await mountSoul(full).soulSnapshot()
   assert.equal(snap.ok, true)
-  assert.equal(snap.truncated, true, '明确告知浏览器这只是截断预览')
-  assert.equal(snap.sourceChars, 200_001, '来源全文长度单独给出,不把预览长度冒充全文')
-  assert.equal(snap.chars, snap.content.length, '旧的 chars 字段仍等于返回的 content 长度(含截断标记)')
-  assert.notEqual(snap.chars, snap.sourceChars, '截断时两个长度不再混为同一个数')
-  assert.equal(snap.content.startsWith('人格原稿'.repeat(50_000)), true)
-  assert.match(snap.content, /预览截断:全文 200001 字符/)
-  for (const key of ['path', 'content', 'maxChars', 'enabled', 'selfEditEnabled', 'dailyUsed', 'dailyBudget', 'persisted', 'proposals', 'lastVersion', 'history']) {
+  assert.equal(snap.content, full, '页面拿到当前 SOUL 全文(含尾字符)')
+  assert.equal(snap.chars, 200_001)
+  assert.equal('truncated' in snap, false)
+  assert.equal('sourceChars' in snap, false)
+  assert.equal('maxChars' in snap, false)
+  for (const key of ['path', 'content', 'enabled', 'selfEditEnabled', 'dailyUsed', 'dailyBudget', 'persisted', 'proposals', 'lastVersion', 'history']) {
     assert.equal(Object.hasOwn(snap, key), true, `旧字段 ${key} 保留`)
   }
   assert.equal(snap.dailyUsed, 2)
@@ -1102,10 +1134,9 @@ test('soul 快照:超 20 万字符预览加 truncated 与 sourceChars,chars 仍�
   const shortSoul = '简短人格'
   const shortSnap = await mountSoul(shortSoul).soulSnapshot()
   assert.equal(shortSnap.ok, true)
-  assert.equal(shortSnap.truncated, false)
-  assert.equal(shortSnap.content, shortSoul, '未截断时正文与原来完全一致')
+  assert.equal(shortSnap.content, shortSoul, '普通长度正文与原来完全一致')
   assert.equal(shortSnap.chars, shortSoul.length)
-  assert.equal(shortSnap.sourceChars, shortSoul.length)
+  assert.equal('sourceChars' in shortSnap, false)
 })
 
 // ── API-09 语义修补:律法专用 ruleArchive/ruleRestore 与稳定错误码 ────────────────
@@ -1245,66 +1276,7 @@ test('ruleArchive / ruleRestore / ruleAdopt / ruleIgnore:状态机不绕过、�
   assert.deepEqual(codes(), ['rule-archived', 'rule-restored', 'rule-adopted', 'rule-ignored'], '只有四次成功写审计')
 })
 
-test('ruleRestore 候选计龄:老归档律法带新 lastActiveAt,staging 窗口内不被过期归档,超过窗口才按时归档', async () => {
-  const DAY = 86_400_000
-  const STAGING_DAYS = 30
-  const cfg = testConfig({ stagingAutoArchiveDays: STAGING_DAYS, curation: { idleDays: 90 } })
-  assert.equal(cfg.stagingAutoArchiveDays, STAGING_DAYS)
-  const store = makeStore()
-  const OLD_CREATED = '2025-12-01T00:00:00.000Z'
-  const OLD_LAST_ACTIVE = '2026-02-10T00:00:00.000Z'
-  await seedMemories(store, [
-    mem('rule_old_archived', {
-      kind: 'rule', status: 'archived', content: '很老但重新作为候选的规矩',
-      stagedBy: 'user', confirmedByUser: true, negativeSince: '2026-03-01T00:00:00.000Z',
-      lastActiveAt: OLD_LAST_ACTIVE, createdAt: OLD_CREATED,
-    }),
-  ])
-  const audit = auditSpy()
-  const call = mountApi({ store, cfg, audit })
-
-  const before = Date.now()
-  const restored = await call({ action: 'ruleRestore', id: 'rule_old_archived' })
-  const after = Date.now()
-  assert.equal(restored.ok, true, JSON.stringify(restored))
-  assert.equal(restored.row.status, 'staged')
-  const restoredStored = store.memories.get('rule_old_archived')
-  assert.equal(restoredStored.status, 'staged')
-  assert.equal(restoredStored.stagedBy, 'model')
-  assert.equal('confirmedByUser' in restoredStored, false, '旧确认必须清掉')
-  assert.equal('negativeSince' in restoredStored, false, '旧负分计时必须清掉')
-  assert.equal(restoredStored.createdAt, OLD_CREATED, '原 createdAt 仍是旧值(不能靠改出生时间解决)')
-  const freshMs = Date.parse(restoredStored.lastActiveAt)
-  assert.equal(Number.isFinite(freshMs), true, '恢复必须写入新的可解析 lastActiveAt')
-  assert.equal(freshMs >= before && freshMs <= after, true, 'lastActiveAt 是本次恢复的当前时刻')
-  assert.notEqual(restoredStored.lastActiveAt, OLD_LAST_ACTIVE)
-  // 反证夹具:旧的 createdAt / 旧 lastActiveAt 都早已超过 30 天窗口。
-  assert.equal((freshMs - Date.parse(OLD_CREATED)) >= STAGING_DAYS * DAY, true)
-  assert.equal((freshMs - Date.parse(OLD_LAST_ACTIVE)) >= STAGING_DAYS * DAY, true)
-
-  // 窗口内任意时刻(刚恢复、第 29 天 etc.)都不能因旧 createdAt 立刻归档。
-  const inWindow = await expireRules({
-    store, cfg, audit: { write: async (kind, detail) => { audit.writes.push({ kind, detail }) } },
-    nowMs: freshMs + STAGING_DAYS * DAY - 1,
-  })
-  assert.deepEqual(inWindow, { archived: 0 }, 'staging 窗口内不归档')
-  assert.equal(store.memories.get('rule_old_archived').status, 'staged', '仍是待确认候选')
-  assert.equal(audit.writes.some((row) => row.kind === 'auto-archive'), false, '不写自动归档审计')
-  assert.deepEqual(audit.writes.map((row) => row.kind), ['rule-restored'], '只有恢复动作留下的审计')
-
-  // 跨过窗口边界后仍按时自动归档,不是永久免疫。
-  const expired = await expireRules({
-    store, cfg, audit: { write: async (kind, detail) => { audit.writes.push({ kind, detail }) } },
-    nowMs: freshMs + STAGING_DAYS * DAY + 1,
-  })
-  assert.deepEqual(expired, { archived: 1 }, '超过 stagingAutoArchiveDays 仍会被归档')
-  assert.equal(store.memories.get('rule_old_archived').status, 'archived')
-  const autoArchive = audit.writes.find((row) => row.kind === 'auto-archive')
-  assert.match(autoArchive.detail, /rule_old_archived\(rule-staged-expired\)/, '归档原因仍是 rule-staged-expired')
-  assert.equal(store.memories.get('rule_old_archived').content, '很老但重新作为候选的规矩', '归档不删数据')
-})
-
-test('通用 API 通道隔离:archive/restore/hide/sensitive 与 confirm/reject 对 rule/SOUL 一律拒绝且不触碰 ops、记录或审计;SOUL 专用忽略仍可用', async () => {
+test('通用 API 通道隔离:archive/restore/hide 对 rule/SOUL 一律拒绝且不触碰 ops/记录/审计;旧 confirm/reject/sensitive 已下线;SOUL 专用忽略仍可用', async () => {
   const store = makeStore()
   await seedMemories(store, [
     mem('rule_s', { kind: 'rule', status: 'staged', content: '规则候选' }),
@@ -1320,7 +1292,6 @@ test('通用 API 通道隔离:archive/restore/hide/sensitive 与 confirm/reject 
   const ops = {
     archive: async (id) => { opsCalls.push(['archive', id]); return { ok: true, record: { ...store.memories.get(id), status: 'archived' } } },
     restore: async (id) => { opsCalls.push(['restore', id]); return { ok: true, record: { ...store.memories.get(id), status: 'active' } } },
-    setSensitive: async (id, value) => { opsCalls.push(['sensitive', id, value]); return { ok: true, record: { ...store.memories.get(id), sensitive: value } } },
     hardForget: async (id) => { opsCalls.push(['hide', id]); return { ok: true, record: { ...store.memories.get(id), hidden: true, status: 'archived' } } },
   }
   const audit = auditSpy()
@@ -1331,12 +1302,10 @@ test('通用 API 通道隔离:archive/restore/hide/sensitive 与 confirm/reject 
   const ruleIds = ['rule_s', 'rule_a', 'rule_ar']
   const soulIds = ['soul_s', 'soul_ar', 'soul_legacy', 'soul_kind_only']
 
-  // 通用管理动作:四种动作 × 两类专用记录全部拒绝,绝不进入 ops。
+  // 通用管理动作:三种现行动作 × 两类专用记录全部拒绝,绝不进入 ops。
   const genericActions = [
     ['archive', {}],
     ['restore', {}],
-    ['sensitive', { sensitive: true }],
-    ['sensitive', { sensitive: false }],
     ['hide', {}],
   ]
   for (const [action, extra] of genericActions) {
@@ -1354,28 +1323,18 @@ test('通用 API 通道隔离:archive/restore/hide/sensitive 与 confirm/reject 
     }
   }
 
-  // 暂存确认/拒绝:对 rule/SOUL 无论状态都指向专用通道(旧 error 文案保留),普通非暂存记忆仍是 not-staged。
-  for (const action of ['confirm', 'reject']) {
-    for (const id of ruleIds) {
-      const res = await call({ action, id })
-      assert.equal(res.ok, false)
-      assert.equal(res.code, 'use-rule-channel', `${action} rule 稳定码`)
-      assert.match(res.error, /这是行为律法候选,请到「律法」页签采纳或忽略/)
+  // 退役动作不再有路由:rule/SOUL/历史事件一律只得到未知动作,不泄露存在性、不改状态。
+  for (const action of ['confirm', 'reject', 'sensitive']) {
+    for (const id of [...ruleIds, ...soulIds, 'event_active']) {
+      const res = await call({ action, id, sensitive: true })
+      assert.equal(res.ok, false, `${action} ${id} 不再可用`)
+      assert.equal(res.error, 'unknown action')
+      assert.equal(Object.hasOwn(res, 'code'), false)
     }
-    for (const id of soulIds) {
-      const res = await call({ action, id })
-      assert.equal(res.ok, false)
-      assert.equal(res.code, 'use-soul-channel', `${action} soul 稳定码`)
-      assert.match(res.error, /这是 SOUL 人格提议,请到 SOUL 卡采纳或忽略/)
-    }
-    const ordinary = await call({ action, id: 'event_active' })
-    assert.equal(ordinary.ok, false)
-    assert.equal(ordinary.code, 'not-staged')
-    assert.equal(ordinary.error, '该记忆不在暂存区')
   }
   assert.deepEqual(opsCalls, [], '通用动作在 API 层就被拦下,没有进入共享 lib/ops.js')
   assert.equal(await snapshotOf(store), before, '所有被拒调用不改动任何 rule/SOUL/普通记录')
-  assert.deepEqual(audit.writes, [], '被拒不写归档/隐藏/恢复/确认/拒绝审计')
+  assert.deepEqual(audit.writes, [], '被拒不写归档/隐藏/恢复审计')
   assert.deepEqual(searchCalls, [], '被拒不触碰检索语料')
 
   // 专用 SOUL 忽略通道仍正常:归档 + soulDecision=ignored + 专用审计(证明封的是通用旁路,不是 SOUL 功能)。

@@ -1,6 +1,6 @@
 /**
  * 复审修复回归(只读审查后的全量修复):画像/SOUL 内容守卫、SOUL 提议基线冲突(D9)、
- * 画像符号链接与提交栅栏、身份卡大文件有界、三关归一化、锚内容核验不可读、动态子代理判据、
+ * 画像符号链接与提交栅栏、身份卡大文件全文读取、安全检查归一化、动态子代理判据、
  * soulproposal 隐藏记录去重。
  *
  * 全部走真实实现(临时目录 / 真实 createSoul / createPersonaHandlers / createIdentity),
@@ -19,7 +19,6 @@ import { createSoul } from '../lib/soul.js'
 import { stageProposal } from '../lib/soulproposal.js'
 import { detectInjection, detectSecret, normalizeForDetection } from '../lib/text.js'
 import { sha1 } from '../lib/util.js'
-import { createAnchorVerifier } from '../lib/verify-anchors.js'
 import { memoryTable, symlinkUsable, waitFor } from './helpers.mjs'
 
 const quietLogger = { info: () => {} }
@@ -34,7 +33,7 @@ async function withDir(fn) {
 }
 
 const SOUL_CFG = (soulFile) => ({
-  soulFile, soulMaxChars: 2000, soulEnabled: true, soulSelfEditEnabled: true,
+  soulFile, soulEnabled: true, soulSelfEditEnabled: true,
   soulPollSeconds: 5, soulHistoryMaxEntries: 50, injectionGuard: { enabled: true, extraPatterns: [] },
 })
 
@@ -297,40 +296,40 @@ test('画像:保存跟随符号链接(链接不被替换成普通文件);并发 
   })
 })
 
-// ── 4) 身份卡大文件有界 ──────────────────────────────────────────────────────
+// ── 4) 身份卡大文件全文读取(取消字数上限)───────────────────────────────────
 
-test('身份卡大文件:只保留有界前缀、不全文归一化;仍截断渲染并记 identity-oversize', async () => {
+test('身份卡大文件:全文读取/归一化/渲染,尾部完整且不记 identity-oversize 截断审计', async () => {
   await withDir(async (dir) => {
     const file = join(dir, 'IDENTITY.md')
-    // 真实 200KB 文件,上限 2000:镜像最多保留 2000*4+8 个字符的余量
-    await writeFile(file, 'A'.repeat(200_000), 'utf8')
+    const body = 'A'.repeat(200_000) + '\n200KB 文件尾部'
+    await writeFile(file, body, 'utf8')
     const audit = auditSink()
-    const identity = createIdentity({ cfg: { identityFile: file, identityMaxChars: 2000 }, audit, logger: quietLogger, env: {} })
+    const identity = createIdentity({ cfg: { identityFile: file, identityMaxChars: 2000 }, audit, logger: quietLogger, env: {} }) // 旧上限键忽略
     await identity.refresh('boot')
     await new Promise((resolve) => setImmediate(resolve))
-    assert.equal(identity.mirror.text.length, 2000 * 4 + 8, '镜像只保留有界前缀')
-    assert.ok(identity.current().length <= 2000 * 4 + 8, 'current() 不再归一化 200KB 全文')
+    assert.equal(identity.mirror.text, body, '镜像保留整份 200KB 原文')
+    assert.equal(identity.current(), body, 'current() 归一化全文,尾部仍在')
     const rendered = identity.renderText()
-    assert.ok(rendered.startsWith(IDENTITY_LEAD))
-    assert.ok(rendered.includes('…(已截断:超过 identityMaxChars=2000)'), '仍带截断标记')
-    assert.ok(rendered.length < 2000 * 4 + 300, '渲染结果有界')
-    assert.equal(audit.rows.filter((row) => row.kind === 'identity-oversize').length, 1, '超长审计一条')
+    assert.equal(rendered, `${IDENTITY_LEAD}${body}`, '渲染 = 固定开头 + 全文,不截断不加标记')
+    assert.equal(audit.rows.filter((row) => row.kind === 'identity-oversize').length, 0, '不再记超长截断审计')
     await identity.refresh('poll')
     await new Promise((resolve) => setImmediate(resolve))
-    assert.equal(audit.rows.filter((row) => row.kind === 'identity-oversize').length, 1, '同一文件大小不重复刷审计')
+    assert.equal(audit.rows.filter((row) => row.kind === 'identity-oversize').length, 0)
   })
 
-  // 注入的 readText 返回 10MB 字符串(测试不落大文件):镜像仍按有界余量截断
+  // 注入的 readText 返回 1MB 字符串(测试不落大文件):同样全文保留,不做有界前缀读取。
   const file = join('Z:', 'never-exists', 'IDENTITY.md')
   const audit = auditSink()
+  const huge = 'B'.repeat(1024 * 1024) + '\n大文件尾部'
   const identity = createIdentity({
     cfg: { identityFile: file, identityMaxChars: 500 }, env: {}, audit, logger: quietLogger,
-    readText: async () => 'B'.repeat(10 * 1024 * 1024),
+    readText: async () => huge,
   })
   await identity.refresh('boot')
-  assert.equal(identity.mirror.text.length, 500 * 4 + 8, '10MB 假读盘也只保留有界前缀')
-  assert.ok(identity.renderText().includes('…(已截断:超过 identityMaxChars=500)'))
-  assert.equal(audit.rows.filter((row) => row.kind === 'identity-oversize').length, 1)
+  assert.equal(identity.mirror.text, huge, '大文件全文在镜像中,尾部不丢')
+  assert.equal(identity.renderText(), `${IDENTITY_LEAD}${huge}`)
+  assert.equal(/已截断|identityMaxChars/.test(identity.renderText()), false)
+  assert.equal(audit.rows.filter((row) => row.kind === 'identity-oversize').length, 0)
 })
 
 // ── 5) 三关归一化补漏 ────────────────────────────────────────────────────────
@@ -355,46 +354,7 @@ test('三关归一化:bidi 隔离符 / 软连字符插入的密钥与注入特�
   assert.equal(detectSecret('任务编号 sk-短 与 sk-abcdefghij 是示例'), null, '不够长的普通 sk- 片段不误报')
 })
 
-// ── 6) verify-anchors:stat 成功但 read 失败不得 pass ──────────────────────────
-
-test('verify-anchors:文件存在但读不到 → 内容级返回 unreadable,注入渲染仍标「待核实」,不摘帽', async () => {
-  const cfg = {
-    verifyBeforeInject: true, verifyIntervalDays: 1, nonTextExts: [],
-    inlineBudgetMs: 300, verifyContentReserveMs: 50,
-  }
-  const root = 'C:/repo'
-  const oldTime = '2020-01-01T00:00:00.000Z'
-  const record = {
-    id: 'm_unreadable', content: 'token alpha_123 存在于文件', kind: 'event', status: 'active',
-    workspaceId: root, anchorRoot: root, filePaths: ['src/a.js'], eventTime: oldTime, createdAt: oldTime,
-  }
-  const fakeStat = async () => ({ isFile: () => true, size: 100, mtimeMs: 0 })
-  const failingRead = async () => { const e = new Error('EACCES: permission denied'); e.code = 'EACCES'; throw e }
-  const verifier = createAnchorVerifier({ cfg, store: {}, search: {}, logger: quietLogger, stat: fakeStat, readFile: failingRead })
-  assert.equal(await verifier.contentVerify(record, root), 'unreadable', 'stat 成功但 read 失败不算 pass')
-
-  const nowMs = Date.now()
-  const result = await verifier.verifyAnchors({ ref: 'mem', record }, {
-    ws: { worktreeRoot: root, gitRoot: root, id: root }, nowMs, sessionId: 's', startedAt: Date.now(),
-  })
-  assert.equal(result.applicable, true)
-  assert.equal(result.flag, '(待核实)', '不可读时保留/给出待核实标记,不得摘掉')
-
-  // 对照:真的读到且命中 → pass
-  const good = createAnchorVerifier({
-    cfg, store: {}, search: {}, logger: quietLogger, stat: fakeStat,
-    readFile: async () => 'const x = "alpha_123"',
-  })
-  assert.equal(await good.contentVerify(record, root), 'pass')
-  // 读到但值 token 全缺席 → mismatch(同样不得 pass)
-  const mismatch = createAnchorVerifier({
-    cfg, store: {}, search: {}, logger: quietLogger, stat: fakeStat,
-    readFile: async () => 'const x = "nothing-here"',
-  })
-  assert.equal(await mismatch.contentVerify(record, root), 'mismatch')
-})
-
-// ── 7) 动态子代理判据统一 ─────────────────────────────────────────────────────
+// ── 6) 动态子代理判据统一 ─────────────────────────────────────────────────────
 
 test('动态注入:origin 缺失但 delegationDepth>0 的子代理同样跳过(与静态层共用判据),不触发检索', async () => {
   assert.equal(isSubagentSession({ header: { delegationDepth: 1 } }), true, '共享判据:深度兜底')

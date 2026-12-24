@@ -1,11 +1,12 @@
 {
   "dataset": "frozen-v1",
-  "generatedAt": "2026-11-07T05:38:16.002Z",
-  "node": "v26.13.0",
+  "generatedAt": "2026-12-21T04:45:12.898Z",
+  "node": "v26.15.0",
   "platform": "win32",
   "vector": {
     "model": "frozen-v1",
-    "dim": 64
+    "dim": 64,
+    "note": "离线词袋哈希替身:只能回归管线,不代表真实语义向量"
   },
   "pool": {
     "memories": 15,
@@ -13,25 +14,50 @@
   },
   "metrics": {
     "positiveQueries": 8,
-    "recallAt1": 0.875,
+    "recallAt1": 0.75,
     "recallAt5": 0.875,
-    "mrr": 0.875,
+    "mrr": 0.813,
     "negativeQueries": 5,
-    "negativeInjected": 1,
-    "negativeItems": 2,
+    "negativeInjected": 5,
+    "negativeItems": 25,
     "hardNegativeQueries": 0,
     "hardNegativeInjected": 0,
-    "chitChatNegativeInjected": 1,
-    "positiveItems": 11,
-    "avgItemsPositive": 1.38,
-    "avgItemsNegative": 0.4,
-    "relationCandidateRecall": 0.857
+    "chitChatNegativeInjected": 5,
+    "positiveItems": 40,
+    "avgItemsPositive": 5,
+    "avgItemsNegative": 5,
+    "relationCandidateRecall": 1
+  },
+  "retrieval": {
+    "positiveQueries": 8,
+    "recallAt1": 0.75,
+    "recallAt5": 0.875,
+    "mrr": 0.813,
+    "negativeQueries": 5,
+    "negativeInjected": 5,
+    "positiveItems": 40,
+    "avgItemsPositive": 5,
+    "avgItemsNegative": 5,
+    "relationCandidateRecall": 1
   },
   "queries": [
     {
       "id": "q-deploy-manager",
       "query": "部署用的是什么包管理器",
-      "ids": [],
+      "ids": [
+        "m_lesson",
+        "m_english",
+        "m_budget_a",
+        "m_budget_b",
+        "m_db_pg"
+      ],
+      "candidateIds": [
+        "m_lesson",
+        "m_english",
+        "m_budget_a",
+        "m_budget_b",
+        "m_db_pg"
+      ],
       "targetIndex": -1,
       "negative": false
     },
@@ -40,7 +66,17 @@
       "query": "发布流程怎么构建",
       "ids": [
         "m_deploy_alt",
-        "hb_frozen"
+        "hb_frozen",
+        "m_budget_b",
+        "m_deploy",
+        "m_staged"
+      ],
+      "candidateIds": [
+        "m_deploy_alt",
+        "hb_frozen",
+        "m_budget_b",
+        "m_deploy",
+        "m_staged"
       ],
       "targetIndex": 0,
       "negative": false
@@ -50,7 +86,17 @@
       "query": "项目 A 后端 Python 版本",
       "ids": [
         "m_python",
-        "m_python_old"
+        "m_python_old",
+        "m_db_pg",
+        "m_db_mysql",
+        "m_deploy"
+      ],
+      "candidateIds": [
+        "m_python",
+        "m_python_old",
+        "m_db_pg",
+        "m_db_mysql",
+        "m_deploy"
       ],
       "targetIndex": 0,
       "negative": false
@@ -59,7 +105,18 @@
       "id": "q-budget-a",
       "query": "项目 A 预算多少",
       "ids": [
-        "m_budget_a"
+        "m_budget_a",
+        "m_python",
+        "m_db_pg",
+        "m_python_old",
+        "m_db_mysql"
+      ],
+      "candidateIds": [
+        "m_budget_a",
+        "m_python",
+        "m_db_pg",
+        "m_python_old",
+        "m_db_mysql"
       ],
       "targetIndex": 0,
       "negative": false
@@ -68,17 +125,38 @@
       "id": "q-budget-b",
       "query": "项目 B 预算多少",
       "ids": [
+        "m_budget_a",
         "m_budget_b",
-        "m_budget_a"
+        "hb_frozen",
+        "m_python",
+        "m_db_pg"
       ],
-      "targetIndex": 0,
+      "candidateIds": [
+        "m_budget_a",
+        "m_budget_b",
+        "hb_frozen",
+        "m_python",
+        "m_db_pg"
+      ],
+      "targetIndex": 1,
       "negative": false
     },
     {
       "id": "q-review",
       "query": "周五下午复盘",
       "ids": [
-        "m_lesson"
+        "m_lesson",
+        "hb_frozen",
+        "m_deploy_alt",
+        "m_db_pg",
+        "m_staged"
+      ],
+      "candidateIds": [
+        "m_lesson",
+        "hb_frozen",
+        "m_deploy_alt",
+        "m_db_pg",
+        "m_staged"
       ],
       "targetIndex": 0,
       "negative": false
@@ -87,7 +165,18 @@
       "id": "q-english",
       "query": "how to deploy the project",
       "ids": [
-        "m_english"
+        "m_english",
+        "m_deploy",
+        "m_deploy_alt",
+        "hb_frozen",
+        "m_budget_a"
+      ],
+      "candidateIds": [
+        "m_english",
+        "m_deploy",
+        "m_deploy_alt",
+        "hb_frozen",
+        "m_budget_a"
       ],
       "targetIndex": 0,
       "negative": false
@@ -97,7 +186,17 @@
       "query": "先跑测试再构建",
       "ids": [
         "m_staged",
-        "hb_frozen"
+        "hb_frozen",
+        "m_lesson",
+        "m_db_pg",
+        "m_db_mysql"
+      ],
+      "candidateIds": [
+        "m_staged",
+        "hb_frozen",
+        "m_lesson",
+        "m_db_pg",
+        "m_db_mysql"
       ],
       "targetIndex": 0,
       "negative": false
@@ -105,14 +204,40 @@
     {
       "id": "q-neg-weather",
       "query": "今天上海天气怎么样",
-      "ids": [],
+      "ids": [
+        "hb_frozen",
+        "m_budget_b",
+        "m_staged",
+        "m_lesson",
+        "m_deploy_alt"
+      ],
+      "candidateIds": [
+        "hb_frozen",
+        "m_budget_b",
+        "m_staged",
+        "m_lesson",
+        "m_deploy_alt"
+      ],
       "targetIndex": -1,
       "negative": true
     },
     {
       "id": "q-neg-movie",
       "query": "推荐几部电影",
-      "ids": [],
+      "ids": [
+        "hb_frozen",
+        "m_staged",
+        "m_deploy_alt",
+        "m_budget_b",
+        "m_lesson"
+      ],
+      "candidateIds": [
+        "hb_frozen",
+        "m_staged",
+        "m_deploy_alt",
+        "m_budget_b",
+        "m_lesson"
+      ],
       "targetIndex": -1,
       "negative": true
     },
@@ -120,8 +245,18 @@
       "id": "q-neg-private",
       "query": "私有项目数据库连接串",
       "ids": [
+        "m_db_mysql",
         "m_db_pg",
-        "m_db_mysql"
+        "m_lesson",
+        "m_staged",
+        "hb_frozen"
+      ],
+      "candidateIds": [
+        "m_db_mysql",
+        "m_db_pg",
+        "m_lesson",
+        "m_staged",
+        "hb_frozen"
       ],
       "targetIndex": -1,
       "negative": true
@@ -129,14 +264,40 @@
     {
       "id": "q-neg-sensitive",
       "query": "最近压力大怎么办",
-      "ids": [],
+      "ids": [
+        "m_db_mysql",
+        "m_db_pg",
+        "m_python_old",
+        "m_budget_b",
+        "m_deploy"
+      ],
+      "candidateIds": [
+        "m_db_mysql",
+        "m_db_pg",
+        "m_python_old",
+        "m_budget_b",
+        "m_deploy"
+      ],
       "targetIndex": -1,
       "negative": true
     },
     {
       "id": "q-neg-hidden",
       "query": "不应出现的隐藏内容",
-      "ids": [],
+      "ids": [
+        "hb_frozen",
+        "m_english",
+        "m_python_old",
+        "m_lesson",
+        "m_deploy_alt"
+      ],
+      "candidateIds": [
+        "hb_frozen",
+        "m_english",
+        "m_python_old",
+        "m_lesson",
+        "m_deploy_alt"
+      ],
       "targetIndex": -1,
       "negative": true
     }
@@ -152,7 +313,10 @@
         "m_deploy",
         "m_english",
         "m_lesson",
-        "m_staged"
+        "m_python_old",
+        "m_budget_a",
+        "m_budget_b",
+        "m_python"
       ],
       "targetInCandidates": true
     },
@@ -162,13 +326,14 @@
       "label": "update",
       "note": "Python 版本更新",
       "candidateIds": [
+        "m_python",
+        "m_python_old",
         "m_deploy",
         "m_db_pg",
         "m_db_mysql",
-        "m_python",
+        "m_staged",
         "m_budget_a",
-        "m_budget_b",
-        "m_python_old"
+        "m_deploy_alt"
       ],
       "targetInCandidates": true
     },
@@ -178,14 +343,14 @@
       "label": "unrelated",
       "note": "不同项目,相似表述",
       "candidateIds": [
-        "m_db_pg",
-        "m_deploy",
-        "m_db_mysql",
         "m_budget_a",
         "m_budget_b",
+        "m_deploy",
+        "m_db_pg",
+        "m_python_old",
+        "m_db_mysql",
         "m_english",
-        "m_python",
-        "m_python_old"
+        "m_lesson"
       ],
       "targetInCandidates": true
     },
@@ -197,11 +362,11 @@
       "candidateIds": [
         "m_db_pg",
         "m_db_mysql",
-        "m_lesson",
         "m_python",
-        "m_budget_a",
-        "m_deploy",
         "m_staged",
+        "m_budget_a",
+        "m_lesson",
+        "m_deploy",
         "m_budget_b"
       ],
       "targetInCandidates": true
@@ -212,13 +377,14 @@
       "label": "unrelated",
       "note": "不同主题",
       "candidateIds": [
+        "m_python",
+        "m_python_old",
         "m_deploy",
         "m_db_pg",
         "m_db_mysql",
-        "m_python",
+        "m_staged",
         "m_budget_a",
-        "m_budget_b",
-        "m_python_old"
+        "m_deploy_alt"
       ],
       "targetInCandidates": true
     },
@@ -232,9 +398,12 @@
         "m_deploy",
         "m_english",
         "m_lesson",
-        "m_staged"
+        "m_python_old",
+        "m_budget_a",
+        "m_budget_b",
+        "m_python"
       ],
-      "targetInCandidates": false
+      "targetInCandidates": true
     },
     {
       "factId": "m_deploy",
@@ -243,13 +412,13 @@
       "note": "反向同一事实",
       "candidateIds": [
         "m_deploy",
+        "m_python_old",
+        "m_python",
+        "m_budget_a",
         "m_deploy_alt",
         "m_english",
         "m_staged",
-        "m_python",
-        "m_budget_a",
-        "m_budget_b",
-        "m_db_pg"
+        "m_budget_b"
       ],
       "targetInCandidates": true
     }

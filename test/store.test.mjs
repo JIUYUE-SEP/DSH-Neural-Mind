@@ -198,3 +198,25 @@ test('存储:storageDomain 缺席 → 纯内存态,四组表都在(含 digest)',
     assert.equal(store.batchesPersisted, false)
   })
 })
+
+test('存储:notes 独立域打不开 → 仅笔记/纪要退化为进程内表,主域已落盘但 notesPersisted 必须为 false', async () => {
+  const main = makeDomain()
+  const storageDomain = {
+    open: async (spec) => {
+      if (spec.name === NOTES_DOMAIN_NAME) throw new Error('notes domain unavailable')
+      if (spec.name === DOMAIN_NAME) return main
+      return makeDomain()
+    },
+  }
+  const store = await openStore({ get: () => storageDomain }, logger, { timeoutMs: 50 })
+  try {
+    assert.equal(store.persisted, true, '主域照常持久化')
+    assert.equal(store.notesPersisted, false, '笔记域失败必须显式暴露,供 API/健康告警')
+    await store.notes.put('n_volatile', { id: 'n_volatile' })
+    assert.equal(store.notes.get('n_volatile').id, 'n_volatile', '内存表仍可用')
+    await store.memories.put('m_main', { id: 'm_main' })
+    assert.equal(main.table('memories').get('m_main').id, 'm_main', '主域写入不受笔记域失败影响')
+  } finally {
+    await store.close()
+  }
+})

@@ -282,16 +282,68 @@ test('律法页:候选/生效/已归档三段;归档先确认并只走 ruleArchi
   }
 })
 
+test('律法页:常驻注入关闭时显示开关关闭与生效条数,不把记录误标为每轮常驻或超出预算', async () => {
+  const rows = [
+    { id: 'r1', kind: 'rule', status: 'active', content: '生效一：不删数据', workspaceLabel: 'proj', resident: false, confirmedByUser: true },
+    { id: 'r2', kind: 'rule', status: 'staged', content: '候选一：先读再改', workspaceLabel: 'proj', confirmedByUser: false },
+  ]
+  const mounted = await mountMemoryPage({
+    payloads: {
+      overview: healthyOverview(),
+      list: (body) => body.kind === 'rule'
+        ? { ok: true, rows: rows.map((row) => ({ ...row })), total: rows.length, ruleBudget: { enabled: false, limit: 600, used: 0, residentCount: 0, totalActive: 1, overflowCount: 0 } }
+        : { ok: true, rows: [], total: 0 },
+      ruleAdopt: (body) => {
+        const row = rows.find((item) => item.id === body.id); row.status = 'active'; row.resident = false; return { ok: true }
+      },
+    },
+  })
+  try {
+    await clickTab(mounted.harness, mounted.harness.rerender(), 'rules')
+    let tree = mounted.harness.rerender()
+    let texts = collectText(tree)
+    assert.ok(texts.includes('rulesInjectionOffMeta') || texts.includes('常驻注入已关闭'), '预算区显示关闭状态与生效条数')
+    assert.ok(texts.includes('rulesBudgetDisabled'), '明说当前不注入但记录与本页管理照常')
+    assert.equal(collectByProp(tree, 'role').some((node) => node.props.role === 'progressbar'), false, '关闭时不显示常驻预算进度条')
+    const activeRow = collectByProp(tree, 'data-rule').find((node) => node.props['data-rule'] === 'r1')
+    const activeText = collectText(activeRow).join('')
+    assert.ok(activeText.includes('rulesInjectionOff'), '生效行标注入关闭')
+    assert.equal(activeText.includes('rulesResident') || activeText.includes('rulesNotResident'), false, '不误标每轮常驻或超预算')
+    assert.equal(texts.includes('rulesBudgetOverflow'), false)
+
+    // 注入关着时仍可采纳候选;提示不能说"下一轮开始每轮常驻"。
+    const stagedRow = collectByProp(tree, 'data-rule').find((node) => node.props['data-rule'] === 'r2')
+    collectByProp(stagedRow, 'data-action').find((node) => node.props['data-action'] === 'rule-adopt').props.onClick()
+    await mounted.harness.settle(10)
+    tree = mounted.harness.rerender()
+    texts = collectText(tree)
+    assert.ok(texts.includes('rulesAdoptedDisabledNotice'), '采纳照常成功,但告知注入当前关闭')
+    assert.equal(texts.includes('rulesAdoptedNotice'), false)
+  } finally {
+    mounted.harness.unmount()
+    mounted.restore()
+  }
+})
+
 test('外壳:总览待决定直达对应页面并带一次性目标', async () => {
   const mounted = await mountMemoryPage({
     payloads: {
       overview: healthyOverview({
-        recentLearned: [{ id: 'm_deep', kind: 'event', status: 'active', excerpt: '从总览直达这条记忆', workspaceLabel: 'proj', createdAt: '2026-12-16T07:00:00.000Z' }],
+        recentNotes: [{
+          id: 'n_deep', title: '总览直达', excerpt: '从总览直达这条记忆', status: 'active', scope: 'workspace',
+          workspaceLabel: 'proj', updatedAt: '2026-12-16T07:00:00.000Z',
+        }],
       }),
-      detail: (body) => ({ ok: true, row: { id: body.id, content: '从总览直达这条记忆', kind: 'event', status: 'active', createdAt: '2026-12-16T07:00:00.000Z' } }),
+      detail: (body) => ({
+        ok: true,
+        row: {
+          id: body.id, title: '总览直达', content: '从总览直达这条记忆', kind: 'note', status: 'active',
+          createdAt: '2026-12-16T07:00:00.000Z', updatedAt: '2026-12-16T07:00:00.000Z', workspaceLabel: 'proj',
+        },
+      }),
       list: (body) => body.kind === 'rule'
         ? { ok: true, rows: [{ id: 'r_target', kind: 'rule', status: 'staged', content: '总览待决定直达候选', workspaceLabel: 'proj' }], total: 1, ruleBudget: { limit: 600, used: 0, residentCount: 0, totalActive: 0, overflowCount: 0 } }
-        : { ok: true, rows: [], total: 0, facets: { status: { active: 0, staged: 0, archived: 0 }, kinds: { event: 0, pending: 0 }, workspaces: [] } },
+        : { ok: true, rows: [], total: 0, facets: { status: { active: 0, archived: 0 }, workspaces: [] } },
       soul: { ok: true, content: '当前 SOUL', proposals: [{ id: 'proposal_1', status: 'staged', content: '更克制', reason: '更克制' }], versions: [] },
     },
   })
@@ -313,7 +365,7 @@ test('外壳:总览待决定直达对应页面并带一次性目标', async () =
     await mounted.harness.settle(8)
     tree = mounted.harness.rerender()
     assert.equal(findTab(tree, 'memories').props['aria-selected'], true)
-    assert.ok(mounted.calls.some((c) => c.action === 'detail' && c.body.id === 'm_deep'), '查看最近入库会打开对应详情')
+    assert.ok(mounted.calls.some((c) => c.action === 'detail' && c.body.id === 'n_deep'), '查看最近笔记会打开对应详情')
     assert.ok(collectText(tree).includes('从总览直达这条记忆'))
 
     // 待决定里的 SOUL 提议直达对应提议的对比

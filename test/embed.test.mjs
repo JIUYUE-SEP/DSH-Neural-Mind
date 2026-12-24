@@ -214,16 +214,15 @@ test('维度防呆:端点维度变化 → 本次降级并记 dim-mismatch,绝不
   assert.deepEqual(await embedder.embedQuery('三'), [1, 0.5, 0.25])
 })
 
-test('重嵌入:隐私记录只补内置(外部零调用),隐藏/归档不出站,公开补两套', async () => {
+test('重嵌入:隐私热缓冲只补内置(外部零调用),隐藏/已消化不出站,公开补两套', async () => {
   const now = new Date().toISOString()
-  const baseRecord = { kind: 'event', source: 'user', importance: 5, confidence: 0.9, eventTime: now, sessionId: 's', evidence: [], status: 'active', createdAt: now }
+  // 旧事件/未决退役后 createReembedder 只扫描 L0 热缓冲(主题笔记由笔记整理器补嵌)。
+  const baseHot = { sessionId: 's', turn: 1, startSeq: 1, endSeq: 2, digested: false, createdAt: now }
   const store = { memories: memoryTable(), hotbuffer: memoryTable() }
-  await store.memories.put('m_public', { ...baseRecord, id: 'm_public', content: 'PUBLIC-EMBED', workspaceId: '/pub' })
-  await store.memories.put('m_hidden', { ...baseRecord, id: 'm_hidden', content: 'HIDDEN-EMBED', workspaceId: '/pub', hidden: true })
-  await store.memories.put('m_archived', { ...baseRecord, id: 'm_archived', content: 'ARCHIVED-EMBED', workspaceId: '/pub', status: 'archived' })
-  await store.memories.put('m_private', { ...baseRecord, id: 'm_private', content: 'PRIVATE-EMBED', workspaceId: '/priv' })
-  await store.hotbuffer.put('hb_public', { id: 'hb_public', content: 'HOT-PUBLIC', sessionId: 's', workspaceId: '/pub', turn: 1, startSeq: 1, endSeq: 2, digested: false, createdAt: now })
-  await store.hotbuffer.put('hb_hidden', { id: 'hb_hidden', content: 'HOT-HIDDEN', sessionId: 's', workspaceId: '/pub', turn: 2, startSeq: 3, endSeq: 4, digested: false, hidden: true, createdAt: now })
+  await store.hotbuffer.put('hb_public', { ...baseHot, id: 'hb_public', content: 'PUBLIC-EMBED', workspaceId: '/pub' })
+  await store.hotbuffer.put('hb_hidden', { ...baseHot, id: 'hb_hidden', content: 'HIDDEN-EMBED', workspaceId: '/pub', hidden: true, turn: 2 })
+  await store.hotbuffer.put('hb_digested', { ...baseHot, id: 'hb_digested', content: 'DIGESTED-EMBED', workspaceId: '/pub', digested: true, turn: 3, startSeq: 3, endSeq: 4 })
+  await store.hotbuffer.put('hb_private', { ...baseHot, id: 'hb_private', content: 'PRIVATE-EMBED', workspaceId: '/priv' })
   const externalCalls = []
   const localCalls = []
   const external = {
@@ -250,26 +249,28 @@ test('重嵌入:隐私记录只补内置(外部零调用),隐藏/归档不出站
   })
   reembedder.kick()
   assert.ok(
-    await waitFor(() => externalCalls.length === 2 && localCalls.length === 3 && synced.length === 3),
+    await waitFor(() => externalCalls.length === 1 && localCalls.length === 2 && synced.length === 2),
     `两个后端各补各的(外部 ${externalCalls.length} 次 / 内置 ${localCalls.length} 次)`,
   )
-  assert.deepEqual(externalCalls.sort(), ['HOT-PUBLIC', 'PUBLIC-EMBED'], '外部后端只收到公开正文')
+  assert.deepEqual(externalCalls.sort(), ['PUBLIC-EMBED'], '外部后端只收到公开正文')
   assert.equal(externalCalls.includes('PRIVATE-EMBED'), false, '隐私正文任何时候都不得发往外部后端')
-  assert.deepEqual(localCalls.sort(), ['HOT-PUBLIC', 'PRIVATE-EMBED', 'PUBLIC-EMBED'], '内置补公开两路 + 隐私那一套')
-  assert.deepEqual(synced.sort(), ['hot:hb_public', 'mem:m_private', 'mem:m_public'], 'store 更新后才同步 corpus(隐私记录不再被整体跳过)')
-  // 公开记录两套向量落在不同的键上;隐私记录只有内置那一套(D8)。
-  const publicRecord = await store.memories.get('m_public')
+  assert.deepEqual(localCalls.sort(), ['PRIVATE-EMBED', 'PUBLIC-EMBED'], '内置补公开两路 + 隐私那一套')
+  assert.deepEqual(synced.sort(), ['hot:hb_private', 'hot:hb_public'], 'store 更新后才同步 corpus(隐私记录不再被整体跳过)')
+  assert.equal(localCalls.includes('HIDDEN-EMBED') || externalCalls.includes('HIDDEN-EMBED'), false, 'hidden 在快照阶段就不出站')
+  assert.equal(localCalls.includes('DIGESTED-EMBED') || externalCalls.includes('DIGESTED-EMBED'), false, '已消化 L0 不再出站')
+  // 公开热缓冲两套向量落在不同的键上;隐私条目只有内置那一套(D8)。
+  const publicRecord = await store.hotbuffer.get('hb_public')
   assert.deepEqual(Object.keys(publicRecord.vectors).sort(), ['http-test', 'local-test'])
-  const privateRecord = await store.memories.get('m_private')
+  const privateRecord = await store.hotbuffer.get('hb_private')
   assert.deepEqual(Object.keys(privateRecord.vectors), ['local-test'], '隐私记录不存外部模型的向量')
 })
 
 test('重嵌入:快照后变 hidden 的记录不再出站(TOCTOU)', async () => {
   const now = new Date().toISOString()
-  const baseRecord = { kind: 'event', source: 'user', importance: 5, confidence: 0.9, eventTime: now, sessionId: 's', evidence: [], status: 'active', createdAt: now }
+  const baseHot = { sessionId: 's', turn: 1, startSeq: 1, endSeq: 2, digested: false, createdAt: now }
   const store = { memories: memoryTable(), hotbuffer: memoryTable() }
-  await store.memories.put('m_first', { ...baseRecord, id: 'm_first', content: 'FIRST-EMBED', workspaceId: '/pub' })
-  await store.memories.put('m_second', { ...baseRecord, id: 'm_second', content: 'SECOND-EMBED', workspaceId: '/pub' })
+  await store.hotbuffer.put('hb_first', { ...baseHot, id: 'hb_first', content: 'FIRST-EMBED', workspaceId: '/pub' })
+  await store.hotbuffer.put('hb_second', { ...baseHot, id: 'hb_second', content: 'SECOND-EMBED', workspaceId: '/pub', turn: 2, startSeq: 3, endSeq: 4 })
   const embedded = []
   const synced = []
   const audit = makeAudit()
@@ -279,7 +280,7 @@ test('重嵌入:快照后变 hidden 的记录不再出站(TOCTOU)', async () => 
       embedChunks: async (text) => {
         embedded.push(text)
         if (text === 'FIRST-EMBED') {
-          await store.memories.update('m_second', (cur) => ({ ...cur, hidden: true }))
+          await store.hotbuffer.update('hb_second', (cur) => ({ ...cur, hidden: true }))
         }
         return [{ text, embedding: [1, 2] }]
       },
@@ -296,17 +297,16 @@ test('重嵌入:快照后变 hidden 的记录不再出站(TOCTOU)', async () => 
   reembedder.kick()
   await new Promise((r) => setTimeout(r, 80))
   assert.deepEqual(embedded, ['FIRST-EMBED'], '第二条在快照后被 hidden,不得发送')
-  assert.deepEqual(synced, ['mem:m_first'], '只同步真正重嵌入成功的记录')
+  assert.deepEqual(synced, ['hot:hb_first'], '只同步真正重嵌入成功的记录')
   assert.ok(audit.rows.some((row) => row.kind === 'reembed-skipped'), '跳过要留审计')
 })
 
 test('重嵌入:modelId 未变但库里向量维度不符时自愈(维度防呆)', async () => {
   const now = new Date().toISOString()
   const store = { memories: memoryTable(), hotbuffer: memoryTable() }
-  await store.memories.put('m_old_dim', {
-    id: 'm_old_dim', content: 'DIM-EMBED', kind: 'event', source: 'user', importance: 5, confidence: 0.9,
-    eventTime: now, workspaceId: '/pub', sessionId: 's', evidence: [], status: 'active',
-    createdAt: now,
+  await store.hotbuffer.put('hb_old_dim', {
+    id: 'hb_old_dim', content: 'DIM-EMBED', workspaceId: '/pub', sessionId: 's',
+    turn: 1, startSeq: 1, endSeq: 2, digested: false, createdAt: now,
     // 当前模型('new')有向量组但维度是旧的 2:新实现要量**这一组**的 dim,而不是别的模型组。
     vectors: { new: { dim: 2, at: now, chunks: [{ text: 'DIM-EMBED', embedding: [1, 2] }] } },
   })
@@ -320,7 +320,7 @@ test('重嵌入:modelId 未变但库里向量维度不符时自愈(维度防呆)
       embedChunks: async (text) => { embedded.push(text); return [{ text, embedding: [1, 2, 3] }] },
     },
   })
-  const search = { upsertMemory: (r) => synced.push(r.id), upsertHot: () => {} }
+  const search = { upsertMemory: () => {}, upsertHot: (r) => synced.push(r.id) }
   const reembedder = createReembedder({
     store, router, cfg: { ...base.semanticSearch, reembedBatchSize: 10 }, logger, search,
     schedule: (cb) => setTimeout(cb, 0),
@@ -328,8 +328,8 @@ test('重嵌入:modelId 未变但库里向量维度不符时自愈(维度防呆)
   reembedder.kick()
   await new Promise((r) => setTimeout(r, 50))
   assert.deepEqual(embedded, ['DIM-EMBED'], '维度不符的旧向量会被重新嵌入')
-  assert.deepEqual(synced, ['m_old_dim'])
-  const updated = await store.memories.get('m_old_dim')
+  assert.deepEqual(synced, ['hb_old_dim'])
+  const updated = await store.hotbuffer.get('hb_old_dim')
   assert.deepEqual(updated.vectors.new.chunks[0].embedding, [1, 2, 3], '当前模型这一组被新维度覆盖')
   assert.equal(updated.vectors.new.dim, 3, 'dim 跟着嵌入结果更新(不更新的话下次启动还会判不符)')
 })
@@ -363,10 +363,9 @@ test('重嵌入:批间让出可由测试注入,最后一批不等;每次 0~50ms(
   const now = new Date().toISOString()
   const store = { memories: memoryTable(), hotbuffer: memoryTable() }
   for (let i = 0; i < 7; i += 1) {
-    await store.memories.put(`m_${i}`, {
-      id: `m_${i}`, content: `PAUSE-EMBED-${i}`, kind: 'event', source: 'user', importance: 5,
-      confidence: 0.9, eventTime: now, createdAt: now, workspaceId: '/pub',
-      sessionId: 's', evidence: [], status: 'active',
+    await store.hotbuffer.put(`hb_${i}`, {
+      id: `hb_${i}`, content: `PAUSE-EMBED-${i}`, createdAt: now, workspaceId: '/pub',
+      sessionId: 's', turn: i + 1, startSeq: i * 2 + 1, endSeq: i * 2 + 2, digested: false,
     })
   }
   const router = createEmbedRouter({
@@ -377,7 +376,7 @@ test('重嵌入:批间让出可由测试注入,最后一批不等;每次 0~50ms(
     },
   })
   const synced = []
-  const search = { upsertMemory: (r) => synced.push(r.id), upsertHot: () => {} }
+  const search = { upsertMemory: () => {}, upsertHot: (r) => synced.push(r.id) }
   const delays = []
   const reembedder = createReembedder({
     store, router, cfg: { ...base.semanticSearch, reembedBatchSize: 3 }, logger, search,

@@ -46,6 +46,32 @@ function fakeEmbedder() {
   }
 }
 
+/** 测试用重排替身:按同一条假向量几何给 doc 打余弦分(指标夹具的"理想重排")。 */
+function fakeReranker() {
+  return {
+    isReady: () => true,
+    describe: () => ({ status: 'ready', failure: '', modelPath: '/fake/eval-reranker.gguf' }),
+    lastFailure: () => '',
+    rank: async (query, docs) => ({
+      scores: docs.map((doc) => {
+        const q = fakeVector(query)
+        const d = fakeVector(doc)
+        return cosine(q, d)
+      }),
+      elapsedMs: 1,
+    }),
+  }
+}
+
+/** 重排是必需组件:评估夹具显式提供已就绪模型路径与替身。 */
+function rerankReadyConfig(base, injectMaxItems = base.injectMaxItems) {
+  return {
+    ...base,
+    injectMaxItems,
+    rerank: { ...base.rerank, enabled: true, modelPath: '/fake/eval-reranker.gguf' },
+  }
+}
+
 function turn(role, content, hasAnswer = false) {
   return { role, content, ...(hasAnswer ? { has_answer: true } : {}) }
 }
@@ -113,14 +139,23 @@ test('LongMemEval 数据日期、拒答分类、校验与分层抽样的确定�
   assert.equal(selectInstances(all, { limit: 0 }).length, all.length, 'limit=0 是全量')
 })
 
-test('LongMemEval 回合建库不把证据标签写进记录，最新证据按日期而非数组顺序', async () => {
+test('LongMemEval 回合建库建成现行主题笔记且不把证据标签写进记录，最新证据按日期而非数组顺序', async () => {
   const item = fixture()[0]
   assert.deepEqual([...latestEvidenceSessions(item)], ['q_ku_s2'], 'answer_session_ids 倒序时仍按日期取最新')
   const built = await buildTurnRecords(item, { embedder: fakeEmbedder(), nowIso: '2026-12-17T00:00:00.000Z' })
   assert.equal(built.records.length, 2)
   const first = built.records[0]
-  assert.equal(first.kind, 'event')
+  assert.equal(first.kind, 'note', '旧式 event 已退役,评估回合必须建成现行主题笔记')
+  assert.equal(first.scope, 'workspace')
+  assert.equal(first.status, 'active')
+  assert.equal(first.hidden, undefined)
+  assert.equal(first.title.length > 0, true)
+  assert.equal(first.content.includes('ANSWER_OLD'), true, '正文仍是原始回合内容')
+  assert.equal(first.updatedAt, first.createdAt, '更新时间和会话时间一致')
+  assert.equal(first.revision, first.vectorsRevision, '向量版本戳与笔记 revision 一致,否则检索会当成缺向量')
+  assert.deepEqual(first.evidence, [])
   assert.equal(first.workspaceId, 'longmemeval:q_ku')
+  assert.equal(first.scopeId, 'longmemeval:q_ku')
   assert.equal(first.sessionId, 'q_ku_s1')
   assert.equal(first.vectors['fake-eval-model'].dim, 3)
   assert.equal('hasAnswer' in first, false)
@@ -131,39 +166,41 @@ test('LongMemEval 回合建库不把证据标签写进记录，最新证据按�
 
 test('LongMemEval 记忆读侧基线：真实调用检索闸门，分项报告召回/更新/拒答且口径可辨', async () => {
   const base = resolveConfig(Config['~standard'].validate(undefined).value)
-  const cfg = { ...base, injectMaxItems: 5 }
+  const cfg = rerankReadyConfig(base, 5)
   const report = await runLongMemEval({
-    instances: fixture(), embedder: fakeEmbedder(), cfg, nowIso: '2026-12-17T00:00:00.000Z',
+    instances: fixture(), embedder: fakeEmbedder(), reranker: fakeReranker(), cfg, nowIso: '2026-12-17T00:00:00.000Z',
   })
   assert.equal(report.schema, 'dsh-memory/longmemeval-memory-read-v1')
   assert.match(report.scope.layer, /不是官方 QA/)
   assert.match(report.scope.ingestion, /不用 LLM 提炼/)
-  assert.equal(report.settings.relevanceGate.enabled, true)
-  assert.equal(report.settings.relevanceGate.soloCos, 0.55)
+  assert.deepEqual(report.settings.gate, { enabled: true, kind: 'rerank', threshold: 0.001 }, '唯一门槛是重排分 0.001;没有旧余弦闸门')
+  assert.equal(report.settings.rerank.required, true)
+  assert.equal('relevanceGate' in report.settings, false)
+  assert.equal('vectorMinScore' in report.settings, false)
   assert.equal(report.selection.evaluated, 6)
 
   const o = report.overall
   assert.equal(o.count, 4, '有证据正例 4 题，应拒答题单列')
-  assert.equal(o.evidenceSessionRecallAt1, 0.75)
-  assert.equal(o.evidenceSessionRecallAtKAny, 0.75)
-  assert.equal(o.evidenceSessionRecallAtKAll, 0.5)
-  assert.equal(o.evidenceSessionMrr, 0.75)
-  assert.equal(o.evidenceTurnHitAtK, 0.75)
-  assert.equal(o.avgInjected, 1.25)
+  assert.equal(o.evidenceSessionRecallAt1, 1, '重排分 > 0.001 的候选全部保留并按重排分排序')
+  assert.equal(o.evidenceSessionRecallAtKAny, 1)
+  assert.equal(o.evidenceSessionRecallAtKAll, 1)
+  assert.equal(o.evidenceSessionMrr, 1)
+  assert.equal(o.evidenceTurnHitAtK, 1)
+  assert.equal(o.avgInjected, 1.75, '不再用余弦 0.55 档筛掉中等重排分候选')
   assert.deepEqual(o.rawVectorTopK, {
     evidenceSessionRecallAt1: 1, evidenceSessionRecallAtKAny: 1, evidenceSessionRecallAtKAll: 1,
     evidenceSessionMrr: 1, avgHits: 1.75,
   })
   assert.deepEqual(o.missedEvidenceSessionAttribution, {
-    belowCandidateMin: 0, belowInjectionGate: 1, belowInjectThreshold: 0, passedVectorButRankedOrCut: 0,
+    rerankUnavailable: 0, belowInjectThreshold: 0, rankedOrCut: 0,
   })
 
   assert.equal(report.byCategory['knowledge-update'].count, 2)
-  assert.equal(report.byCategory['knowledge-update'].evidenceSessionRecallAtKAll, 0.5)
+  assert.equal(report.byCategory['knowledge-update'].evidenceSessionRecallAtKAll, 1)
   assert.equal(report.byCategory['multi-session'].evidenceSessionRecallAtKAll, 1)
-  assert.equal(report.byCategory['single-session-user'].evidenceSessionRecallAtKAny, 0)
+  assert.equal(report.byCategory['single-session-user'].evidenceSessionRecallAtKAny, 1)
   assert.deepEqual(report.knowledgeUpdate, {
-    count: 2, latestEvidenceInjected: 1, olderEvidenceOnly: 1,
+    count: 2, latestEvidenceInjected: 2, olderEvidenceOnly: 0,
     note: '最新证据=按 haystack 日期最晚的 answer_session_ids；olderEvidenceOnly=只命中旧证据而没命中最新证据(可能被过时信息带偏)',
   })
   assert.deepEqual(report.abstention, {
@@ -172,20 +209,21 @@ test('LongMemEval 记忆读侧基线：真实调用检索闸门，分项报告�
   })
 
   const stale = report.rows.find((row) => row.questionId === 'q_stale')
-  assert.deepEqual(stale.hits.map((hit) => hit.sessionId), ['q_stale_s1'], '旧证据过闸门、新证据余弦 0.4 被闸门拦')
-  assert.equal(stale.olderEvidenceOnly, true)
-  assert.equal(stale.latestEvidenceInjected, false)
+  assert.deepEqual(stale.hits.map((hit) => hit.sessionId).sort(), ['q_stale_s1', 'q_stale_s2'], '重排分都 > 0.001,不再有第二套余弦门槛拦新证据')
+  assert.equal(stale.olderEvidenceOnly, false)
+  assert.equal(stale.latestEvidenceInjected, true)
   const miss = report.rows.find((row) => row.questionId === 'q_miss')
-  assert.equal(miss.hits.length, 0)
-  assert.equal(miss.miss, 'below-gate')
+  assert.equal(miss.hits.length, 1)
+  assert.equal(miss.miss, null)
   assert.equal(miss.targetBestCos, 0.4)
-  assert.equal(miss.rawVector.any, true, '无闸门纯余弦能看到 0.4 的证据，说明是注入闸门造成失手')
+  assert.equal(miss.rawVector.any, true, '纯余弦对照也能看到 0.4 的证据')
   assert.equal(report.rows.find((row) => row.questionId === 'q_abs').injectedAny, true)
   assert.equal(report.rows.find((row) => row.questionId === 'q_clean_abs').injectedAny, false)
 })
 
 test('LongMemEval 报告单列重排阈值拦截与真实模型调用，不归入排序/截断失手', async () => {
   const base = resolveConfig(Config['~standard'].validate(undefined).value)
+  const cfg = rerankReadyConfig(base)
   const target = fixture().find((item) => item.question_id === 'q_ku')
   let rankCalls = 0
   const reranker = {
@@ -196,7 +234,7 @@ test('LongMemEval 报告单列重排阈值拦截与真实模型调用，不归�
     },
   }
   const report = await runLongMemEval({
-    instances: [target], embedder: fakeEmbedder(), cfg: base, reranker, nowIso: '2026-12-19T00:00:00.000Z',
+    instances: [target], embedder: fakeEmbedder(), cfg, reranker, nowIso: '2026-12-19T00:00:00.000Z',
   })
   const row = report.rows[0]
   assert.equal(rankCalls, 1)
@@ -211,22 +249,25 @@ test('LongMemEval 报告单列重排阈值拦截与真实模型调用，不归�
   assert.equal(report.rerank.zeroCandidates, 0)
   assert.equal(report.overall.evidenceSessionRecallAtKAny, 0)
   assert.equal(report.overall.missedEvidenceSessionAttribution.belowInjectThreshold, 1)
-  assert.equal(report.overall.missedEvidenceSessionAttribution.passedVectorButRankedOrCut, 0)
+  assert.equal(report.overall.missedEvidenceSessionAttribution.rankedOrCut, 0)
 
   const resumed = await runLongMemEval({
-    instances: [target], embedder: fakeEmbedder(), cfg: base, reranker, initialRows: report.rows, nowIso: '2026-12-19T00:00:00.000Z',
+    instances: [target], embedder: fakeEmbedder(), cfg, reranker, initialRows: report.rows, nowIso: '2026-12-19T00:00:00.000Z',
   })
   assert.equal(resumed.rerank.thresholdBlocked, 1, '断点续跑也计入阈值拦截摘要')
   assert.equal(resumed.rerank.modelCalled, 1, '续跑摘要来自已有行，不丢统计')
 
   const timedOut = await runLongMemEval({
-    instances: [target], embedder: fakeEmbedder(), cfg: base,
+    instances: [target], embedder: fakeEmbedder(), cfg,
     reranker: { isReady: () => true, rank: async () => null },
     nowIso: '2026-12-19T00:00:00.000Z',
   })
   assert.equal(timedOut.rerank.applied, 0)
   assert.equal(timedOut.rerank.notApplied, 1)
   assert.equal(timedOut.rerank.modelCalled, 1, '发起后超时/失败也算实际模型调用，不能显示调用0次')
+  assert.equal(timedOut.rows[0].hits.length, 0, '重排失败本轮零命中,不退回余弦')
+  assert.equal(timedOut.rows[0].searchDiagnostics.unavailable.code, 'rerank-failed')
+  assert.equal(timedOut.overall.missedEvidenceSessionAttribution.rerankUnavailable, 1)
 })
 
 test('LongMemEval 评估器不把无向量/空题静默评成通过', async () => {
@@ -279,11 +320,11 @@ test('LongMemEval 可选嵌入缓存只落向量不落原文，重载后不重�
 
 test('LongMemEval 断点续跑不重算已完成题，汇总与一次跑完一致，残缺末行会重做', async () => {
   const base = resolveConfig(Config['~standard'].validate(undefined).value)
-  const cfg = { ...base, injectMaxItems: 5 }
+  const cfg = rerankReadyConfig(base, 5)
   const all = fixture()
   const savedRows = []
   await runLongMemEval({
-    instances: all.slice(0, 2), embedder: fakeEmbedder(), cfg,
+    instances: all.slice(0, 2), embedder: fakeEmbedder(), cfg, reranker: fakeReranker(),
     onRow: (row) => { savedRows.push(row) },
   })
   assert.equal(savedRows.length, 2)
@@ -294,10 +335,16 @@ test('LongMemEval 断点续跑不重算已完成题，汇总与一次跑完一�
       return fakeEmbedder().embedChunks(text)
     },
   }
-  const resumed = await runLongMemEval({ instances: all, embedder: skipDone, cfg, initialRows: savedRows })
-  const full = await runLongMemEval({ instances: all, embedder: fakeEmbedder(), cfg, initialRows: savedRows })
+  const resumed = await runLongMemEval({ instances: all, embedder: skipDone, cfg, reranker: fakeReranker(), initialRows: savedRows })
+  const full = await runLongMemEval({ instances: all, embedder: fakeEmbedder(), cfg, reranker: fakeReranker(), initialRows: savedRows })
   assert.equal(resumed.selection.resumed, 2)
-  assert.deepEqual(resumed.rows, full.rows)
+  // 重排诊断里的 waitMs 是当轮共享预算剩余(实际耗时),断点重算必然可能差 1ms;比较时剔除。
+  const stableRows = (rows) => rows.map((row) => {
+    const copy = structuredClone(row)
+    if (copy.searchDiagnostics?.rerank) delete copy.searchDiagnostics.rerank.waitMs
+    return copy
+  })
+  assert.deepEqual(stableRows(resumed.rows), stableRows(full.rows))
   assert.deepEqual(resumed.byCategory, full.byCategory)
   assert.deepEqual(resumed.overall, full.overall)
   assert.deepEqual(resumed.knowledgeUpdate, full.knowledgeUpdate)
@@ -396,9 +443,9 @@ test('LongMemEval 二进制嵌入缓存只存哈希与 Float32 向量，重载�
 
 test('LongMemEval 候选题迹线保留余弦排行与来源时间，不复制记忆正文', async () => {
   const base = resolveConfig(Config['~standard'].validate(undefined).value)
-  const cfg = { ...base, injectMaxItems: 5 }
+  const cfg = rerankReadyConfig(base, 5)
   const traces = []
-  await runLongMemEval({ instances: fixture(), embedder: fakeEmbedder(), cfg, onTrace: (trace) => { traces.push(trace) } })
+  await runLongMemEval({ instances: fixture(), embedder: fakeEmbedder(), cfg, reranker: fakeReranker(), onTrace: (trace) => { traces.push(trace) } })
   assert.equal(traces.length, 6)
   const multi = traces.find((trace) => trace.questionId === 'q_multi')
   assert.equal(multi.question, 'MULTI_QUERY')

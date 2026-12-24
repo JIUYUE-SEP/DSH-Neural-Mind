@@ -1,7 +1,7 @@
 /**
  * 「记忆」页工作区主题笔记分支 + 立即整理新状态文案:
  *  - 长期记忆列表能列出工作区主题笔记(标题/范围/当前结论/更新时间/已归档);
- *  - 可按“主题笔记”类型筛选;请求仍显式 scope:'memory';
+ *  - 旧的类型/暂存/按主题筛选与事件未决通道已退役;请求仍显式 scope:'memory';
  *  - 详情展示范围/版本/正文/来源纪要;归档/恢复/彻底隐藏复用既有按钮动作并刷新列表/总览;
  *  - 立即整理(applied/noop/empty/disabled/failed/model-unavailable)给明确完成/原因文案。
  */
@@ -25,14 +25,8 @@ const noteRow = (over = {}) => ({
   workspaceId: 'A:/repo/a', workspaceLabel: 'repo-a', sourceCaptureIds: ['c_1', 'c_2'], sourceWorkspaces: [{ id: 'A:/repo/a', label: 'repo-a' }],
   private: false, hidden: false, ...over,
 })
-const eventRow = {
-  id: 'm_event', kind: 'event', status: 'active', content: '旧事件正文', workspaceId: 'A:/repo/a', workspaceLabel: 'repo-a',
-  createdAt: '2026-12-19T01:00:00.000Z', eventTime: '2026-12-19T01:00:00.000Z',
-}
-
-test('记忆页:工作区主题笔记可列出/按类型筛选/看详情,并归档、恢复、彻底隐藏后刷新', async () => {
+test('记忆页:工作区主题笔记可列出/看详情,并归档、恢复、彻底隐藏后刷新', async () => {
   const state = {
-    event: { ...eventRow },
     note: noteRow(),
     archivedNote: noteRow({
       id: 'n_aaaaaaaaaaaaaaaaaaaa', title: '发布流程', status: 'archived', archiveReason: 'user-archived',
@@ -41,23 +35,20 @@ test('记忆页:工作区主题笔记可列出/按类型筛选/看详情,并归�
     }),
   }
   let hidden = new Set()
-  const visible = () => [state.event, state.note, state.archivedNote].filter((r) => !hidden.has(r.id))
+  const visible = () => [state.note, state.archivedNote].filter((r) => !hidden.has(r.id))
   const mounted = await mountMemoryPage({
     payloads: {
       overview: healthyOverview(),
       list: (body) => {
         let rows = visible()
-        if (body.kind) rows = rows.filter((r) => r.kind === body.kind)
         if (body.status) rows = rows.filter((r) => r.status === body.status)
         return {
           ok: true, total: rows.length, rows: rows.map((r) => ({ ...r })),
           facets: {
             status: {
               active: visible().filter((r) => r.status === 'active').length,
-              staged: 0,
               archived: visible().filter((r) => r.status === 'archived').length,
             },
-            kinds: { event: visible().filter((r) => r.kind === 'event').length, note: visible().filter((r) => r.kind === 'note').length },
             workspaces: [{ id: 'A:/repo/a', label: 'repo-a', count: visible().length }],
           },
         }
@@ -65,23 +56,20 @@ test('记忆页:工作区主题笔记可列出/按类型筛选/看详情,并归�
       detail: (body) => {
         const row = visible().find((r) => r.id === body.id)
         if (row === undefined || hidden.has(body.id)) return { ok: false, error: '记忆不存在' }
-        if (row.kind === 'note') {
-          return {
-            ok: true,
-            row: {
-              ...row, evidence: [], filePaths: [], confidence: 0.8, suspect: false, vectors: { current: 'lex-test', currentHasVectors: true, count: 1, models: [] },
-              chunkCount: 2, embeddingModel: 'lex-test', sessionId: '', sourceRange: null, sourceExpandable: false,
-            },
-          }
+        return {
+          ok: true,
+          row: {
+            ...row, evidence: [], filePaths: [], confidence: 0.8, suspect: false, vectors: { current: 'lex-test', currentHasVectors: true, count: 1, models: [] },
+            chunkCount: 2, embeddingModel: 'lex-test', sessionId: '', sourceRange: null, sourceExpandable: false,
+          },
         }
-        return { ok: true, row: { ...row, evidence: [], filePaths: [], sessionId: 'sess-abcdefghijkl', sourceExpandable: false } }
       },
       archive: (body) => {
-        for (const row of [state.event, state.note, state.archivedNote]) if (row.id === body.id) row.status = 'archived'
+        for (const row of [state.note, state.archivedNote]) if (row.id === body.id) row.status = 'archived'
         return { ok: true }
       },
       restore: (body) => {
-        for (const row of [state.event, state.note, state.archivedNote]) if (row.id === body.id) row.status = 'active'
+        for (const row of [state.note, state.archivedNote]) if (row.id === body.id) row.status = 'active'
         return { ok: true }
       },
       hide: (body) => {
@@ -96,8 +84,9 @@ test('记忆页:工作区主题笔记可列出/按类型筛选/看详情,并归�
     tree = mounted.harness.rerender()
     const listCalls = () => mounted.calls.filter((c) => c.action === 'list')
     assert.equal(listCalls()[0].body.scope, 'memory')
+    assert.equal(listCalls()[0].body.kind, undefined, '不再带旧 kind 过滤')
     let items = collectByProp(tree, 'data-memory-id')
-    assert.deepEqual(items.map((n) => n.props['data-memory-id']), [state.event.id, state.note.id, state.archivedNote.id])
+    assert.deepEqual(items.map((n) => n.props['data-memory-id']), [state.note.id, state.archivedNote.id])
     const noteItem = collectByProp(tree, 'data-memory-id').find((n) => n.props['data-memory-id'] === state.note.id)
     assert.equal(noteItem.props['data-memory-kind'], 'note')
     const noteText = textOf(noteItem)
@@ -112,19 +101,10 @@ test('记忆页:工作区主题笔记可列出/按类型筛选/看详情,并归�
     assert.ok(textOf(archivedItem).includes('memArchived'), '已归档笔记显示已归档')
     assert.ok(textOf(archivedItem).includes('先跑测试再发版。'))
 
-    // 类型筛选:主题笔记
-    const kindBtn = collectByProp(tree, 'data-filter-kind').find((n) => n.props['data-filter-kind'] === 'note')
-    assert.ok(kindBtn, '类型筛选提供“主题笔记”')
-    assert.ok(textOf(kindBtn).includes('memKindNote'))
-    kindBtn.props.onClick()
-    await mounted.harness.settle(6)
-    tree = mounted.harness.rerender()
-    assert.equal(listCalls().at(-1).body.kind, 'note')
-    assert.deepEqual(collectByProp(tree, 'data-memory-id').map((n) => n.props['data-memory-id']), [state.note.id, state.archivedNote.id])
-    // 回到全部类型
-    collectByProp(tree, 'data-filter-kind').find((n) => n.props['data-filter-kind'] === 'all').props.onClick()
-    await mounted.harness.settle(6)
-    tree = mounted.harness.rerender()
+    // 旧式类型/暂存筛选已随事件/未决通道退役:只剩 all/active/archived 三个状态页签与 long/hot 两个子视图。
+    assert.deepEqual(collectByProp(tree, 'data-filter-status').map((n) => n.props['data-filter-status']), ['all', 'active', 'archived'])
+    assert.equal(collectByProp(tree, 'data-filter-kind').length, 0, '不再提供事件/未决类型筛选按钮')
+    assert.deepEqual(collectByProp(tree, 'data-mem-view').map((n) => n.props['data-mem-view']), ['long', 'hot'], '子视图只剩主题笔记与热缓冲')
 
     // 打开详情
     collectByProp(tree, 'data-memory-id').find((n) => n.props['data-memory-id'] === state.note.id).props.onClick()
@@ -137,7 +117,11 @@ test('记忆页:工作区主题笔记可列出/按类型筛选/看详情,并归�
     assert.ok(textOf(tree).includes('不要用 npm。'))
     assert.ok(textOf(tree).includes('c_1, c_2'), '详情显示来源纪要 id')
     assert.ok(textOf(tree).includes('memNoteRevision'))
-    assert.equal(collectByProp(tree, 'data-action').some((n) => n.props['data-action'] === 'memory-sensitive'), false, '主题笔记不显示敏感标记按钮')
+    assert.equal(
+      collectByProp(tree, 'data-action').some((n) => ['memory-sensitive', 'memory-confirm', 'memory-reject'].includes(n.props['data-action'])),
+      false,
+      '旧的敏感/确认/拒绝动作已退役,主题笔记详情不显示它们',
+    )
     assert.ok(collectByProp(tree, 'data-action').some((n) => n.props['data-action'] === 'memory-archive'))
     assert.ok(collectByProp(tree, 'data-action').some((n) => n.props['data-action'] === 'memory-hide'))
 

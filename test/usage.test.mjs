@@ -15,11 +15,12 @@ const NOW = Date.parse('2026-11-10T12:00:00.000Z')
 const iso = (ms) => new Date(ms).toISOString()
 const today = () => localDay(NOW)
 
-function makeStore({ persisted = true, days, recent, memories, hotbuffer, outbox, audit } = {}) {
+function makeStore({ persisted = true, days, recent, memories, notes, hotbuffer, outbox, audit } = {}) {
   return {
     usage: { days: days ?? memoryTable(), recent: recent ?? memoryTable() },
     usagePersisted: persisted,
     memories: memories ?? memoryTable(),
+    notes: notes ?? memoryTable(),
     hotbuffer: hotbuffer ?? memoryTable(),
     outbox: outbox ?? memoryTable(),
     audit: audit ?? memoryTable(),
@@ -178,8 +179,9 @@ test('使用观测:不落盘时(域未持久化 / usageLog=false)照常计数,�
   }
 })
 
-test('使用观测:R9 只读统计(条数/重复/队列/体积)与 60s 缓存;过期候选随 §16 删除', async () => {
+test('使用观测:R9 只读统计(笔记/控制记录/重复/队列/体积)与 60s 缓存;退役旧行与过期候选不计', async () => {
   const memories = memoryTable()
+  const notes = memoryTable()
   const hotbuffer = memoryTable()
   const outbox = memoryTable()
   const audit = memoryTable()
@@ -193,86 +195,133 @@ test('使用观测:R9 只读统计(条数/重复/队列/体积)与 60s 缓存;�
   })
   await memories.put('m_3', { id: 'm_3', kind: 'rule', content: 'bbb', status: 'staged', workspaceId: 'w', sessionId: 's', evidence: [] })
   await memories.put('m_4', { id: 'm_4', kind: 'soul', content: 'ccc', status: 'archived', hidden: true, workspaceId: 'w', sessionId: 's', evidence: [] })
-  // §16.3.1:事件的"旧"由时间衰减表达,不再有 expiresAt / validUntil 这层"过期候选"。
-  // 这里故意带旧字段,锁住"过期统计已整块删除"——如果谁把它加回来,下面两条会红。
+  // 历史旧行仍可能留在旧表中:带旧过期字段也不得进入现行 counts、重复组或体积估算。
   await memories.put('m_6', {
     id: 'm_6', kind: 'pending', entity: 'dsh-future', content: 'DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD6',
     status: 'active', expiresAt: iso(NOW + 30 * DAY), validUntil: iso(NOW - 30 * DAY),
     workspaceId: 'w', sessionId: 's', evidence: [],
   })
+  // 保留的控制类记录:两条同 kind + 规范化 entity + 正文前 40 字符的律法,形成重复候选组。
+  const duplicateHead = '重复候选规则正文-ABCDEFGHIJKLMNOPQRSTUVWXYZ-0123456789'
+  await memories.put('m_7', {
+    id: 'm_7', kind: 'rule', entity: 'Dsh', content: duplicateHead,
+    status: 'active', workspaceId: 'w', sessionId: 's', evidence: [],
+  })
+  await memories.put('m_8', {
+    id: 'm_8', kind: 'rule', entity: 'dsh', content: duplicateHead,
+    status: 'active', workspaceId: 'w', sessionId: 's', evidence: [],
+  })
+  const noteRow = (id, overrides = {}) => ({
+    id, kind: 'note', scope: 'workspace', scopeId: 'w', workspaceId: 'w', workspaceLabel: 'w',
+    title: `主题 ${id}`, scopeNote: '范围', blocks: [{ id: 'b1', role: 'summary', text: `正文 ${id}` }],
+    content: `【主题 ${id}】\n范围：范围\n正文 ${id}`, topic: `主题 ${id}`, sourceCaptureIds: [`c_${id}`],
+    revision: 1, status: 'active', source: 'unknown', importance: 6, confidence: 0.8,
+    eventTime: iso(NOW), createdAt: iso(NOW), updatedAt: iso(NOW), evidence: [], sessionId: '', ...overrides,
+  })
+  // 主题笔记:active/archived/hidden 各自计数;hidden 不再算可用的 active 笔记。
+  await notes.put('n_1', noteRow('n_1'))
+  await notes.put('n_2', noteRow('n_2', { status: 'archived' }))
+  await notes.put('n_3', noteRow('n_3', { hidden: true }))
+  await notes.put('n_4', noteRow('n_4'))
   await hotbuffer.put('hb_1', { id: 'hb_1', digested: false, content: 'x' })
   await outbox.put('o_1', { id: 'o_1', status: 'pending', createdAt: iso(NOW - 2 * DAY) })
   await outbox.put('o_2', { id: 'o_2', status: 'dead', createdAt: iso(NOW - 5 * DAY) })
   await audit.put('a_1', { id: 'a_1', ts: iso(NOW - 3 * DAY), kind: 'x', detail: 'y' })
-  const store = makeStore({ memories, hotbuffer, outbox, audit })
+  const store = makeStore({ memories, notes, hotbuffer, outbox, audit })
   const { usage } = makeUsage(store)
   const stats = usage.poolStats()
   assert.equal(stats.ok, true)
   assert.equal(stats.partial, false)
-  assert.equal(stats.counts.active, 3)
+  // 现行口径:live 控制记录(2 条 active 律法) + 2 条 active 主题笔记。
+  assert.equal(stats.counts.active, 4)
   assert.equal(stats.counts.staged, 1)
-  assert.equal(stats.counts.archived, 1)
-  assert.equal(stats.counts.hidden, 1)
-  assert.equal(stats.counts.event, 2, 'event 2 条')
-  assert.equal(stats.counts.pending, 1, 'pending 1 条')
-  assert.equal(stats.counts.rule, 1, 'rule 1 条')
+  assert.equal(stats.counts.archived, 2, '归档的 SOUL 记录 1 + 归档主题笔记 1')
+  assert.equal(stats.counts.hidden, 2, '隐藏的 SOUL 记录 1 + 隐藏主题笔记 1')
+  assert.equal(stats.counts.note, 4, '主题笔记总数(含 archived/hidden)')
+  assert.equal(stats.counts.rule, 3, '律法候选 1 + active 律法 2')
   assert.equal(stats.counts.soul, 1, 'soul 1 条')
+  assert.equal('event' in stats.counts, false, '旧 event 计数已删除')
+  assert.equal('pending' in stats.counts, false, '旧 pending 计数已删除')
   assert.equal('fact' in stats.counts, false, '旧 kind 计数已删除')
   assert.equal('lesson' in stats.counts, false, '旧 kind 计数已删除')
   assert.equal('episode' in stats.counts, false, '旧 kind 计数已删除')
   assert.equal(stats.counts.hotUndigested, 1)
   assert.equal(stats.counts.outboxPending, 1)
   assert.equal(stats.counts.outboxDead, 1)
-  assert.equal(stats.duplicates.groups, 1, '同 kind+entity(规范化)+正文前 40 字符 = 重复候选组')
+  assert.equal(stats.duplicates.groups, 1, '仅 live 控制记录参与同 kind+entity(规范化)+正文前 40 字符的重复候选组')
   assert.equal(stats.duplicates.maxGroup, 2)
-  // §16(B4=b):`expired.states` / `expired.validUntil` 随 temporal / expiresAt / validUntil 删除。
   assert.equal('expired' in stats, false, '过期候选统计整块退场(§14.7 口径已改)')
   assert.equal(stats.queue.oldestPendingAgeDays, 2)
   assert.equal(stats.audit.total, 1)
   assert.ok(stats.volume.totalBytes > 0)
+  assert.ok(stats.volume.notes > 0, '主题笔记文本体积计入')
+  assert.ok(stats.volume.memories > 0, 'live 控制记录文本体积计入')
   assert.equal(stats.cacheTtlMs, 60_000)
   // 缓存:数据变了但 TTL 内仍返回旧值;refresh 绕过缓存
-  await memories.put('m_5', { id: 'm_5', kind: 'event', content: 'ddd', status: 'active', workspaceId: 'w', sessionId: 's', evidence: [] })
-  assert.equal(usage.poolStats().counts.active, 3, 'TTL 内走缓存')
-  assert.equal(usage.poolStats({ refresh: true }).counts.active, 4, 'refresh 重新计算')
+  await notes.put('n_5', noteRow('n_5'))
+  assert.equal(usage.poolStats().counts.active, 4, 'TTL 内走缓存')
+  assert.equal(usage.poolStats().counts.note, 4, 'TTL 内笔记数也不变')
+  const refreshed = usage.poolStats({ refresh: true })
+  assert.equal(refreshed.counts.active, 5, 'refresh 重新计算')
+  assert.equal(refreshed.counts.note, 5)
 })
 
-test('使用观测:体积估算跳过 vectors(P2-B;旧实现整条 JSON.stringify 会卡住页面统计)', async () => {
-  const bigVectors = {
+test('使用观测:体积估算跳过 vectors(主题笔记与控制记录),退役旧行不计量', async () => {
+  const vectorsOf = (dim) => ({
     'bge-m3-local': {
-      dim: 1024,
+      dim,
       at: iso(NOW),
-      chunks: [{ text: '正文', embedding: Array.from({ length: 1024 }, (_, i) => i / 1024) }],
+      chunks: [{ text: '正文', embedding: Array.from({ length: dim }, (_, i) => i / dim) }],
     },
+  })
+  const note = {
+    id: 'n_vectors', kind: 'note', scope: 'workspace', scopeId: 'A:/demo', workspaceId: 'A:/demo',
+    workspaceLabel: 'demo', title: '带向量的主题笔记', scopeNote: '范围',
+    blocks: [{ id: 'b1', role: 'summary', text: '带向量的记忆正文' }],
+    content: '【带向量的主题笔记】\n范围：范围\n带向量的记忆正文', topic: '带向量的主题笔记',
+    sourceCaptureIds: ['c_1'], revision: 1, status: 'active', source: 'unknown', importance: 6, confidence: 0.8,
+    eventTime: iso(NOW), createdAt: iso(NOW), updatedAt: iso(NOW), evidence: [], sessionId: '',
+    tz: 'UTC', vectors: vectorsOf(1024),
   }
-  const record = {
-    id: 'm_vectors', kind: 'event', entity: 'dsh', content: '带向量的记忆正文',
+  const rule = {
+    id: 'm_rule', kind: 'rule', entity: 'dsh', content: '带向量的行为律法正文',
     status: 'active', workspaceId: 'w', sessionId: 's', evidence: [], createdAt: iso(NOW),
-    vectors: bigVectors,
+    vectors: vectorsOf(2048),
+  }
+  const retired = {
+    id: 'm_retired_vectors', kind: 'event', entity: 'dsh', content: '已退役旧事件带更大向量',
+    status: 'active', workspaceId: 'w', sessionId: 's', evidence: [], createdAt: iso(NOW),
+    vectors: vectorsOf(4096),
   }
   const memories = memoryTable()
-  await memories.put('m_vectors', record)
-  const { usage } = makeUsage(makeStore({ memories }))
+  await memories.put(rule.id, rule)
+  await memories.put(retired.id, retired)
+  const notes = memoryTable()
+  await notes.put(note.id, note)
+  const { usage } = makeUsage(makeStore({ memories, notes }))
   const stats = usage.poolStats({ refresh: true })
 
-  const withoutVectors = (() => {
-    const { vectors: _vectors, ...rest } = record
+  const withoutVectors = (value) => {
+    const { vectors: _vectors, ...rest } = value
     return rest
-  })()
-  const expected = Buffer.byteLength(JSON.stringify(withoutVectors), 'utf8')
-  assert.equal(stats.volume.memories, expected, '体积只量非向量字段')
-  const full = Buffer.byteLength(JSON.stringify(record), 'utf8')
-  assert.ok(full > expected * 20, `夹具里向量必须占绝对大头(全额 ${full} / 估算 ${expected}),否则这条断言证明不了什么`)
-
-  // 换一份更大的向量:估算值必须不变(说明根本没序列化它)。
-  const bigger = {
-    ...record,
-    vectors: { 'bge-m3-local': { ...bigVectors['bge-m3-local'], chunks: [{ text: '正文', embedding: Array.from({ length: 4096 }, (_, i) => i / 4096) }] } },
   }
-  await memories.put('m_vectors', bigger)
+  const expectedNote = Buffer.byteLength(JSON.stringify(withoutVectors(note)), 'utf8')
+  const expectedRule = Buffer.byteLength(JSON.stringify(withoutVectors(rule)), 'utf8')
+  assert.equal(stats.volume.notes, expectedNote, '主题笔记体积只量非向量字段')
+  assert.equal(stats.volume.memories, expectedRule, 'live 控制记录体积只量非向量字段,退役旧行不计')
+  assert.equal(stats.volume.totalBytes, expectedNote + expectedRule, 'totalBytes 是全部现行表非向量文本量之和')
+  const fullNote = Buffer.byteLength(JSON.stringify(note), 'utf8')
+  assert.ok(fullNote > expectedNote * 10, `夹具里向量必须占绝对大头(全额 ${fullNote} / 估算 ${expectedNote}),否则这条断言证明不了什么`)
+  assert.equal(stats.counts.note, 1)
+  assert.equal(stats.counts.rule, 1)
+  assert.equal('event' in stats.counts, false, '退役旧事件不计量也不计数')
+
+  // 换一份更大的向量:非向量字段未变,估算值必须不变(说明根本没序列化它)。
+  await notes.put(note.id, { ...note, vectors: vectorsOf(8192) })
   const stats2 = usage.poolStats({ refresh: true })
-  assert.equal(stats2.volume.memories, expected, '向量长度变了,文本体积估算不变')
-  assert.ok(stats2.volume.totalBytes === expected, 'totalBytes 同样是"非向量文本量"的估算口径')
+  assert.equal(stats2.volume.notes, expectedNote, '向量长度变了,文本体积估算不变')
+  assert.equal(stats2.volume.memories, expectedRule)
+  assert.equal(stats2.volume.totalBytes, expectedNote + expectedRule)
 })
 
 test('使用观测:质量分档与聚合函数的边界', () => {

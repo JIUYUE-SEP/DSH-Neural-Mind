@@ -165,7 +165,60 @@ function fakeReqRes(body, headers = {}) {
   return { req, res }
 }
 
-test('/neural-mind/api:stats/list/confirm/reject/audit + 同源校验', async () => {
+/** 现行主题笔记夹具(workspace scope;形状对齐 lib/schema.js noteRecord)。 */
+function noteRecord(over = {}) {
+  const scope = over.scope ?? 'workspace'
+  const workspaceId = over.workspaceId ?? '/repo/a'
+  const content = over.content ?? '当前主题笔记正文'
+  return {
+    id: over.id,
+    kind: 'note',
+    scope,
+    scopeId: over.scopeId ?? (scope === 'global' ? '__global__' : workspaceId),
+    workspaceId: scope === 'global' ? (over.workspaceId ?? '__global__') : workspaceId,
+    workspaceLabel: over.workspaceLabel ?? (scope === 'global' ? '关于用户' : workspaceId),
+    title: over.title ?? '主题笔记',
+    scopeNote: over.scopeNote ?? '只记当前工作区的约定',
+    blocks: over.blocks ?? [{ id: 'b1', role: 'summary', text: content }],
+    content,
+    topic: over.topic ?? '主题',
+    sourceCaptureIds: over.sourceCaptureIds ?? [],
+    revision: 1,
+    status: 'active',
+    source: 'user',
+    importance: 6,
+    confidence: 0.8,
+    eventTime: '2026-12-19T01:00:00.000Z',
+    createdAt: '2026-12-19T01:00:00.000Z',
+    updatedAt: '2026-12-19T03:00:00.000Z',
+    evidence: [],
+    sessionId: 's-note',
+    hidden: false,
+    ...over,
+  }
+}
+
+/** 共享 memories 表里仍生效的控制类记录(律法/SOUL 提议)。 */
+function controlRecord(over = {}) {
+  return {
+    id: over.id ?? 'm_control',
+    content: over.content ?? '控制类记录',
+    kind: 'rule',
+    source: 'assistant',
+    importance: 6,
+    confidence: 0.7,
+    eventTime: '2026-12-19T01:00:00.000Z',
+    createdAt: '2026-12-19T01:00:00.000Z',
+    workspaceId: '/repo/a',
+    sessionId: 's-api',
+    evidence: [],
+    status: 'staged',
+    stagedBy: 'model',
+    ...over,
+  }
+}
+
+test('/neural-mind/api:stats/list/audit + 同源校验(现行 notes/规则样本,旧 confirm/reject 已退役)', async () => {
   const fake = createFakeCtx({})
   let route = null
   fake.ctx.get = (name) => {
@@ -178,13 +231,22 @@ test('/neural-mind/api:stats/list/confirm/reject/audit + 同源校验', async ()
     }
     return undefined
   }
+  const noteId = `n_${'1'.repeat(20)}`
+  fake.tables.memories = memoryTable()
+  fake.tables.notes = memoryTable()
+  fake.tables.captures = memoryTable()
+  await fake.tables.memories.put('m_rule_staged', controlRecord({ id: 'm_rule_staged', content: '暂存的律法候选', kind: 'rule', status: 'staged' }))
+  await fake.tables.memories.put('m_rule_active', controlRecord({ id: 'm_rule_active', content: '已生效的行为律法', kind: 'rule', status: 'active' }))
+  await fake.tables.memories.put('m_soul_archived', controlRecord({ id: 'm_soul_archived', content: '归档的 SOUL 提议', kind: 'soul', entity: 'soul', status: 'archived' }))
+  fake.tables.memories.put('m_old_event', controlRecord({ id: 'm_old_event', content: '退役旧事件正文', kind: 'event', status: 'active' }))
+  fake.tables.memories.put('m_old_pending', controlRecord({ id: 'm_old_pending', content: '退役旧未决正文', kind: 'pending', status: 'active' }))
+  await fake.tables.notes.put(noteId, noteRecord({
+    id: noteId, workspaceId: '/repo/a', workspaceLabel: 'a',
+    title: '发布流程', content: '【发布流程】\n范围：只记当前工作区的约定\n发布前先跑完全部测试',
+  }))
   apply(fake.ctx, Config['~standard'].validate({ extractEnabled: false, semanticSearch: vectorSearch() }).value)
   try {
     assert.ok(await waitFor(() => route !== null), '路由已注册')
-    const remember = [...fake.tools.values()].find((d) => d.name === 'memory_remember')
-    const agent = { session: fakeSession('s-api', {}) }
-    await remember.execute({ content: '暂存的一条 model-auto 记忆' }, { agent })
-    await remember.execute({ content: '已确认的用户约定', confirm: true }, { agent })
 
     const call = async (payload, headers) => {
       const { req, res } = fakeReqRes(payload, headers)
@@ -197,51 +259,60 @@ test('/neural-mind/api:stats/list/confirm/reject/audit + 同源校验', async ()
     assert.equal(forbidden.status, 403)
 
     const stats = await call({ action: 'stats' })
-    assert.equal(stats.body.staged, 1)
-    assert.equal(stats.body.active, 1)
+    assert.equal(stats.body.staged, 1, '暂存律法候选计入旧字段')
+    assert.equal(stats.body.active, 1, '已生效律法计入旧字段')
+    assert.equal(stats.body.archived, 1, '归档 SOUL 提议计入旧字段')
+    assert.equal(stats.body.notes.total, 1, '主题笔记单独计数')
+    assert.equal(stats.body.notes.active, 1)
+    assert.equal(stats.body.notes.workspace.active, 1)
+    assert.equal(stats.body.notes.hidden, 0)
 
     const staged = await call({ action: 'list', status: 'staged' })
     assert.equal(staged.body.total, 1)
     const target = staged.body.rows[0]
-    assert.equal(target.content, '暂存的一条 model-auto 记忆')
-    assert.deepEqual(fake.tables.memories.get(target.id).evidence, [], 'staged 证据恒从 0 起步(§3.3)')
+    assert.equal(target.content, '暂存的律法候选')
+    assert.equal(target.kind, 'rule')
+    assert.deepEqual(fake.tables.memories.get(target.id).evidence, [], '暂存律法证据恒从 0 起步')
 
-    const confirmed = await call({ action: 'confirm', id: target.id })
-    assert.equal(confirmed.body.row.status, 'active', '暂存确认转正')
-    const confirmedRecord = fake.tables.memories.get(target.id)
-    assert.equal(confirmedRecord.evidence.length, 1, '人工确认记一笔印证(§5.3)')
-    assert.equal(confirmedRecord.evidence[0].kind, 'reinforce')
-    assert.equal(confirmedRecord.evidence[0].weight, 1, '人工确认 = 用户权重 1.0(evidenceWeights.user 的落点)')
-    // R13b:界面确认是工具之外的可信信号,单独记 confirmedByUser,来源措辞升到"你确认过"
-    assert.equal(confirmedRecord.confirmedByUser, true, '界面确认记 confirmedByUser')
-    assert.equal(confirmed.body.row.confirmedByUser, true, 'API 行里也透出 confirmedByUser')
-    assert.equal(confirmed.body.row.sourceTier, 'confirmed', '来源档位 = confirmed')
+    const retired = await call({ action: 'list', kind: 'event' })
+    assert.equal(retired.body.total, 0, '旧事件历史行不再出现在列表')
+    const retiredPending = await call({ action: 'list', kind: 'pending' })
+    assert.equal(retiredPending.body.total, 0, '旧未决历史行不再出现在列表')
+    const notesListed = await call({ action: 'list', scope: 'memory' })
+    assert.equal(notesListed.body.total, 1)
+    assert.equal(notesListed.body.rows[0].id, noteId)
+    assert.equal(notesListed.body.rows[0].kind, 'note')
+    assert.equal(notesListed.body.rows[0].status, 'active')
+    assert.ok(notesListed.body.rows[0].content.includes('发布前先跑完全部测试'))
 
-    const rejected = await call({ action: 'reject', id: target.id })
-    assert.equal(rejected.body.error, '该记忆不在暂存区')
-
-    const audit = await call({ action: 'audit' })
-    assert.ok(audit.body.rows.some((r) => r.kind === 'staging-confirmed'), '确认动作进审计')
-
-    const search = await call({ action: 'search', query: '用户约定' })
-    assert.ok(search.body.rows.length >= 1, '引擎搜索可用')
+    const search = await call({ action: 'list', scope: 'memory', query: '发布流程' })
+    assert.equal(search.body.rows.length, 1, '列表字面筛选仍可用')
+    const semanticDown = await call({ action: 'search', query: '发布流程' })
+    assert.equal(semanticDown.body.ok, false, '重排未就绪时语义搜索 fail-closed,不退回字面')
 
     // 规则一(审查 C6):记忆页列表与语义/字面同一口径——hidden 全域不可见。
-    // hard forget 仍是记录上的元数据(不物理删除),只是浏览列表不再展示它。
+    // hard forget 仍是主题笔记上的元数据(不物理删除),只是浏览列表不再展示它。
     const forget = [...fake.tools.values()].find((d) => d.name === 'memory_forget')
-    await forget.execute({ id: target.id, hard: true }, { agent })
-    const forgotten = fake.tables.memories.get(target.id)
-    assert.equal(forgotten.hidden, true, '硬屏蔽仍是记录上的元数据(不物理删除)')
-    const archived = await call({ action: 'list', status: 'archived' })
-    assert.equal(archived.body.rows.some((r) => r.id === target.id), false, 'hidden 不再出现在浏览列表')
+    assert.ok(forget !== undefined, 'memory_forget 工具已注册')
+    const agent = { session: fakeSession('s-api', { cwd: '/repo/a' }) }
+    const forgottenText = await forget.execute({ id: noteId, hard: true }, { agent })
+    assert.match(forgottenText.text, /已彻底隐藏主题笔记/, forgottenText.text)
+    const forgotten = fake.tables.notes.get(noteId)
+    assert.equal(forgotten.hidden, true, '硬屏蔽仍是主题笔记上的元数据(不物理删除)')
+    assert.equal(forgotten.status, 'archived')
+    const archived = await call({ action: 'list', scope: 'memory', status: 'archived' })
+    assert.equal(archived.body.rows.some((r) => r.id === noteId), false, 'hidden 不再出现在浏览列表')
     const activeRow = await call({ action: 'list', status: 'active' })
     assert.ok(activeRow.body.rows.every((r) => r.hidden === false), '普通行不带屏蔽标记')
+
+    const audit = await call({ action: 'audit' })
+    assert.ok(audit.body.rows.some((r) => r.kind === 'forget-hard-note'), '当前操作动作进审计')
   } finally {
     await fake.dispose()
   }
 })
 
-test('/neural-mind/api:workspaces 返回工作区列表与停用标记(v1.14)', async () => {
+test('/neural-mind/api:workspaces 返回工作区列表与停用标记(v1.14,现行笔记来源;旧事件不计入)', async () => {
   const fake = createFakeCtx({})
   let route = null
   fake.ctx.get = (name) => {
@@ -250,20 +321,28 @@ test('/neural-mind/api:workspaces 返回工作区列表与停用标记(v1.14)', 
     if (name === 'tools') return { register: () => () => {} }
     return undefined
   }
+  const noteTime = new Date().toISOString()
+  fake.tables.notes = memoryTable()
+  fake.tables.memories = memoryTable()
+  fake.tables.captures = memoryTable()
+  await fake.tables.notes.put(`n_${'1'.repeat(20)}`, noteRecord({
+    id: `n_${'1'.repeat(20)}`, workspaceId: '/repo/on', scopeId: '/repo/on', workspaceLabel: 'on',
+    content: '启用工作区的现行主题笔记', createdAt: noteTime, updatedAt: noteTime, eventTime: noteTime,
+  }))
+  await fake.tables.notes.put(`n_${'2'.repeat(20)}`, noteRecord({
+    id: `n_${'2'.repeat(20)}`, workspaceId: '/repo/off', scopeId: '/repo/off', workspaceLabel: 'off',
+    content: '停用工作区的现行主题笔记', createdAt: noteTime, updatedAt: noteTime, eventTime: noteTime,
+  }))
+  fake.tables.memories.put('m_retired_ws', controlRecord({
+    id: 'm_retired_ws', kind: 'event', content: '退役旧事件不应贡献工作区', workspaceId: '/repo/retired',
+    workspaceLabel: 'retired', status: 'active',
+  }))
   apply(fake.ctx, Config['~standard'].validate({
     extractEnabled: false,
     disabledWorkspaces: ['/repo/off'],
   }).value)
   try {
     assert.ok(await waitFor(() => route !== null), '路由已注册')
-    const time = new Date().toISOString()
-    const record = (id, workspaceId, workspaceLabel) => ({
-      id, content: `内容 ${id}`, kind: 'event', source: 'user', importance: 5, confidence: 0.9,
-      eventTime: time, workspaceId, workspaceLabel, sessionId: 's', evidence: [],
-      status: 'active', createdAt: time,
-    })
-    await fake.tables.memories.put('m_on', record('m_on', '/repo/on', 'on'))
-    await fake.tables.memories.put('m_off', record('m_off', '/repo/off', 'off'))
     const { req, res } = fakeReqRes({ action: 'workspaces' })
     await route.handler(req, res)
     assert.equal(res.status, 200)
@@ -274,6 +353,7 @@ test('/neural-mind/api:workspaces 返回工作区列表与停用标记(v1.14)', 
     assert.equal(byId.get('/repo/on').count, 1, '活跃条数')
     assert.equal(byId.get('/repo/off').disabled, true, '停用列表里的工作区')
     assert.equal(byId.get('/repo/off').label, 'off')
+    assert.equal(byId.has('/repo/retired'), false, '退役旧事件不贡献工作区行')
   } finally {
     await fake.dispose()
   }
@@ -373,7 +453,7 @@ test('/neural-mind/api:embedKey 保存/状态/清除走 credentials 且不回显
   }
 })
 
-test('/neural-mind/api owner 搜索:只有外部 + 隐私工作区时不外发;字面回退仍全池,private 行带标记', async () => {
+test('/neural-mind/api owner 搜索:只有外部 + 隐私工作区时不外发;fail-closed 不带字面结果;list 仍可见 private 标记', async () => {
   const fake = createFakeCtx({})
   let route = null
   fake.ctx.get = (name) => {
@@ -390,24 +470,33 @@ test('/neural-mind/api owner 搜索:只有外部 + 隐私工作区时不外发;�
   // 而"从 private workspace 写入的记忆"按隐私纪律不送外部 embedding(没有 chunks),
   // 用 memory_remember 现场写就只能测到 1 条——那是隐私通道的性质,不是 owner 视图的性质。
   // 本用例测的是 owner 视图(全池可见 + private 标记 + 不受冷启动收紧),所以夹具直接给向量。
-  const seeded = (id, content, workspaceId) => withLexVectors({
+  const now = new Date().toISOString()
+  const seeded = (id, content, workspaceId) => withLexVectors(noteRecord({
     id,
     content,
-    kind: 'event',
+    title: content,
+    blocks: [{ id: 'b1', role: 'summary', text: content }],
+    eventTime: now,
+    createdAt: now,
+    updatedAt: now,
+    workspaceId,
+    scopeId: workspaceId,
+    workspaceLabel: workspaceId,
     source: 'user',
     importance: 5,
     confidence: 0.8,
-    eventTime: new Date().toISOString(),
-    workspaceId,
-    workspaceLabel: workspaceId,
     sessionId: 's-seed',
-    evidence: [],
-    status: 'active',
-    createdAt: new Date().toISOString(),
-  })
+    vectorsRevision: 1,
+  }))
   fake.tables.memories = memoryTable()
-  fake.tables.memories.put('m_owner_public', seeded('m_owner_public', 'owner public pnpm', '/nonexistent-a'))
-  fake.tables.memories.put('m_owner_private', seeded('m_owner_private', 'owner private pnpm', '/nonexistent-priv'))
+  fake.tables.notes = memoryTable()
+  fake.tables.captures = memoryTable()
+  fake.tables.memories.put('m_owner_retired', controlRecord({
+    id: 'm_owner_retired', kind: 'event', content: 'owner retired pnpm event', workspaceId: '/nonexistent-a',
+    workspaceLabel: '/nonexistent-a', status: 'active',
+  }))
+  fake.tables.notes.put('n_owner_public0000001', seeded('n_owner_public0000001', 'owner public pnpm', '/nonexistent-a'))
+  fake.tables.notes.put('n_owner_private000001', seeded('n_owner_private000001', 'owner private pnpm', '/nonexistent-priv'))
   apply(fake.ctx, Config['~standard'].validate({
     extractEnabled: false,
     privateWorkspaces: ['/nonexistent-priv'],
@@ -420,20 +509,18 @@ test('/neural-mind/api owner 搜索:只有外部 + 隐私工作区时不外发;�
       await route.handler(req, res)
       return { status: res.status, body: JSON.parse(res.body) }
     }
-    // 规则二(审查 C5):只有外部后端 + 配了隐私工作区 → 主人视角语义搜索**不外发**。
-    // 请求本身成功(字面结果照给),被挡的是语义那一条路,所以 ok 为 true 且单列 semanticBlocked;
-    // 回 ok:false 会被客户端当成异常清空 rows。
+    // 规则二(审查 C5):只有外部后端 + 配了隐私工作区 → 主人视角语义搜索**不外发**且 fail-closed。
     const search = await call({ action: 'search', query: 'pnpm' })
-    assert.equal(search.body.ok, true, '语义被策略挡住不是请求失败')
+    assert.equal(search.body.ok, false, '语义被隐私策略挡住时明确失败,不返回字面结果')
     assert.equal(search.body.semanticBlocked, true, '单独的标记说明这一档的成因')
     assert.match(search.body.semanticBlockedReason, /不外发/, '理由说清"不外发"')
-    assert.equal(search.body.matchedBy, 'literal')
+    assert.match(search.body.error, /不外发/)
     assert.equal(search.body.semanticAvailable, false)
-    assert.equal(search.body.rows.length, 2, '字面回退返回全池(含隐私工作区)')
-    assert.equal(search.body.rows.filter((r) => r.private).length, 1, 'private 行带标记')
-    assert.ok(search.body.rows.every((r) => typeof r.workspaceId === 'string'), '行带 workspaceId')
+    assert.equal(Object.hasOwn(search.body, 'rows'), false, 'fail-closed 不带字面结果')
     const list = await call({ action: 'list' })
     assert.equal(list.body.total, 2, 'list 与 owner 搜索可见集合一致')
+    assert.equal(list.body.rows.filter((r) => r.private).length, 1, 'private 行带标记')
+    assert.ok(list.body.rows.every((r) => typeof r.workspaceId === 'string'), '行带 workspaceId')
   } finally {
     await fake.dispose()
   }
@@ -524,22 +611,26 @@ test('/neural-mind/api:profile 读/写画像文件(单入口;原子写 + 0600 + 
     const audit = await call({ action: 'audit' })
     assert.ok(audit.body.rows.some((r) => r.kind === 'profile-saved'), '写盘进审计')
 
-    const tooLong = await call({ action: 'profileSave', content: 'x'.repeat(20_001) })
-    assert.equal(tooLong.body.ok, false)
-    assert.match(tooLong.body.error, /超过上限/)
-
-    // R13a:源文件本身超长 → snapshot 只给前 20,000 字符;此时保存必须拒绝,
-    // 否则用户一保存就会把截断后的版本写回去,文件尾部永久丢失(真正的数据丢失)。
+    // 取消字数上限:超过旧 20,000 上限的长文可保存,快照与原样回存都保留全文。
+    const longText = `${'x'.repeat(20_001)}\nTAIL-KEEP-ME`
+    const longSaved = await call({ action: 'profileSave', content: longText })
+    assert.equal(longSaved.body.ok, true, JSON.stringify(longSaved.body))
+    assert.equal(longSaved.body.chars, longText.length)
+    assert.equal(await readFile(file, 'utf8'), longText, '长文完整落盘')
     const oversized = `${'画'.repeat(20_000)}TAIL-KEEP-ME`
     await writeFile(file, oversized, 'utf8')
     const shot = await call({ action: 'profile' })
-    assert.equal(shot.body.truncated, true, '超长文件被截断显示')
-    assert.equal(shot.body.content.length, 20_000, '只返回前 20,000 字符')
-    assert.ok(!shot.body.content.includes('TAIL-KEEP-ME'), '尾部不在返回内容里')
-    const refused = await call({ action: 'profileSave', content: '## 本人\n- 精简后\n' })
-    assert.equal(refused.body.ok, false, '源文件超长时拒绝保存')
-    assert.match(refused.body.error, /拒绝保存/, refused.body.error)
-    assert.equal((await readFile(file, 'utf8')), oversized, '原文件一字未动(尾部没丢)')
+    assert.equal(shot.body.content, oversized, '超长文件快照返回全文,尾部也在')
+    assert.equal(shot.body.chars, oversized.length)
+    assert.equal('truncated' in shot.body, false, '不再有截断标记')
+    assert.equal('maxChars' in shot.body, false, '不再有字数上限字段')
+    const roundTrip = await call({ action: 'profileSave', content: shot.body.content })
+    assert.equal(roundTrip.body.ok, true, '页面拿到的全文可原样保存')
+    assert.equal((await readFile(file, 'utf8')), oversized, '原文件全文原样回存,尾部没丢')
+    const replaced = `${'改'.repeat(25_000)}\n新尾部`
+    const savedLongAgain = await call({ action: 'profileSave', content: replaced })
+    assert.equal(savedLongAgain.body.ok, true)
+    assert.equal(await readFile(file, 'utf8'), replaced, '超长源文件可被页面改存另一份长文')
   } finally {
     await fake.dispose()
     await rm(dir, { recursive: true, force: true })

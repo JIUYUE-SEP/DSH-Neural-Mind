@@ -8,7 +8,7 @@
  *  - 写入一律断言 `[{ op:"set"|"unset", path, value? }]` 的**精确序列**;
  *  - fetch 用 `makeFetchRouter` 按 action 路由,`calls` 记录调用序列。
  *
- * 覆盖:41 字段闭合 / 分组折叠 / 全部展开收起 / 搜索(键名·标签·说明·中文)/
+ * 覆盖:43 字段闭合 / 分组折叠 / 全部展开收起 / 搜索(键名·标签·说明·中文)/
  * 诊断卡(正常·异常·跳转)/ 数字校验 / 已覆盖+重置 / 四类控件写入 ops /
  * 工作区勾选·搜索·全选·手动 / 空列表·接口失败 / 只读态 / 不可用态 / 写入失败 /
  * 密钥管理 + 连接测试 / 模型路由下拉(选中·清单外·写回路径·拉取失败退化·部分失败提示·
@@ -23,7 +23,7 @@ import { labelKeyOf, descKeyOf } from '../lib/client/config-fields.js'
 import { kernelErrorKeyOf } from '../lib/client/model-panel.js'
 import { zh as zhConfig, en as enConfig } from '../lib/client/i18n/config.js'
 
-/** 记忆页 41 个可编辑配置键清单(原 39 项 + 本地重排 2 项,顺序不敏感)。 */
+/** 记忆页 43 个可编辑配置键清单(原 45 项 − 身份卡字数上限 − 已退役的攒批轮数,顺序不敏感)。 */
 const SPEC_KEYS = [
   'privateWorkspaces',
   'disabledWorkspaces',
@@ -49,7 +49,6 @@ const SPEC_KEYS = [
   'rerank.enabled',
   'rerank.modelPath',
   'extractEnabled',
-  'extractBatchTurns',
   'extractIdleMinutes',
   'toolOutputStorage',
   'toolOutputOverrides',
@@ -58,6 +57,10 @@ const SPEC_KEYS = [
   'llm.extract',
   'llm.overview',
   'autoRecall',
+  'soulEnabled',
+  'profileEnabled',
+  'identityEnabled',
+  'rulesEnabled',
   'injectMaxItems',
   'injectMaxChars',
   'sessionInjectMaxChars',
@@ -65,9 +68,8 @@ const SPEC_KEYS = [
   'curation.ruleBudgetChars',
   'profileFile',
   'profilePollSeconds',
-  // §17 身份卡:全局一份文件 + 注入上限 + 外部手改探测间隔
+  // §17 身份卡:全局一份文件 + 外部手改探测间隔(字数上限已取消,不再在配置面)
   'identityFile',
-  'identityMaxChars',
   'identityPollSeconds',
   // §17 子代理可见性:三选一枚举(rules-only / same-mind / all)
   'subagentStaticSections',
@@ -245,19 +247,19 @@ async function commitField(ctx, key, text) {
   return ctx.settle()
 }
 
-// ── ① 契约:41 个键 / 导出形状 / 动态词典齐全 ──────────────────────────────
+// ── ① 契约:43 个键 / 导出形状 / 动态词典齐全 ──────────────────────────────
 
-test('配置键闭合:GROUPS 恰好覆盖约定的 41 个键(含 curation / 模型路由 / 身份卡 / 本地重排),ConfigCard / GROUPS 照旧导出', () => {
+test('配置键闭合:GROUPS 恰好覆盖约定的 43 个键(身份卡字数上限与攒批轮数已退场),ConfigCard / GROUPS 照旧导出', () => {
   assert.equal(typeof ConfigCard, 'function', 'ConfigCard 必须继续导出')
   assert.ok(Array.isArray(GROUPS), 'GROUPS 必须继续导出')
   assert.deepEqual(GROUPS.map((group) => group.id),
-    ['embedding', 'models', 'llm', 'write', 'inject', 'curation', 'privacy', 'profile', 'identity'],
-    '按任务排序:模型与检索(向量/本地模型与内核/提炼与概览模型)→ 记忆行为(写入/注入/整理)→ 隐私与工作区 → 文件位置(画像/身份卡)')
+    ['embedding', 'models', 'llm', 'write', 'inject', 'resident', 'curation', 'privacy', 'profile', 'identity'],
+    '按任务排序:模型与检索 → 记忆行为(写入/注入/常驻层/整理)→ 隐私与工作区 → 文件位置(画像/身份卡)')
   assert.deepEqual(GROUPS.map((group) => group.section),
-    ['models', 'models', 'models', 'memory', 'memory', 'memory', 'privacy', 'files', 'files'],
+    ['models', 'models', 'models', 'memory', 'memory', 'memory', 'memory', 'privacy', 'files', 'files'],
     '每个分组归属一个任务分区')
   assert.deepEqual(GROUPS.map((group) => group.sectionTitle),
-    ['cfgSectionModels', 'cfgSectionModels', 'cfgSectionModels', 'cfgSectionMemory', 'cfgSectionMemory', 'cfgSectionMemory', 'cfgSectionPrivacy', 'cfgSectionFiles', 'cfgSectionFiles'],
+    ['cfgSectionModels', 'cfgSectionModels', 'cfgSectionModels', 'cfgSectionMemory', 'cfgSectionMemory', 'cfgSectionMemory', 'cfgSectionMemory', 'cfgSectionPrivacy', 'cfgSectionFiles', 'cfgSectionFiles'],
     '每个分组带分区标题 key')
   for (const key of ['cfgSectionModels', 'cfgSectionMemory', 'cfgSectionPrivacy', 'cfgSectionFiles']) {
     assert.equal(typeof zhConfig[key], 'string', `zh 缺分区标题 ${key}`)
@@ -265,9 +267,9 @@ test('配置键闭合:GROUPS 恰好覆盖约定的 41 个键(含 curation / 模�
   }
 
   const fields = GROUPS.flatMap((group) => group.fields)
-  assert.equal(fields.length, 41, '字段总数必须恰好 41(在原有 39 项上新增本地重排开关与模型路径 2 项)')
+  assert.equal(fields.length, 43, '字段总数必须恰好 43(原 45 项 − 已取消的 identityMaxChars − 已移除的 extractBatchTurns)')
   assert.deepEqual(fields.map((field) => field.key).sort(), [...SPEC_KEYS].sort(), '键名与 SPEC §8 完全一致')
-  assert.deepEqual(GROUPS.map((group) => group.fields.length), [9, 8, 2, 6, 6, 1, 4, 2, 3], '各组字段数(随新顺序)')
+  assert.deepEqual(GROUPS.map((group) => group.fields.length), [9, 8, 2, 5, 6, 4, 1, 4, 2, 2], '各组字段数(随新顺序)')
   for (const group of GROUPS) {
     const expected = SPEC_KEYS.filter((key) => {
       if (group.id === 'embedding') return key.startsWith('semanticSearch.') && ![
@@ -280,12 +282,13 @@ test('配置键闭合:GROUPS 恰好覆盖约定的 41 个键(含 curation / 模�
         'rerank.enabled', 'rerank.modelPath',
       ].includes(key)
       if (group.id === 'llm') return key === 'llm.extract' || key === 'llm.overview'
-      if (group.id === 'write') return ['extractEnabled', 'extractBatchTurns', 'extractIdleMinutes', 'toolOutputStorage', 'toolOutputOverrides', 'failedToolOutputChars'].includes(key)
+      if (group.id === 'write') return ['extractEnabled', 'extractIdleMinutes', 'toolOutputStorage', 'toolOutputOverrides', 'failedToolOutputChars'].includes(key)
       if (group.id === 'inject') return ['autoRecall', 'injectMaxItems', 'injectMaxChars', 'sessionInjectMaxChars', 'excerptChars', 'subagentStaticSections'].includes(key)
+      if (group.id === 'resident') return ['soulEnabled', 'profileEnabled', 'identityEnabled', 'rulesEnabled'].includes(key)
       if (group.id === 'curation') return key === 'curation.ruleBudgetChars'
       if (group.id === 'privacy') return ['privateWorkspaces', 'disabledWorkspaces', 'sensitiveNoCross', 'sensitiveKeywords'].includes(key)
       if (group.id === 'profile') return key === 'profileFile' || key === 'profilePollSeconds'
-      if (group.id === 'identity') return key.startsWith('identity')
+      if (group.id === 'identity') return key.startsWith('identity') && key !== 'identityEnabled'
       return false
     }).sort()
     assert.deepEqual(group.fields.map((field) => field.key).sort(), expected, `${group.id} 组的字段仍齐全`)
@@ -313,12 +316,22 @@ test('配置键闭合:GROUPS 恰好覆盖约定的 41 个键(含 curation / 模�
     assert.equal(typeof enConfig[key], 'string', `en 缺选项文案 ${key}`)
   }
 
-  // 身份卡三项自成一組(不与画像组混放:画像 = 用户那一侧,身份卡 = agent 这一侧)。
+  // 身份卡两项自成一組(不与画像组混放:画像 = 用户那一侧,身份卡 = agent 这一侧)。
   const identityGroup = GROUPS.find((group) => group.id === 'identity')
   assert.ok(identityGroup !== undefined, '身份卡配置要有独立分组')
   assert.deepEqual(identityGroup.fields.map((field) => field.key),
-    ['identityFile', 'identityMaxChars', 'identityPollSeconds'], '身份卡组三个键')
+    ['identityFile', 'identityPollSeconds'], '身份卡组两个键(字数上限已取消)')
   assert.equal(identityGroup.defaultOpen, false, '只填一次的旋钮,默认收起')
+  // 四层常驻内容各有独立开关,默认全开;配置页默认展开便于找到并关闭。
+  const residentGroup = GROUPS.find((group) => group.id === 'resident')
+  assert.ok(residentGroup !== undefined, '常驻人格与规矩要有独立分组')
+  assert.deepEqual(residentGroup.fields.map((field) => field.key),
+    ['soulEnabled', 'profileEnabled', 'identityEnabled', 'rulesEnabled'], '人格 / 用户说明 / 身份卡 / 行为律法各一个开关')
+  assert.equal(residentGroup.defaultOpen, true, '常驻开关默认展开,不藏起来')
+  assert.match(zhConfig.f_autoRecall, /自动召回记忆（不含人格\/律法\/用户说明\/身份卡）/, '开关名明确只控制动态记忆')
+  assert.match(zhConfig.f_autoRecall_desc, /人格、身份卡、用户说明、行为律法/, '说明写清哪些常驻层不受影响')
+  assert.match(enConfig.f_autoRecall, /Automatic memory recall/, '英文标签同步改名')
+  assert.match(enConfig.f_autoRecall_desc, /not affected/, '英文说明同步撇清常驻层')
   // 模型路由两项的末段(extract / overview)会拼出与既有 f_extractEnabled 无关的 key,
   // 所以它们靠 def.label / def.desc 显式指到 llm 专属文案;这里锁住覆盖真的生效。
   const llmFields = GROUPS.find((group) => group.id === 'llm').fields
@@ -350,12 +363,12 @@ test('配置键闭合:GROUPS 恰好覆盖约定的 41 个键(含 curation / 模�
 
 // ── ② 折叠 / 全部展开收起 ─────────────────────────────────────────────────
 
-test('分组折叠:默认展开「向量检索 / 提炼与概览模型 / 写入与提炼」,点标题展开或收起', async () => {
+test('分组折叠:默认展开「向量检索 / 提炼与概览模型 / 写入与提炼 / 常驻人格与规矩」,点标题展开或收起', async () => {
   const ctx = await renderCard()
   try {
     let tree = ctx.tree()
-    // 默认展开:向量组 5 个非高级字段 + 模型路由 2 个 + 写入组 6 个 = 13 行
-    assert.equal(fieldRows(tree).length, 13, '默认只渲染默认展开组的字段')
+    // 默认展开:向量组 5 个非高级字段 + 模型路由 2 个 + 写入组 5 个 + 常驻层 4 个 = 16 行
+    assert.equal(fieldRows(tree).length, 16, '默认只渲染默认展开组的字段')
     assert.equal(nodeBy(tree, 'data-group', 'embedding').props['aria-expanded'], true)
     assert.equal(nodeBy(tree, 'data-group', 'write').props['aria-expanded'], true)
     // F8:模型路由组默认展开——选错模型会直接让提炼/概览失败,不该藏在折叠里。
@@ -365,17 +378,18 @@ test('分组折叠:默认展开「向量检索 / 提炼与概览模型 / 写入�
     assert.equal(nodeBy(tree, 'data-group', 'inject').props['aria-expanded'], false)
     assert.equal(nodeBy(tree, 'data-group', 'profile').props['aria-expanded'], false)
     assert.equal(nodeBy(tree, 'data-group-wrap', 'privacy').props['data-group-open'], 'false')
+    assert.equal(nodeBy(tree, 'data-group-wrap', 'resident').props['data-group-open'], 'true')
 
     tree = await clickNode(ctx, nodeBy(tree, 'data-group', 'privacy'))
     assert.equal(nodeBy(tree, 'data-group', 'privacy').props['aria-expanded'], true, '点标题展开')
-    assert.equal(fieldRows(tree).length, 17, '展开隐私组后 13 + 4 行')
+    assert.equal(fieldRows(tree).length, 20, '展开隐私组后 16 + 4 行')
     for (const key of ['privateWorkspaces', 'disabledWorkspaces', 'sensitiveNoCross', 'sensitiveKeywords']) {
       assert.ok(fieldRow(tree, key) !== undefined, `展开后出现 ${key}`)
     }
 
     tree = await clickNode(ctx, nodeBy(tree, 'data-group', 'privacy'))
     assert.equal(fieldRows(tree).some((node) => node.props['data-field'] === 'privateWorkspaces'), false, '再点收起')
-    assert.equal(fieldRows(tree).length, 13, '收起后回到 13 行')
+    assert.equal(fieldRows(tree).length, 16, '收起后回到 16 行')
   } finally {
     ctx.restore()
   }
@@ -398,12 +412,12 @@ test('配置卡:订阅 form 快照——宿主推来新值后不手动 rerender 
   }
 })
 
-test('全部展开 / 全部收起:一次渲染 41 个字段行(含高级选项),收起后清空', async () => {
+test('全部展开 / 全部收起:一次渲染 43 个字段行(含高级选项),收起后清空', async () => {
   const ctx = await renderCard()
   try {
     let tree = await clickNode(ctx, nodeBy(ctx.tree(), 'data-action', 'expand'))
     const keys = fieldRows(tree).map((node) => node.props['data-field'])
-    assert.equal(keys.length, 41, '全部展开后 41 个字段行都在')
+    assert.equal(keys.length, 43, '全部展开后 43 个字段行都在')
     assert.deepEqual([...keys].sort(), [...SPEC_KEYS].sort(), '展开的字段集合 = SPEC 清单')
     for (const group of GROUPS) {
       assert.equal(nodeBy(tree, 'data-group-wrap', group.id).props['data-group-open'], 'true', `${group.id} 已展开`)
@@ -430,7 +444,7 @@ test('向量高级选项:默认收起,单独展开后才出现 4 个高级字段
     for (const key of ['semanticSearch.timeoutMs', 'semanticSearch.autoStartCommand', 'semanticSearch.autoStartWaitMs', 'semanticSearch.autoStartWarmup']) {
       assert.ok(fieldRows(tree).some((node) => node.props['data-field'] === key), `展开高级后出现 ${key}`)
     }
-    assert.equal(fieldRows(tree).length, 17, '默认 13 + 高级 4')
+    assert.equal(fieldRows(tree).length, 20, '默认 16 + 高级 4')
   } finally {
     ctx.restore()
   }
@@ -442,8 +456,8 @@ test('配置:页面按任务分区顺序渲染分组标题(模型与检索 → �
     const tree = ctx.tree()
     assert.deepEqual(
       collectByProp(tree, 'data-group').filter((node) => typeof node.props['data-group'] === 'string').map((node) => node.props['data-group']),
-      ['embedding', 'models', 'llm', 'write', 'inject', 'curation', 'privacy', 'profile', 'identity'],
-      '九个分组按任务顺序渲染',
+      ['embedding', 'models', 'llm', 'write', 'inject', 'resident', 'curation', 'privacy', 'profile', 'identity'],
+      '十个分组按任务顺序渲染',
     )
     assert.deepEqual(
       collectByProp(tree, 'data-cfg-section').map((node) => [node.props['data-cfg-section'], collectText(node).join('')]),
@@ -458,7 +472,7 @@ test('配置:页面按任务分区顺序渲染分组标题(模型与检索 → �
     // 模型与检索分区内:向量检索仍在最前,提炼与概览模型紧随本地模型分组之后。
     const ids = collectByProp(tree, 'data-group').map((node) => node.props['data-group']).filter((id) => typeof id === 'string')
     assert.ok(ids.indexOf('embedding') < ids.indexOf('models') && ids.indexOf('models') < ids.indexOf('llm'))
-    assert.ok(ids.indexOf('llm') < ids.indexOf('write') && ids.indexOf('write') < ids.indexOf('inject') && ids.indexOf('inject') < ids.indexOf('curation'))
+    assert.ok(ids.indexOf('llm') < ids.indexOf('write') && ids.indexOf('write') < ids.indexOf('inject') && ids.indexOf('inject') < ids.indexOf('resident') && ids.indexOf('resident') < ids.indexOf('curation'))
     assert.ok(ids.indexOf('curation') < ids.indexOf('privacy') && ids.indexOf('privacy') < ids.indexOf('profile') && ids.indexOf('profile') < ids.indexOf('identity'))
   } finally {
     ctx.restore()
@@ -567,7 +581,7 @@ test('搜索:按键名过滤、显示匹配数、无匹配给空态,清空后恢
 
     inputByPlaceholder(tree, 'cfgSearchPlaceholder').props.onChange({ target: { value: '' } })
     tree = await ctx.settle()
-    assert.equal(fieldRows(tree).length, 13, '清空搜索回到默认展开的三组')
+    assert.equal(fieldRows(tree).length, 16, '清空搜索回到默认展开的四组')
   } finally {
     ctx.restore()
   }
@@ -598,6 +612,30 @@ test('搜索:中文标签与说明也参与匹配(t 返回真实中文时)', asy
     tree = await ctx.settle()
     const keys = fieldRows(tree).map((node) => node.props['data-field'])
     assert.ok(keys.includes('semanticSearch.modelId'), '「模型」命中模型名')
+  } finally {
+    ctx.restore()
+  }
+})
+
+test('常驻层开关:人格 / 用户说明 / 身份卡 / 行为律法各自渲染为开关并写各自的布尔键', async () => {
+  const ctx = await renderCard({ value: { soulEnabled: true, profileEnabled: true, identityEnabled: true, rulesEnabled: true } })
+  try {
+    let tree = ctx.tree()
+    for (const key of ['soulEnabled', 'profileEnabled', 'identityEnabled', 'rulesEnabled']) {
+      const toggle = collectByProp(fieldRow(tree, key), 'data-toggle')[0]
+      assert.ok(toggle !== undefined, `${key} 默认展开可见`)
+      assert.equal(toggle.props.checked, true, `${key} 当前值 true`)
+      toggle.props.onChange({ target: { checked: false } })
+      tree = await ctx.settle()
+    }
+    assert.deepEqual(ctx.mutations, [
+      [{ op: 'set', path: ['soulEnabled'], value: false }],
+      [{ op: 'set', path: ['profileEnabled'], value: false }],
+      [{ op: 'set', path: ['identityEnabled'], value: false }],
+      [{ op: 'set', path: ['rulesEnabled'], value: false }],
+    ], '四个开关彼此独立,各写各的键')
+    assert.equal(ctx.state.value.soulEnabled, false)
+    assert.equal(fieldRow(tree, 'profileEnabled') !== undefined, true, '关掉一个不影响其它开关继续显示')
   } finally {
     ctx.restore()
   }
@@ -680,6 +718,11 @@ test('诊断纯函数:无配置不抛错,警告在前、提示在后', () => {
   assert.equal(items[0].tone, 'warn')
   assert.ok(items.some((item) => item.id === 'recall-off'))
   assert.equal(items[items.length - 1].tone, 'info', 'info 排在最后')
+
+  // 用户主动关掉用户说明后,不再提示"用户说明文件未配置"——注入本来就关着。
+  const profileOff = diagnoseConfig(t, { semanticSearch: { enabled: false }, profileEnabled: false }, null)
+  assert.ok(!profileOff.some((item) => item.id === 'profile-empty'), '关闭用户说明后不催配置')
+  assert.ok(zhConfig.f_autoRecall.includes('不含人格/律法/用户说明/身份卡'), '自动召回新名称不再让人误以为会关掉全部注入')
 
   const sorted = diagnoseConfig(t, {
     semanticSearch: { enabled: false },
@@ -1007,33 +1050,32 @@ test('子代理静态层:三选一下拉显示词典文案,选择写 subagentSta
   }
 })
 
-test('身份卡配置组:三个字段各自渲染当前值并按类型写入(字符串 / 数字)', async () => {
-  // §17:身份卡组默认收起;这里锁住"三项真的渲染、值来自快照、写回顶层键且类型正确"。
+test('身份卡配置组:路径与轮询两个字段各自渲染当前值并按类型写入;identityMaxChars 不再出现', async () => {
+  // §17:身份卡组默认收起;这里锁住"字段真的渲染、值来自快照、写回顶层键且类型正确"。
   const ctx = await renderCard({
-    value: { identityFile: '~/IDENTITY.md', identityMaxChars: 2000, identityPollSeconds: 5 },
+    value: { identityFile: '~/IDENTITY.md', identityPollSeconds: 5 },
   })
   try {
     let tree = await openGroup(ctx, 'identity')
     const keys = fieldRows(tree).map((node) => node.props['data-field'])
-      .filter((key) => key.startsWith('identity'))
-    assert.deepEqual(keys, ['identityFile', 'identityMaxChars', 'identityPollSeconds'], '身份卡组恰好三项')
+      .filter((key) => key.startsWith('identity') && key !== 'identityEnabled')
+    assert.deepEqual(keys, ['identityFile', 'identityPollSeconds'], '身份卡组恰好两项')
 
-    // 不是空壳行:三项都渲染出当前值。
+    // 不是空壳行:两项都渲染出当前值。
     assert.equal(draftOf(fieldRow(tree, 'identityFile')).props.value, '~/IDENTITY.md', '路径字段带当前值')
-    assert.equal(draftOf(fieldRow(tree, 'identityMaxChars')).props.value, '2000', '字数上限带当前值')
     assert.equal(draftOf(fieldRow(tree, 'identityPollSeconds')).props.value, '5', '探测间隔带当前值')
-    assert.equal(draftOf(fieldRow(tree, 'identityMaxChars')).props.type, 'number', '数字字段用 number 输入')
+    assert.equal(draftOf(fieldRow(tree, 'identityPollSeconds')).props.type, 'number', '数字字段用 number 输入')
+    assert.equal(fieldRows(tree).some((node) => node.props['data-field'] === 'identityMaxChars'), false, '已取消的字数上限不再渲染')
 
     tree = await commitField(ctx, 'identityFile', 'D:/dsh/IDENTITY.md')
-    tree = await commitField(ctx, 'identityMaxChars', '4000')
     tree = await commitField(ctx, 'identityPollSeconds', '15')
 
     assert.deepEqual(ctx.mutations, [
       [{ op: 'set', path: ['identityFile'], value: 'D:/dsh/IDENTITY.md' }],
-      [{ op: 'set', path: ['identityMaxChars'], value: 4000 }],
       [{ op: 'set', path: ['identityPollSeconds'], value: 15 }],
-    ], '三个字段写回顶层键,数字字段写 number')
-    assert.equal(typeof ctx.state.value.identityMaxChars, 'number', '写入类型是数字,不是字符串')
+    ], '两个字段写回顶层键,数字字段写 number')
+    assert.equal(Object.hasOwn(ctx.state.value, 'identityMaxChars'), false, '不再写回已撤字数上限')
+    assert.equal(typeof ctx.state.value.identityPollSeconds, 'number', '写入类型是数字,不是字符串')
     assert.equal(ctx.state.value.identityPollSeconds, 15)
   } finally {
     ctx.restore()
@@ -1156,11 +1198,11 @@ test('提炼/概览模型:清单加载中只给一项「读取中」并禁用,�
   }
 })
 
-test('提炼/概览模型(F4):中英说明都写明会话原文 / 已整理事件会发送给所选模型', () => {
+test('纪要/主题笔记模型(F4):中英说明都写明会话原文 / 待整理纪要与相关主题笔记会发送给所选模型', () => {
   // 隐私披露不是装饰:用户选了模型才需要知道哪段数据会离开本机,删掉这句要能红。
   for (const [lang, dict, extractNeedle, overviewNeedle] of [
-    ['zh', zhConfig, '提炼时对话原文会发送给所选模型', '概览会读取已整理的事件并发送给所选模型'],
-    ['en', enConfig, 'the conversation text is sent to the selected model', 'reads curated events and sends them to the selected model'],
+    ['zh', zhConfig, '提炼时对话原文会发送给所选模型', '整理时会读取待整理纪要与相关主题笔记并发送给所选模型'],
+    ['en', enConfig, 'the conversation text is sent to the selected model', 'Curation reads pending captures and related topic notes and sends them to the selected model'],
   ]) {
     assert.ok(dict.f_llmExtract_desc.includes(extractNeedle), `${lang} 提炼说明缺隐私提示`)
     assert.ok(dict.f_llmOverview_desc.includes(overviewNeedle), `${lang} 概览说明缺隐私提示`)
@@ -2038,6 +2080,130 @@ test('本地模型:重排模型行写入 rerank 路径并打开开关，不误�
     const useAgain = collectByProp(rerankNode(), 'data-model-action').find((node) => node.props['data-model-action'] === 'use')
     assert.equal(useAgain.props.disabled, true, '已是当前重排模型时按钮禁用')
     assert.ok(collectText(rerankNode()).includes('modelInUse'))
+  } finally {
+    ctx.restore()
+  }
+})
+
+// ── 配置词典:内置模型/外部端点双路并存等说明必须与实现一致 ──────────────────
+test('配置词典:内置模型文案与双路实现一致(中英文),过期日界/镜像说明同步,旧攒批文案已移除', () => {
+  // 实现(lib/embed-route.js):双路并存——公开工作区外部优先并同时写内置、外部失败回落内置、隐私工作区只走内置。
+  const zhLocal = zhConfig.f_localModelPath_desc
+  for (const needle of ['并存', '公开工作区', '外部优先', '同时写入内置', '隐私工作区只走内置', '回落内置', '清空 baseUrl']) {
+    assert.ok(zhLocal.includes(needle), `zh f_localModelPath_desc 缺「${needle}」: ${zhLocal}`)
+  }
+  assert.doesNotMatch(zhLocal, /不再看/, '旧文案说填了内置模型就不再使用 baseUrl,与双路实现相反')
+  const enLocal = enConfig.f_localModelPath_desc
+  for (const needle of ['coexist', 'public', 'external', 'built-in', 'private', 'clear baseUrl and modelId']) {
+    assert.ok(enLocal.toLowerCase().includes(needle.toLowerCase()), `en f_localModelPath_desc 缺「${needle}」: ${enLocal}`)
+  }
+  assert.doesNotMatch(enLocal, /ignored/i, '英文旧文案同样说 baseUrl is ignored')
+  assert.doesNotMatch(zhConfig.f_baseUrl_desc, /留空 = 不召回/, '双路下 baseUrl 留空只关外部路,不是不召回')
+
+  // 攒批轮数配置已随旧提炼管线移除:中英文词典都不再保留该字段的标签/说明。
+  for (const [lang, dict] of [['zh', zhConfig], ['en', enConfig]]) {
+    assert.equal(Object.hasOwn(dict, 'f_extractBatchTurns'), false, `${lang} 仍残留 extractBatchTurns 标签文案`)
+    assert.equal(Object.hasOwn(dict, 'f_extractBatchTurns_desc'), false, `${lang} 仍残留 extractBatchTurns 说明文案`)
+  }
+
+  // 自定义下载镜像后只用该镜像,不再自动回退官方或内置镜像。
+  for (const [lang, dict] of [['zh', zhConfig], ['en', enConfig]]) {
+    assert.match(dict.f_modelMirror_desc, lang === 'zh' ? /自定义镜像/ : /custom mirror/, `${lang} 缺少自定义镜像说明`)
+    assert.match(dict.f_modelMirror_desc, lang === 'zh' ? /不再自动回退/ : /no automatic fallback/i, `${lang} 缺少不再自动回退说明`)
+  }
+  assert.match(zhConfig.f_modelMirror_desc, /只用该镜像/)
+  assert.match(enConfig.f_modelMirror_desc, /only that mirror/i)
+})
+
+// ── 本地模型:服务端 corrupt 结论刷新后仍然生效 ──────────────────────────────
+test('本地模型:刷新后按服务端 corrupt 字段仍显示校验失败与「重新下载」入口', async () => {
+  const baseRow = {
+    id: 'fake-model',
+    label: '假模型（测试注入）',
+    file: 'fake-model.gguf',
+    bytes: 47,
+    dim: 8,
+    contextSize: 64,
+    license: 'MIT',
+    note: '测试用的几十字节假条目',
+    installed: true,
+    path: 'C:/models/fake-model.gguf',
+  }
+  const ctx = await renderCard({
+    payloads: {
+      models: { ok: true, dir: 'C:/models', mirror: '', rows: [{ ...baseRow, corrupt: true }], job: null, embedder: null },
+      modelDownload: { ok: true, started: true, id: 'fake-model' },
+    },
+  })
+  try {
+    // 模拟刷新页面:组件内没有任何刚点校验留下的本地状态,只能靠服务端清单行的 corrupt。
+    await openGroup(ctx, 'models')
+    const rowOf = () => collectByProp(ctx.tree(), 'data-model-row').find((node) => node.props['data-model-row'] === 'fake-model')
+    const action = (name) => collectByProp(ctx.tree(), 'data-model-action').find((node) => node.props['data-model-action'] === name)
+    assert.ok(rowOf() !== undefined, '清单行已渲染')
+    assert.match(collectText(rowOf()).join(' '), /modelVerifyFailed/, '刷新后服务端校验失败的结论不能丢')
+    const redownload = action('redownload')
+    assert.ok(redownload !== undefined, '刷新后仍要给出「重新下载」入口,不能只显示已安装/可使用')
+    let tree = await clickNode(ctx, redownload)
+    tree = await clickNode(ctx, collectByProp(tree, 'data-model-action').find((node) => node.props['data-model-action'] === 'redownload-confirm'))
+    const downloadCall = ctx.router.calls.find((call) => call.action === 'modelDownload')
+    assert.ok(downloadCall !== undefined, '确认后真的重新发起下载')
+    assert.equal(downloadCall.body.id, 'fake-model')
+  } finally {
+    ctx.restore()
+  }
+
+  // 服务端说文件正常(corrupt:false):不显示失败,也不出现重新下载按钮。
+  const clean = await renderCard({
+    payloads: {
+      models: { ok: true, dir: 'C:/models', mirror: '', rows: [{ ...baseRow, corrupt: false }], job: null, embedder: null },
+    },
+  })
+  try {
+    await openGroup(clean, 'models')
+    const actions = collectByProp(clean.tree(), 'data-model-action').map((node) => node.props['data-model-action'])
+    assert.equal(actions.includes('redownload'), false, '服务端标记正常时不出现重新下载')
+    const row = collectByProp(clean.tree(), 'data-model-row').find((node) => node.props['data-model-row'] === 'fake-model')
+    assert.doesNotMatch(collectText(row).join(' '), /modelVerifyFailed/)
+  } finally {
+    clean.restore()
+  }
+})
+
+test('本地模型:校验通过后服务端 corrupt 结论同步为正常,失败徽标与重新下载入口收起', async () => {
+  let corrupt = true
+  const baseRow = {
+    id: 'fake-model',
+    label: '假模型（测试注入）',
+    file: 'fake-model.gguf',
+    bytes: 47,
+    dim: 8,
+    contextSize: 64,
+    license: 'MIT',
+    note: '测试用的几十字节假条目',
+    installed: true,
+    path: 'C:/models/fake-model.gguf',
+  }
+  const ctx = await renderCard({
+    payloads: {
+      // 服务端状态:初始是校验失败;校验通过后下一次 models 清单会给出 corrupt:false。
+      models: () => ({ ok: true, dir: 'C:/models', mirror: '', rows: [{ ...baseRow, corrupt }], job: null, embedder: null }),
+      modelVerify: () => {
+        corrupt = false
+        return { ok: true }
+      },
+    },
+  })
+  try {
+    await openGroup(ctx, 'models')
+    const action = (name) => collectByProp(ctx.tree(), 'data-model-action').find((node) => node.props['data-model-action'] === name)
+    assert.ok(action('redownload') !== undefined, '刷新后初始状态是校验失败')
+    await clickNode(ctx, action('verify'))
+    assert.ok(ctx.router.calls.some((call) => call.action === 'modelVerify'), '点校验会请求 modelVerify')
+    const row = collectByProp(ctx.tree(), 'data-model-row').find((node) => node.props['data-model-row'] === 'fake-model')
+    assert.doesNotMatch(collectText(row).join(' '), /modelVerifyFailed/, '校验通过后收起失败徽标(服务端结论要同步)')
+    assert.equal(action('redownload'), undefined, '校验通过后收起重新下载入口')
+    assert.ok(collectText(ctx.tree()).includes('modelVerifyOk'), '通过结论照常提示')
   } finally {
     ctx.restore()
   }

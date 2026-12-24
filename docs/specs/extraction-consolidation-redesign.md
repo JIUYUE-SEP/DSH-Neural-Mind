@@ -14,7 +14,7 @@
 
 ## 记录、存储与版本
 
-- **新建独立存储域 `neural_mind_notes`（version 1）**，与主域 `neural_mind`（仍 v5）、旧 `neural_mind_digest` 分开：表 `captures`（纪要证据）、`notes`（主题笔记）、`batches`（整理操作清单/幂等记录）。旧插件忽略未知域，回滚不会拒开旧主域；新代码读旧数据仍走原路径。
+- **新建独立存储域 `neural_mind_notes`（当前 version 4：v2 加可选 `rotationCursor` 并清空 v1 不兼容；v3 加可选 `tz`；v4 在纪要上加可选 `manual` / `manualTopic` 标记手动明确记住及主题提示；用户 2026-12-21 决定只留最新格式，`compatibleVersions` 为空，v1–v3 旧格式数据已清空且不再兼容）**，与主域 `neural_mind`（主域版本号与兼容列表以 `lib/schema.js` 为准；当前 v7 新增可选 `workspacePath`，兼容 v1–v6）、旧 `neural_mind_digest` 分开：表 `captures`（纪要证据）、`notes`（主题笔记）、`batches`（整理操作清单/幂等记录）。旧插件忽略未知域，回滚不会拒开旧主域；新代码读旧数据仍走原路径。
 - **capture 最小字段**：id（`c_…`）、workspaceId/workspaceLabel、sessionId、分段序号与回合/seq 范围、`contextRange`（衔接背景，可选）、Markdown `content`、`soulSignal`、`ruleHints`、状态（`pending/processing/done/dead/hidden`）、`attempts/nextRetryAt`、`createdAt/updatedAt`。先保存模型结果再标回合已消化；全部引用隐藏则清空正文并标 hidden，保留遮蔽元数据防重放。
 - **note 最小字段**：id（`n_…`）、`scope: 'workspace' | 'global'`、`scopeId`（工作区路径或固定全局 id）、`workspaceId/workspaceLabel`（来源展示）、`title`、`scopeNote`、有序 `blocks[{id, role, text}]`、源 `sourceCaptureIds[]`（整篇级，不精确到块）、`revision`、`updatedAt/createdAt`、`status(active/archived)`、`hidden`、`evidence: []`、`vectors` 与 `vectorsRevision`。`content`/嵌入文本由标题、范围、块统一构造，不手写两份。
 - **写入与向量一致性**：每条笔记的内容、块、来源、revision 与向量戳在同一条记录写入；笔记更新时先写新 revision 并清空/替换为新向量，绝不让旧向量配新正文。搜索与重嵌入只接受 active 且向量 revision 与笔记一致的组；嵌入失败时笔记可存在但无可用向量，由重嵌入按结构化分块补齐，旧向量不可复用。
@@ -36,7 +36,7 @@
 
 ## 检索与注入
 
-- 保持现有向量召回、可选本地重排、`rerank.injectMinRelevance=0.001` 整题闸门与回退语义，不改模型/算法/阈值默认值。笔记作为独立 `note` 语料类型接入现有检索/重排/准入，不改旧事件/未决路径。
+- **2026-12-21 更新**：检索已按[记忆只保留 embedding + 重排一条路](embedding-rerank-only.md)统一——embedding 粗召回候选，本地重排为必需组件，`rerank.injectMinRelevance=0.001` 重排分整题门槛；重排或 embedding 不可用一律 fail-closed，不再有可选重排/余弦回退，也不自动下载模型。笔记作为独立 `note` 语料类型接入这条检索/重排/准入口径，不改旧事件/未决路径。
 - **结构化分块索引**：初次嵌入、补嵌、重嵌入共用同一分块器，按标题/范围/当前结论/分块角色生成带定位元数据的 chunk（chunk 文本含标题上下文，带 blockId/role/顺序）；schema 显式声明 chunk 元数据。一条笔记仍是一条记录、多个 chunk，由现有 best-chunk 取最高分并归并到父笔记，不拆成多条候选。
 - **注入渲染**：`renderNote` 返回 `{text, mode:'full'|'excerpt', blockIds}`。整篇放得下整篇；放不下按命中块取“标题＋范围/当前结论＋命中块（标明节选）”，不把滑窗半句当段；放不进剩余预算则跳过该候选（不改变现有“选出候选后不补位”语义），后续候选可继续用预算。多行文本按最终拼装精确计字符（含前缀/换行/包裹头），不超出 `injectMaxChars`。笔记不参与旧事件惰性归档/负分归档规则；`injectedIds` 在本会话内仍按 id 去重（同一会话中笔记更新后不重复注入，这是已知取舍）。
 - 召回试验台/诊断展示与真实注入走同一 `renderNote` 与预算口径。旧事件/未决继续原渲染；两者混排时保留同域优先、回退、阈值、来源分散等既有行为。
@@ -52,7 +52,7 @@
 
 - **SOUL**：纪要输出保留 `soulSignal` 与周回顾字段，复用现有 `reviewContext/handleSoulChannel`、`soulDone` 幂等与忽略理由历史；提示词附 SOUL 规则段；永不直写 SOUL。
 - **行为律法**：纪要继续产 `ruleHints` 并落 capture；候选汇总改从新 capture 读取（保留 ≥2 次、相似归并、用户当场明示授权、生命周期），暂存候选带来源，来源隐藏则撤销未采纳候选；已采纳律法保持原真值/采纳语义。
-- **手动工具**：`memory_remember` 仍写旧 event/pending（用户显式写入与现有 staged/confirm/reinforce 契约不变），不进入自动整理；`memory_recall` 支持按 `n_` 笔记 id 展开正文、来源与原始会话；`memory_forget` 支持笔记/纪要的软归档、恢复与彻底隐藏；旧工具全部回归保留。
+- **手动工具**：`memory_remember` 在默认 notes 管线改为写带 `manual` 标记的待整理纪要并触发整理（不再写旧 event/pending）；整理提示词要求手动纪要有把握才并入、拿不准新建，并至少一个块逐字保留原句；落盘前按规范化原句硬校验，未保住不标完成、按有限重试；重试耗尽、整理模型不可用或自动整理关闭时直接落独立单主题笔记兜底。旧 legacy 管线仍写旧 event/pending（staged/confirm/reinforce 契约不变）。`memory_recall` 支持按 `n_` 笔记 id 展开正文、来源与原始会话；`memory_forget` 支持笔记/纪要的软归档、恢复与彻底隐藏；旧工具回归保留。
 - **旧整理器退场**：新整理器不再合并旧事件主题名、写旧概览、关旧 pending 或按话题归档旧事件；旧 `neural_mind_digest` 只读兼容/忽略。旧 pending 仍保留读时结论抑制与用户手动归档；旧事件/未决不被新流程修改。旧 `curation.idleDays` 对笔记不自动归档。
 - **配置**：沿用 `extractEnabled`（总开关）、`extractIdleMinutes`、`extractMaxInputChars`、`curation.enabled/intervalHours`、`llm.overview` 等现有键；不再按 `extractBatchTurns` 触发终稿，保留字段兼容并在说明中更新语义。`clients` 改动后重建 `lib/client.js`。
 

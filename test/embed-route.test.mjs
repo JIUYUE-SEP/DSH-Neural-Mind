@@ -15,8 +15,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createReembedder } from '../lib/embed.js'
 import { createEmbedRouter, OWNER_SCOPE } from '../lib/embed-route.js'
-import { createSearch } from '../lib/search.js'
-import { memoryTable, testConfig, waitFor, withVectors } from './helpers.mjs'
+import { createTestSearch as createSearch, memoryTable, testConfig, waitFor, withVectors } from './helpers.mjs'
 
 const baseCfg = testConfig({ coldStartMinLocal: 0, relevanceGate: { enabled: false } })
 const rankCfg = { ...baseCfg.decay, ...baseCfg.scoring }
@@ -58,22 +57,33 @@ function fakeBackend(model, { vector = [1, 0, 0], dimension, healthy = true, fai
   }
 }
 
-/** 检索夹具记录;向量由用例显式挂到指定模型下(不借 setVectors,免得和实现一起坏)。 */
+/** 检索夹具主题笔记;向量由用例显式挂到指定模型下(不借 setVectors,免得和实现一起坏)。 */
 function record(id, workspaceId, content, model, embedding) {
   const at = '2026-11-20T00:00:00.000Z'
   return withVectors({
     id,
     content,
-    kind: 'event',
+    kind: 'note',
+    scope: 'workspace',
+    scopeId: workspaceId,
+    workspaceId,
+    workspaceLabel: workspaceId,
+    title: content,
+    scopeNote: '范围',
+    blocks: [{ id: 'summary', role: 'summary', text: content }],
+    topic: id,
+    sourceCaptureIds: [],
+    revision: 1,
+    vectorsRevision: 1,
     source: 'user',
     importance: 5,
     confidence: 0.9,
     eventTime: at,
-    workspaceId,
     sessionId: 's1',
     evidence: [],
     status: 'active',
     createdAt: at,
+    updatedAt: at,
   }, model, [{ text: content, embedding }])
 }
 
@@ -253,29 +263,35 @@ test('检索:隐私工作区只用内置查询,外部零调用;公开记忆也�
     embedder,
     logger: quiet,
   })
-  // 隐私工作区自己的记忆 + 别的项目的公开记忆,两者都存了内置那套向量。
+  // 隐私工作区自己的 L0 + 别的项目的公开 L0,两者都存了内置那套向量。
+  // 主题笔记只在所属工作区可见;能跨域带进隐私工作区的现行语料是未消化热缓冲(以及全局笔记)。
+  const hot = (id, workspaceId, content) => ({
+    id, workspaceId, workspaceLabel: workspaceId, sessionId: `s-${id}`, turn: 1, startSeq: 1, endSeq: 2,
+    content, digested: false, createdAt: '2026-11-20T00:00:00.000Z',
+    vectors: { 'local-test': { dim: 3, at: '2026-11-20T00:00:00.000Z', chunks: [{ text: content, embedding: [1, 0, 0] }] } },
+  })
   search.rebuild([
-    record('m_priv', '/priv/proj', '部署口令在哪', 'local-test', [1, 0, 0]),
-    record('m_pub', '/pub', '部署流程说明', 'local-test', [1, 0, 0]),
-  ], [])
+  ], [
+    hot('hb_priv', '/priv/proj', '部署口令在哪'),
+    hot('hb_pub', '/pub', '部署流程说明'),
+  ])
   const hits = await search.search({
     query: '部署',
     current: { workspaceId: '/priv/proj', sessionId: 's1' },
     purpose: 'recall',
     limit: 5,
   })
-  assert.deepEqual(hits.map((hit) => hit.id).sort(), ['m_priv', 'm_pub'], '公开记忆在隐私工作区里可见')
+  assert.deepEqual(hits.map((hit) => hit.id).sort(), ['hb_priv', 'hb_pub'], '公开热缓冲在隐私工作区里可见(查询仍只用内置)')
   assert.equal(external.calls.query.length, 0, '隐私工作区的查询向量绝不发往外部')
 })
 
-test('重嵌入:隐私存量记录(旧 bug 下一条向量都没有)补上内置那一套', async () => {
+test('重嵌入:隐私热缓冲(旧 bug 下一条向量都没有)补上内置那一套', async () => {
   const at = '2026-11-20T00:00:00.000Z'
-  const baseRecord = {
-    kind: 'event', source: 'user', importance: 5, confidence: 0.9, eventTime: at, sessionId: 's1', evidence: [], status: 'active', createdAt: at,
-  }
+  const baseHot = { sessionId: 's1', turn: 1, startSeq: 1, endSeq: 2, digested: false, createdAt: at }
   const store = { memories: memoryTable(), hotbuffer: memoryTable() }
-  await store.memories.put('m_priv', { ...baseRecord, id: 'm_priv', content: '隐私正文', workspaceId: '/priv/proj' })
-  await store.memories.put('m_pub', { ...baseRecord, id: 'm_pub', content: '公开正文', workspaceId: '/pub' })
+  // createReembedder 只扫描 L0 热缓冲;旧事件/未决已退役,主题笔记由笔记整理器补嵌。
+  await store.hotbuffer.put('hb_priv', { ...baseHot, id: 'hb_priv', content: '隐私正文', workspaceId: '/priv/proj' })
+  await store.hotbuffer.put('hb_pub', { ...baseHot, id: 'hb_pub', content: '公开正文', workspaceId: '/pub' })
   const external = fakeBackend('http-test')
   const local = fakeBackend('local-test')
   const router = createEmbedRouter({ local, external, privateWorkspaces: ['/priv'] })
@@ -285,13 +301,13 @@ test('重嵌入:隐私存量记录(旧 bug 下一条向量都没有)补上内置
     router,
     cfg: { ...baseCfg.semanticSearch, reembedBatchSize: 10 },
     logger: quiet,
-    search: { upsertMemory: (r) => synced.push(r.id), upsertHot: () => {} },
+    search: { upsertMemory: () => {}, upsertHot: (r) => synced.push(r.id) },
     schedule: (callback) => setTimeout(callback, 0),
   })
   reembedder.kick()
   assert.ok(await waitFor(() => synced.length === 2), '两条都被补上向量')
-  const priv = await store.memories.get('m_priv')
-  const pub = await store.memories.get('m_pub')
+  const priv = await store.hotbuffer.get('hb_priv')
+  const pub = await store.hotbuffer.get('hb_pub')
   assert.deepEqual(Object.keys(priv.vectors), ['local-test'], '隐私记录只存内置那一套')
   assert.deepEqual(Object.keys(pub.vectors).sort(), ['http-test', 'local-test'], '公开记录两套、键不同')
   assert.deepEqual(external.calls.chunks, ['公开正文'], '隐私正文没有发往外部')
@@ -302,18 +318,15 @@ test('重嵌入:某模型那组维度变了,只重算那一组', async () => {
   const at = '2026-11-20T00:00:00.000Z'
   const store = { memories: memoryTable(), hotbuffer: memoryTable() }
   const localGroup = { dim: 4, at, chunks: [{ text: '正文', embedding: [1, 2, 3, 4] }] }
-  await store.memories.put('m_dim', {
-    id: 'm_dim',
+  await store.hotbuffer.put('hb_dim', {
+    id: 'hb_dim',
     content: '正文',
-    kind: 'event',
-    source: 'user',
-    importance: 5,
-    confidence: 0.9,
-    eventTime: at,
-    workspaceId: '/pub',
     sessionId: 's1',
-    evidence: [],
-    status: 'active',
+    turn: 1,
+    startSeq: 1,
+    endSeq: 2,
+    digested: false,
+    workspaceId: '/pub',
     createdAt: at,
     vectors: {
       // 外部那组是旧维度的 2(自愈目标);内置那组维度与后端一致(必须原样保留)。
@@ -330,27 +343,25 @@ test('重嵌入:某模型那组维度变了,只重算那一组', async () => {
     router,
     cfg: { ...baseCfg.semanticSearch, reembedBatchSize: 10 },
     logger: quiet,
-    search: { upsertMemory: (r) => { synced = r }, upsertHot: () => {} },
+    search: { upsertMemory: () => {}, upsertHot: (r) => { synced = r } },
     schedule: (callback) => setTimeout(callback, 0),
   })
   reembedder.kick()
-  assert.ok(await waitFor(async () => (await store.memories.get('m_dim')).vectors['http-test'].dim === 3), '维度不符那一组被重算')
+  assert.ok(await waitFor(async () => (await store.hotbuffer.get('hb_dim')).vectors['http-test'].dim === 3), '维度不符那一组被重算')
   assert.deepEqual(external.calls.chunks, ['正文'], '只补维度不符的外部那一组')
   assert.deepEqual(local.calls.chunks, [], '维度一致的内置那组不再嵌一次')
-  const after = await store.memories.get('m_dim')
+  const after = await store.hotbuffer.get('hb_dim')
   assert.deepEqual(after.vectors['local-test'], localGroup, '别的模型的向量原样保留')
   assert.deepEqual(after.vectors['http-test'].chunks[0].embedding, [1, 2, 3])
-  assert.ok(synced !== null && synced.id === 'm_dim')
+  assert.ok(synced !== null && synced.id === 'hb_dim')
 })
 
 test('重嵌入:快照后改成隐私工作区,外部那一路当场作废(TOCTOU)', async () => {
   const at = '2026-11-20T00:00:00.000Z'
-  const baseRecord = {
-    kind: 'event', source: 'user', importance: 5, confidence: 0.9, eventTime: at, sessionId: 's1', evidence: [], status: 'active', createdAt: at,
-  }
+  const baseHot = { sessionId: 's1', turn: 1, startSeq: 1, endSeq: 2, digested: false, createdAt: at }
   const store = { memories: memoryTable(), hotbuffer: memoryTable() }
-  await store.memories.put('m_first', { ...baseRecord, id: 'm_first', content: '第一条', workspaceId: '/pub' })
-  await store.memories.put('m_second', { ...baseRecord, id: 'm_second', content: '第二条', workspaceId: '/pub' })
+  await store.hotbuffer.put('hb_first', { ...baseHot, id: 'hb_first', content: '第一条', workspaceId: '/pub' })
+  await store.hotbuffer.put('hb_second', { ...baseHot, id: 'hb_second', content: '第二条', workspaceId: '/pub' })
   const externalCalls = []
   const localCalls = []
   const external = {
@@ -366,7 +377,7 @@ test('重嵌入:快照后改成隐私工作区,外部那一路当场作废(TOCTO
     embedChunks: async (text) => {
       localCalls.push(text)
       // 第一条处理到内置这一路时,把第二条改成隐私工作区——模拟"快照之后记录被划进隐私"。
-      if (text === '第一条') await store.memories.update('m_second', (cur) => ({ ...cur, workspaceId: '/priv/new' }))
+      if (text === '第一条') await store.hotbuffer.update('hb_second', (cur) => ({ ...cur, workspaceId: '/priv/new' }))
       return [{ text, embedding: [0, 1, 0] }]
     },
   }
@@ -384,7 +395,7 @@ test('重嵌入:快照后改成隐私工作区,外部那一路当场作废(TOCTO
   reembedder.kick()
   assert.ok(await waitFor(() => localCalls.length === 2), '两条最终都由内置补上')
   assert.deepEqual(externalCalls, ['第一条'], '第二条在运行中变成隐私工作区,外部那一路必须当场作废')
-  const second = await store.memories.get('m_second')
+  const second = await store.hotbuffer.get('hb_second')
   assert.deepEqual(Object.keys(second.vectors), ['local-test'])
   assert.ok(auditRows.some((row) => row.kind === 'reembed-skipped' && row.detail.includes('作废')), '作废要留审计')
 })

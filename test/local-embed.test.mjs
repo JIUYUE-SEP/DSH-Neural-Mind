@@ -10,7 +10,7 @@
  * 还数 `loadModule` 的调用次数——否则把懒加载删成"永不加载"也能通过。
  */
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -122,8 +122,8 @@ function localCfg(over = {}) {
   }
 }
 
-function makeEmbedder({ cfg = localCfg(), chunkCfg = base, fake = fakeModule(), logger = quiet } = {}) {
-  const embedder = createLocalEmbedder({ cfg, chunkCfg, logger, loadModule: fake.loadModule })
+function makeEmbedder({ cfg = localCfg(), chunkCfg = base, inlineBudgetMs, fake = fakeModule(), logger = quiet } = {}) {
+  const embedder = createLocalEmbedder({ cfg, chunkCfg, inlineBudgetMs, logger, loadModule: fake.loadModule })
   return { embedder, fake }
 }
 
@@ -580,6 +580,29 @@ test('查询 deadline:timeoutMs 非正数视为不设 deadline(0 不能把内置
   assert.equal(await withTimeout(pending, 120), BLOCKED, 'timeoutMs=0 = 不设 deadline,查询仍在等推理')
   hold.resolve()
   assert.deepEqual(await withTimeout(pending, 500), defaultVectorOf('慢查询'), '放行后拿到真实向量')
+})
+
+test('查询 deadline:顶层 inlineBudgetMs 接上后,内置路下限为 2×inlineBudgetMs 而不是裸 timeoutMs', async () => {
+  const hold = deferred()
+  const fake = fakeModule({ gate: (text) => (text === '慢查询' ? hold.promise : undefined) })
+  // timeoutMs=25 原本 25ms 就会超时;显式传入顶层 inlineBudgetMs=60 后 deadline 应为 max(25, 2×60)=120ms。
+  const { embedder } = makeEmbedder({ cfg: localCfg({ timeoutMs: 25 }), inlineBudgetMs: 60, fake })
+  await embedder.load()
+  const startedAt = Date.now()
+  const first = await withTimeout(embedder.embedQuery('慢查询'), 500)
+  const elapsed = Date.now() - startedAt
+  assert.equal(first, null, '仍会在 deadline 处超时降级')
+  assert.ok(elapsed >= 90, `不得按裸 timeoutMs=25 提前结束(实际 ${elapsed}ms)`)
+  assert.match(embedder.lastFailure(), /timeoutMs=120ms/, '实际 deadline 应为 max(25, 2×60)=120ms')
+  hold.resolve()
+})
+
+test('装配接线:生产创建内置 embedder 时显式传入顶层 inlineBudgetMs', async () => {
+  const source = await readFile(new URL('../lib/index.js', import.meta.url), 'utf8')
+  const start = source.indexOf('createLocalEmbedder({')
+  assert.notEqual(start, -1)
+  const call = source.slice(start, source.indexOf('})', start))
+  assert.match(call, /inlineBudgetMs:\s*cfg\.inlineBudgetMs/, '顶层 inlineBudgetMs 必须传进内置 embedder,否则查询时限退回裸 timeoutMs')
 })
 
 // ---------------------------------------------------------------------------

@@ -16,12 +16,13 @@ async function mountOverview(overview, extraPayloads = {}) {
   return mountMemoryPage({ payloads: { overview, ...extraPayloads } })
 }
 
-test('总览:工作台顺序为待决定→最近入库→最近召回→运行详情;运行详情默认折叠', async () => {
-  const recentLearned = Array.from({ length: 6 }, (_, i) => ({
-    id: `m${i}`, kind: i === 0 ? 'pending' : 'event', status: i === 1 ? 'staged' : 'active',
-    excerpt: `最近学到的第 ${i} 条`, workspaceLabel: 'dsh-memory', createdAt: new Date(Date.now() - i * 60000).toISOString(),
+test('总览:工作台顺序为待决定→最近更新的笔记→最近召回→运行详情;运行详情默认折叠', async () => {
+  const recentNotes = Array.from({ length: 6 }, (_, i) => ({
+    id: `n${i}`, title: `主题笔记 ${i}`, excerpt: `最近更新的第 ${i} 条`,
+    status: i === 1 ? 'archived' : 'active', scope: i === 0 ? 'global' : 'workspace',
+    workspaceLabel: 'dsh-memory', updatedAt: new Date(Date.now() - i * 60000).toISOString(),
   }))
-  const overview = healthyOverview({ recentLearned })
+  const overview = healthyOverview({ recentNotes })
   const mounted = await mountOverview(overview)
   try {
     const tree = mounted.harness.rerender()
@@ -35,13 +36,18 @@ test('总览:工作台顺序为待决定→最近入库→最近召回→运行�
     assert.equal(toggle.props['aria-expanded'], false)
     assert.equal(textOf(tree).includes('ovUsageTitle'), false)
 
-    // 最近入库只取五条，且暂存标记/类型可见;点击查看走一次性定位
+    // 最近更新的笔记只取五条，范围/归档标记可见;点击查看走一次性定位
     const learnedRows = byClass(tree, 'ov-learned-row')
     assert.equal(learnedRows.length, 5)
-    assert.equal(textOf(learnedRows[0]).includes('最近学到的第 0 条'), true)
-    assert.equal(textOf(tree).includes('最近学到的第 5 条'), false)
-    assert.ok(textOf(learnedRows[0]).includes('ovKindPending'), '未决记忆显示未决类型')
-    assert.ok(textOf(learnedRows[1]).includes('ovStatusStaged'), '暂存中的普通记忆显示暂存标记')
+    assert.ok(collectText(tree).includes('ovRecentLearnedTitle'), '卡片标题为最近更新的笔记')
+    assert.equal(textOf(learnedRows[0]).includes('最近更新的第 0 条'), true)
+    assert.equal(textOf(tree).includes('最近更新的第 5 条'), false)
+    assert.ok(textOf(learnedRows[0]).includes('ovScopeGlobal'), '全局笔记显示全局范围')
+    assert.equal(textOf(learnedRows[0]).includes('ovStatusArchived'), false, '活跃笔记不显示归档标记')
+    assert.ok(textOf(learnedRows[1]).includes('ovScopeWorkspace'), '工作区笔记显示工作区范围')
+    assert.ok(textOf(learnedRows[1]).includes('ovStatusArchived'), '已归档笔记显示归档标记')
+    assert.equal(textOf(learnedRows[2]).includes('ovStatusArchived'), false, '活跃笔记不显示归档标记')
+    assert.equal(collectByProp(learnedRows[0], 'data-action').some((n) => n.props['data-action'] === 'view-learned'), true)
 
     // 待决定只有律法候选 + SOUL 提议
     const decisions = byClass(tree, 'ov-decision-row')
@@ -59,7 +65,7 @@ test('总览:有告警时自动展开运行详情,告警卡在最前;健康/用�
   const overview = healthyOverview({
     extract: { enabled: true },
     stats: {
-      active: 3, staged: 1, archived: 1, hotTotal: 2, hotUndigested: 0, outboxPending: 0, outboxDead: 1, persisted: true,
+      hotTotal: 2, hotUndigested: 0, outboxPending: 0, outboxDead: 1, persisted: true,
       lastExtract: { at: '2026-12-16T07:00:00.000Z', ok: false, reason: 'LLM 超时', batchTurns: 3, chars: 900 },
       health: { warnings: ['冷启动时向量端点数不可达'] },
       drops: { lowConfidence: 1, injection: 0, secret: 0, oversized: 0 },
@@ -88,7 +94,9 @@ test('总览:有告警时自动展开运行详情,告警卡在最前;健康/用�
     assert.ok(texts.includes('ovCheckExtractFailed') && texts.includes('冷启动时向量端点数不可达'), '失败原因与启动告警可见')
     assert.ok(texts.includes('ovUsageInject') && texts.includes('ovUsageSkip') && texts.includes('ovUsageExtract') && texts.includes('ovUsageRecall'))
     assert.ok(textOf(tree).includes('ovUsageRelevance') && textOf(tree).includes('ovUsageConfidence') && textOf(tree).includes('ovUsageRetention'), '质量均值与保留口径只在展开后出现')
-    assert.ok(texts.includes('ovCompKinds') && texts.includes('ovCompStatus'))
+    assert.ok(texts.includes('ovCompScope') && texts.includes('ovCompStatus'))
+    assert.ok(texts.includes('ovScopeGlobal') && texts.includes('ovScopeWorkspace'), '构成按范围分全局/工作区')
+    assert.ok(texts.includes('ovStatusActive') && texts.includes('ovStatusArchived'), '构成按状态分活跃/归档')
     assert.ok(findByAction(tree, 'curate-now') && findByAction(tree, 'flush-now'), '手动维护在运行详情里')
     assert.ok(texts.includes('ovCheckExtractDrops'), '丢弃计数是 info 提示')
     // 可手动收起
@@ -104,9 +112,12 @@ test('总览:有告警时自动展开运行详情,告警卡在最前;健康/用�
 
 test('总览:零长期记忆不摆指标墙;最近入库给新用户一句说明', async () => {
   const overview = healthyOverview({
-    memoryStats: { active: 0, staged: 0, archived: 0 }, kinds: { event: 0, pending: 0, rule: 0, soul: 0 },
-    decisions: { rules: { count: 0, items: [] }, soul: { count: 0, items: [] } }, recentLearned: [],
-    stats: { active: 0, staged: 0, archived: 0, hotTotal: 0, hotUndigested: 0, outboxPending: 0, outboxDead: 0, persisted: true },
+    notes: {
+      total: 0, active: 0, archived: 0, hidden: 0,
+      global: { total: 0, active: 0, archived: 0 }, workspace: { total: 0, active: 0, archived: 0 },
+    },
+    decisions: { rules: { count: 0, items: [] }, soul: { count: 0, items: [] } }, recentNotes: [],
+    stats: { hotTotal: 0, hotUndigested: 0, outboxPending: 0, outboxDead: 0, persisted: true },
   })
   const mounted = await mountOverview(overview)
   try {
@@ -410,6 +421,15 @@ test('健康判定:向量路多态不混称缺凭据,存储/提炼/召回/告警
   const warn = items({ embedding: { enabled: false }, injection: { ...base.injection, autoRecall: false }, extract: { enabled: false }, workspaces: { total: 3, disabled: 2, enabled: 1 }, profile: { configured: false }, soul: { enabled: false, chars: 0, versions: 0 }, stats: { persisted: false, hotUndigested: 4, outboxDead: 2, drops: { lowConfidence: 1, injection: 2, secret: 0, oversized: 1 }, health: { warnings: ['启动时向量端不可达'] } } })
   assert.equal(warn.storage.tone, 'warn')
   assert.ok(warn.storage.desc.includes('ovCheckStorageWarn'))
+  // 主存储已落盘、但笔记独立域仅内存态:必须单独告警重启丢失,不能因为 persisted=true 全绿。
+  const notesDegraded = items({ stats: { notesPersisted: false } })
+  assert.equal(notesDegraded.storage.tone, 'ok')
+  assert.equal(notesDegraded.notesStorage.tone, 'warn')
+  assert.ok(notesDegraded.notesStorage.desc.includes('ovCheckNotesStorageWarn'))
+  assert.equal(items({ stats: { notesPersisted: true } }).notesStorage, undefined, '笔记本就落盘不误报')
+  const notesViaCuration = items({ stats: {}, curation: { persisted: false } })
+  assert.equal(notesViaCuration.notesStorage.tone, 'warn', '旧快照缺 notesPersisted 时用 curation.persisted 兜底')
+  assert.equal(warn.notesStorage, undefined, '整个主存储都是内存态时只显示总存储告警,不重复刷两条')
   assert.deepEqual([warn.vector.tone, warn.vector.desc], ['info', 'ovCheckVectorOff'])
   assert.equal(warn.extract.tone, 'warn')
   assert.ok(warn.extract.desc.includes('ovCheckExtractOff'), '显式关闭优先于积压/死信')
@@ -434,6 +454,35 @@ test('健康判定:向量路多态不混称缺凭据,存储/提炼/召回/告警
   assert.equal(lastOk.extract.tone, 'ok')
   assert.ok(lastOk.extract.desc.includes('ovCheckExtractLastOk') && lastOk.extract.desc.includes('"turns":3'))
   assert.equal(items({}).vector.tone, 'ok')
+
+  // 常驻层独立关闭:总览如实说明"关闭不注入、内容保留",不能仍说已注入或当成缺失警告。
+  const profileOff = items({ profile: { ...base.profile, enabled: false, injectionChars: 0 } })
+  assert.deepEqual([profileOff.profile.tone, profileOff.profile.desc], ['info', 'ovCheckProfileDisabled'])
+  const staticOff = items({ profile: { ...base.profile, enabled: false, injectionChars: 0 }, identity: { enabled: false }, rules: { enabled: false } })
+  assert.deepEqual([staticOff.identity.tone, staticOff.identity.desc], ['info', 'ovCheckIdentityOff'])
+  assert.deepEqual([staticOff.rules.tone, staticOff.rules.desc], ['info', 'ovCheckRulesOff'])
+  // 旧宿主快照没下发 enabled:按默认开启处理,不误报关闭。
+  assert.deepEqual([items({}).profile.tone, items({}).profile.desc], ['ok', 'ovCheckProfileOk'])
+  assert.equal(items({}).identity, undefined)
+  assert.equal(items({}).rules, undefined)
+})
+
+test('健康自检:本地重排是必需项,未选用/加载中/失败/关闭都给出明确提示与下一步', () => {
+  const tv = (key, vars) => (vars === undefined ? key : key + JSON.stringify(vars))
+  const base = healthyOverview()
+  const rerankItem = (rerank) => healthItems({ t: tv, data: { ...base, rerank } }).find((item) => item.key === 'rerank')
+  assert.equal(rerankItem(undefined), undefined, '旧响应没有 rerank 字段时不凭空造出错误')
+  const missing = rerankItem({ required: true, ready: false, status: 'missing', failure: '' })
+  assert.deepEqual([missing.tone, missing.desc], ['warn', 'ovCheckRerankMissing'])
+  const loading = rerankItem({ required: true, ready: false, status: 'loading', failure: '' })
+  assert.deepEqual([loading.tone, loading.desc], ['info', 'ovCheckRerankLoading'])
+  const failed = rerankItem({ required: true, ready: false, status: 'failed', failure: '本地重排加载失败:模型损坏' })
+  assert.equal(failed.tone, 'warn')
+  assert.ok(failed.desc.includes('ovCheckRerankFailed') && failed.desc.includes('模型损坏'), '失败原因原样展示')
+  const disabled = rerankItem({ required: true, ready: false, status: 'disabled', failure: '' })
+  assert.deepEqual([disabled.tone, disabled.desc], ['warn', 'ovCheckRerankDisabled'])
+  const ready = rerankItem({ required: true, ready: true, status: 'ready', failure: '' })
+  assert.deepEqual([ready.tone, ready.desc], ['ok', 'ovCheckRerankOk'])
 })
 
 test('运行详情:立即归并/整理的全部返回状态、节流秒数、不可用原因与请求失败都映射为正确反馈', async () => {

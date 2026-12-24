@@ -12,14 +12,11 @@ import {
 } from './helpers.mjs'
 
 /**
- * A9 回归:hard forget 发生在提炼进行中(LLM 已调用、尚未返回)时,
- * 这一批输入已经被读进内存;LLM 返回后绝不能再落成 active L2。
+ * A9 回归(现行纪要管线):hard forget 发生在纪要采集模型调用期间(LLM 已调用、尚未返回)时,
+ * 这一批输入已经被读进内存;LLM 返回后绝不能再落成会话纪要或主题笔记。
  *
- * 旧实现只把 outbox 标 skipped、L0 标 hidden,但 flushSession 在 LLM 返回后
- * 直接落盘,没有复查,所以用户看到“已屏蔽”后内容仍会复活。
- *
- * §16 起产物是事件(`{events:[{topic,content,...}]}`),夹具必须给一条**真能落盘**的事件,
- * 否则"没写进记忆"可能只是因为夹具格式过时——末尾的正对照就是防这个假绿。
+ * 旧式事件/未决已退役;现行采集在 LLM 返回后会在写锁内复查来源是否仍可写。
+ * 正对照用同一份模型输出、但不遗忘,证明纪要确实会落盘而不是夹具失效。
  */
 
 function gatedLlm(cannedText) {
@@ -29,6 +26,7 @@ function gatedLlm(cannedText) {
   return {
     calls,
     release: () => release(),
+    listProviders: () => [{ id: 'fake', name: 'Fake' }],
     stream: (options) => {
       calls.push(options)
       return (async function* () {
@@ -41,20 +39,14 @@ function gatedLlm(cannedText) {
 }
 
 const canned = JSON.stringify({
-  events: [{
-    topic: '验证遗忘竞态',
-    content: 'RACE-RESURRECTED 决不能被提炼落盘',
-    importance: 6,
-    confidence: 0.9,
-    basis: '',
-  }],
+  note: '用户: RACE-RESURRECTED 只属于这轮会话纪要。',
+  ruleHints: [],
   soulSignal: null,
   soulContent: null,
   soulSummary: null,
 })
 
-test('A9:hard forget 与提炼并发时,LLM 返回后不得复活成 L2', async () => {
-  const llm = gatedLlm(canned)
+function bootWithLlm(llm) {
   const fake = createFakeCtx({})
   const services = {
     storageDomain: fake.fakeStorageDomain,
@@ -63,15 +55,28 @@ test('A9:hard forget 与提炼并发时,LLM 返回后不得复活成 L2', async 
     timer: {},
   }
   fake.ctx.get = (name) => services[name]
-  apply(fake.ctx, testConfig({ extractEnabled: true, extractBatchTurns: 1, inlineBudgetMs: 5000 }))
+  return { fake, config: testConfig({
+    extractEnabled: true,
+    extractMaxInputChars: 256,
+    inlineBudgetMs: 5000,
+    curation: { enabled: false },
+    llm: { extract: 'fake/model' },
+  }) }
+}
 
+const longTurn = 'RACE-RESURRECTED 的原始回合。'.repeat(24)
+
+test('A9:hard forget 与纪要采集并发时,LLM 返回后不得落成纪要/笔记', async () => {
+  const llm = gatedLlm(canned)
+  const { fake, config } = bootWithLlm(llm)
   try {
+    await apply(fake.ctx, config)
     assert.ok(await waitFor(() => fake.tools.has('memory_forget'), { timeoutMs: 3000 }), '插件 boot 完成')
     const session = fakeSession('s-race', { cwd: '/nonexistent-dir' })
-    for (const e of turnEvents(1, 0, 'RACE-RESURRECTED 的原始回合', '收到')) fake.emit('session/event', session, e)
+    for (const e of turnEvents(1, 0, longTurn, '收到。')) fake.emit('session/event', session, e)
 
     assert.ok(await waitFor(() => (fake.tables.outbox?.size ?? 0) === 1, { timeoutMs: 3000 }), 'outbox 已登记')
-    assert.ok(await waitFor(() => llm.calls.length > 0, { timeoutMs: 3000 }), '提炼已进入 LLM')
+    assert.ok(await waitFor(() => llm.calls.length > 0, { timeoutMs: 3000 }), '纪要采集已进入 LLM')
 
     const hot = [...fake.tables.hotbuffer.entries()][0]?.[1]
     assert.ok(hot !== undefined, 'L0 已落盘')
@@ -85,48 +90,41 @@ test('A9:hard forget 与提炼并发时,LLM 返回后不得复活成 L2', async 
     assert.equal([...fake.tables.outbox.entries()][0]?.[1].status, 'skipped', 'outbox 已终止')
 
     llm.release()
-    // 给 flushSession 足够时间走完:旧实现会在这里落盘,新实现应主动放弃。
-    await new Promise((resolve) => setTimeout(resolve, 300))
-
-    const memories = [...fake.tables.memories.entries()].map(([, record]) => record)
-    assert.equal(
-      memories.some((record) => record.content.includes('RACE-RESURRECTED')),
-      false,
-      'hard forget 之后不得出现新的 active L2',
-    )
-    assert.equal(
-      [...fake.tables.memories.entries()].length,
-      0,
-      '整批放弃,不落任何记忆',
-    )
     assert.ok(
-      [...fake.tables.audit.entries()].some(([, entry]) => entry.kind === 'extract-forget-race-aborted'),
-      '放弃要留审计',
+      await waitFor(
+        () => [...fake.tables.audit.entries()].some(([, entry]) => entry.kind === 'capture-forgotten'),
+        { timeoutMs: 3000 },
+      ),
+      '放弃本批采集要留审计',
     )
+    // 再给迟到答复的收尾一点时间:确认没有任何后续落盘。
+    await new Promise((resolve) => setTimeout(resolve, 50))
+
+    assert.equal(fake.tables.captures?.size ?? 0, 0, 'hard forget 后不得落成会话纪要')
+    assert.equal(fake.tables.notes?.size ?? 0, 0, '也不得派生主题笔记')
+    assert.equal(fake.tables.memories?.size ?? 0, 0, '不落旧式事件/未决记录')
   } finally {
     await fake.dispose()
   }
 })
 
-test('A9 正对照:同一份答卷不遗忘时确实会落成事件(证明上一条不是"夹具格式过时"的假绿)', async () => {
+test('A9 正对照:同一份纪要在不遗忘时确实落成 capture(证明上一条不是夹具过时)', async () => {
   const llm = fakeLlm(canned)
-  const fake = createFakeCtx({})
-  const services = {
-    storageDomain: fake.fakeStorageDomain,
-    llm,
-    tools: fakeToolsService(fake.tools),
-    timer: {},
-  }
-  fake.ctx.get = (name) => services[name]
-  apply(fake.ctx, testConfig({ extractEnabled: true, extractBatchTurns: 1, inlineBudgetMs: 5000 }))
+  llm.listProviders = () => [{ id: 'fake', name: 'Fake' }]
+  const { fake, config } = bootWithLlm(llm)
   try {
+    await apply(fake.ctx, config)
+    assert.ok(await waitFor(() => fake.tools.has('memory_forget'), { timeoutMs: 3000 }), '插件 boot 完成')
     const session = fakeSession('s-control', { cwd: '/nonexistent-dir' })
-    for (const e of turnEvents(1, 0, 'RACE-RESURRECTED 的原始回合', '收到')) fake.emit('session/event', session, e)
-    assert.ok(await waitFor(() => (fake.tables.memories?.size ?? 0) === 1, { timeoutMs: 5000 }), '正对照:事件真的落盘')
-    const record = [...fake.tables.memories.entries()][0][1]
-    assert.equal(record.kind, 'event')
-    assert.ok(record.content.includes('RACE-RESURRECTED'), '是同一份答卷产出的那条事件')
-    assert.equal(record.status, 'active')
+    for (const e of turnEvents(1, 0, longTurn, '收到。')) fake.emit('session/event', session, e)
+
+    assert.ok(await waitFor(() => (fake.tables.captures?.size ?? 0) === 1, { timeoutMs: 5000 }), '正对照:纪要真的落盘')
+    const capture = [...fake.tables.captures.entries()][0][1]
+    assert.equal(capture.status, 'pending')
+    assert.match(capture.content, /RACE-RESURRECTED/)
+    assert.equal(fake.tables.outbox.size, 0, '采集完成后 outbox 引用已删除')
+    assert.equal(fake.tables.notes.size, 0, '整理关闭时只落纪要')
+    assert.equal(fake.tables.memories.size, 0, '新提炼层不写旧事件/未决记录')
   } finally {
     await fake.dispose()
   }

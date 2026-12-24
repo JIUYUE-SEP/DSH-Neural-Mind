@@ -1,14 +1,17 @@
-/** 管线测试共享夹具:由原 test/pipeline.test.mjs 顶部抽出(行为不变)。 */
+/** 纪要/笔记管线测试共享 boot 夹具(只运行现行 notes 管线,旧事件/未决专项测试已退役)。 */
 import { apply } from '../lib/index.js'
-import { createFakeCtx, memoryTable, testConfig } from './helpers.mjs'
+import { createFakeCtx, lexicalReranker, memoryTable, testConfig } from './helpers.mjs'
 
 export function makeConfig(overrides = {}) {
   // 测试默认放宽内联预算与查询 deadline(5000ms):全套并行时事件循环拥塞会超过默认值,
   // 预算门/查询超时会把注入整轮丢掉造成断言抖动(实测 flaky,1/6 左右)。
   // 这两个机制本身各由专门用例锁定,管线用例只关心"该注入的有没有注入"。
-  // 旧管线(事件/未决/旧整理器)的回归夹具显式锁到 legacy;默认生产管线是 notes,
-  // 新管线的契约测试见 test/notes-pipeline.test.mjs 与其他显式指定 notes 的用例。
-  return testConfig({ inlineBudgetMs: 5000, timeoutMs: 5000, memoryPipeline: 'legacy', ...overrides })
+  return testConfig({
+    inlineBudgetMs: 5000, timeoutMs: 5000,
+    ...overrides,
+    // 重排是必需组件:管线夹具默认给就绪词面替身,需测缺失的用例显式传 modelPath:'' / enabled:false。
+    rerank: { enabled: true, modelPath: '/fake/lex-reranker.gguf', ...(overrides.rerank ?? {}) },
+  })
 }
 
 export function bootPlugin({
@@ -40,7 +43,12 @@ export function bootPlugin({
     for (const [id, row] of auditSeed) fake.tables.audit.put(id, row)
   }
   // 默认挂假 storageDomain,让测试可直查落盘表(tables.*)
-  const svc = { storageDomain: fake.fakeStorageDomain, ...services }
+  const svc = {
+    storageDomain: fake.fakeStorageDomain,
+    // 默认让重排就绪(词面替身);需要测缺失/加载失败/超时由用例显式覆盖。
+    neuralMindTestReranker: lexicalReranker(),
+    ...services,
+  }
   fake.ctx.get = (name) => svc[name]
   const cfg = makeConfig(config)
   beforeApply?.(fake.ctx)

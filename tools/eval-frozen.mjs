@@ -10,14 +10,13 @@
  *   - **不能**证明:语义召回质量。真评估必须换**真 embedding 端点**、对真池子跑
  *     `tools/inject-eval.mjs`;拿这里的数字说"检索质量 0.9x"是错的,本文件也不写"评估通过"。
  *
- * ## 两套口径(纯向量单路之后必须分开报)
- * 单路后注入闸门 `relevanceGate.soloCos`(默认 0.55)按**绝对余弦**卡人,靠词面重合撑起来的
- * 正确答案大量过不了线:同一批查询 R@1 从 1.000 掉到 0.486。这不是 bug,是"替身测不了语义"
- * 与"闸门按绝对余弦卡人"叠加的结果;真端点下余弦分布完全不同,
- * **不要为了把数字调好看去改夹具或降阈值**。于是同一批查询跑两遍,分别报:
- *   - `retrieval`(purpose:'recall'):不受注入闸门影响,代表"向量路找不找得到";
- *   - `metrics`(purpose:'inject'):真正会被注入的东西(含闸门)。
- * 注入口径仍是 purpose:'inject' 的候选结果;最终渲染注入(预算/核验)由后续 D3 再加一层。
+ * ## 单一机制与两份指标(2026-12-21)
+ * 现行记忆只有 embedding 粗召回 → 必需本地重排 → 重排分唯一门槛 0.001(0 关闭)。
+ * 本离线夹具没有真实重排模型,用确定性词面替身模拟"交叉编码器给相关候选正分、给仅撞词的
+ * 负候选零分";它的 `0.25` 校准是替身行为,不是线上门槛。同一批查询仍分别调用
+ * purpose:'recall' 与 purpose:'inject' 报 `retrieval` / `metrics`,两者走同一重排门槛,
+ * 不再存在"注入比检索更窄"的第二套余弦闸门。注入口径仍是 purpose:'inject' 的候选结果;
+ * 最终渲染注入(预算/核验)由后续 D3 再加一层。
  *
  * ## 用法
  *   node tools/eval-frozen.mjs                       # frozen-v2 摘要(打印两行:检索 / 注入)
@@ -28,6 +27,11 @@
  * 2026-11-24 裁决:BM25 关键词路与 RRF 双路融合已移除,向量路不可用即不召回,
  * 所以没有"纯 BM25 档"可评估;旧的 `--lane` 已删,传了当场报错,不静默当成单路跑出一份
  * "看起来一样"的数字。
+ *
+ * 旧事件/未决退役后,检索语料只收现行主题笔记与未消化 L0。冻结集里的历史 `fact` / `lesson`
+ * 行仍按原样冻结(不改写历史数据),在 `loadFrozen()` 读取时统一映射为现行 `note` 形状;
+ * 旧 `staged` 生命周期已不存在,映射为 `active` 主题笔记以保留原来的正例目标,
+ * `archived` / `hidden` 仍保持不可见,隐私字段(workspaceId / sensitive)原样保留。
  *
  * 数据集差异(为什么 v2 用更高维):
  *   - v1 是 15 条小池,64 维桶太少,词袋哈希碰撞会制造大量假"语义命中";
@@ -83,6 +87,49 @@ export function loadFrozen(dataset = DEFAULT_DATASET) {
   const pool = readJson(dataset, 'pool.json')
   const queries = readJson(dataset, 'queries.json')
   const relations = readJson(dataset, 'relations.json')
+  /**
+   * 历史冻结夹具 → 现行主题笔记。保留正文、时间、工作区、隐私标记与来源会话;
+   * 旧证据账不再参与笔记计分,时间基准取原创建时间(或最近一次 reinforce,保持老的时间衰减口径)。
+   */
+  const asNote = (record) => {
+    const created = record.createdAt ?? record.eventTime ?? '1970-01-01T00:00:00.000Z'
+    const baseMs = Date.parse(created)
+    let touchMs = Number.isNaN(baseMs) ? 0 : baseMs
+    for (const ev of record.evidence ?? []) {
+      if (ev?.kind !== 'reinforce') continue
+      const ms = Date.parse(ev.ts)
+      if (!Number.isNaN(ms) && ms > touchMs) touchMs = ms
+    }
+    const updatedAt = touchMs > 0 ? new Date(touchMs).toISOString() : created
+    const scope = record.scope === 'global' ? 'global' : 'workspace'
+    const workspaceId = scope === 'global' ? '__global__' : record.workspaceId
+    const legacyStaged = record.status === 'staged'
+    return {
+      ...record,
+      kind: 'note',
+      scope,
+      scopeId: workspaceId,
+      workspaceId,
+      workspaceLabel: record.workspaceLabel ?? (scope === 'global' ? '关于用户' : record.workspaceId),
+      title: record.title ?? record.topic ?? record.id,
+      scopeNote: record.scopeNote ?? '冻结评估集合成笔记',
+      blocks: Array.isArray(record.blocks) && record.blocks.length > 0
+        ? record.blocks
+        : [{ id: 'summary', role: 'summary', text: record.content }],
+      topic: record.topic ?? record.id,
+      sourceCaptureIds: Array.isArray(record.sourceCaptureIds) ? record.sourceCaptureIds : [],
+      revision: Number.isInteger(record.revision) && record.revision > 0 ? record.revision : 1,
+      status: record.status === 'active' || legacyStaged ? 'active' : 'archived',
+      source: ['user', 'assistant', 'code', 'tool', 'quote', 'unknown'].includes(record.source) ? record.source : 'unknown',
+      importance: Number.isInteger(record.importance) ? record.importance : 5,
+      confidence: typeof record.confidence === 'number' ? record.confidence : 0.9,
+      eventTime: record.eventTime ?? created,
+      createdAt: created,
+      updatedAt,
+      evidence: [],
+      sessionId: typeof record.sessionId === 'string' ? record.sessionId : '',
+    }
+  }
   const withEmbedding = (record) => ({
     ...record,
     // 按模型分组存(0.7.0):冻结集的向量就挂在它自己的模型键下,`dim` 也一并写进分组。
@@ -102,7 +149,10 @@ export function loadFrozen(dataset = DEFAULT_DATASET) {
     model: meta.model,
     // 冻结集自带评估基准时间时以它为准:时间衰减必须可复现,不能随"今天跑的日期"漂移。
     nowMs: typeof pool.now === 'string' ? Date.parse(pool.now) : meta.nowMs,
-    memories: (pool.memories ?? []).map(withEmbedding),
+    memories: (pool.memories ?? []).map((record) => {
+      const note = asNote(record)
+      return withEmbedding({ ...note, vectorsRevision: note.revision })
+    }),
     hot: (pool.hot ?? []).map(withEmbedding),
     queries: queries.queries ?? [],
     current: queries.current ?? { workspaceId: '/frozen/ws-a', sessionId: 's-eval-query' },
@@ -114,10 +164,11 @@ export function createFrozenSearch(frozen = loadFrozen()) {
   const cfg = resolveConfig(Config['~standard'].validate({
     privateWorkspaces: ['/frozen/ws-private'],
     sensitiveNoCross: true,
-    coldStartMinLocal: 0,
     injectMaxItems: 5,
-    openingDigest: false,
     lessonResidentItems: 0,
+    // 单一语义路径:evaluation must also run embedding → rerank; offline fixture uses a
+    // deterministic lexical scorer (never production behavior, no model downloaded).
+    rerank: { enabled: true, modelPath: '/offline/frozen-reranker.gguf' },
   }).value)
   // 只评估向量单路:向量路是唯一召回入口,未配端点就没有可测的档位(不再有"纯 BM25"兜底)。
   const embedder = {
@@ -127,7 +178,31 @@ export function createFrozenSearch(frozen = loadFrozen()) {
     embedChunks: async (text) => [{ text, embedding: vectorOf(text, frozen.dim) }],
   }
   const rankCfg = { ...cfg.decay, ...cfg.scoring }
-  return { cfg, rankCfg, search: createSearch({ cfg, rankCfg, embedder, logger: { info: () => {} } }) }
+  const reranker = {
+    isReady: () => true,
+    describe: () => ({ status: 'ready', failure: '', modelPath: '/offline/frozen-reranker.gguf' }),
+    lastFailure: () => '',
+    rank: async (query, docs) => {
+      const q = vectorOf(query, frozen.dim)
+      let qn = 0
+      for (const x of q) qn += x * x
+      qn = Math.sqrt(qn)
+      return {
+        scores: docs.map((doc) => {
+          const d = vectorOf(doc, frozen.dim)
+          let dot = 0
+          let dn = 0
+          for (let i = 0; i < q.length; i += 1) { dot += q[i] * d[i]; dn += d[i] * d[i] }
+          const similarity = qn === 0 || dn === 0 ? 0 : dot / (qn * Math.sqrt(dn))
+          // 离线替身模拟"交叉编码器对仅词面撞车的候选给零分"的行为(不是线上门槛):
+          // 线上唯一门槛仍是 rerank.injectMinRelevance;该基线只回归管线可否运行。
+          return Math.max(0, similarity - 0.25)
+        }),
+        elapsedMs: 0,
+      }
+    },
+  }
+  return { cfg, rankCfg, search: createSearch({ cfg, rankCfg, embedder, reranker, logger: { info: () => {} } }) }
 }
 
 function firstHit(ids, targets) {
@@ -159,7 +234,7 @@ function tally(t, ids, targets) {
   return idx
 }
 
-/** 检索口径的指标(字段与 `metrics` 同名同算法,唯一差别是不含注入闸门)。 */
+/** 检索口径指标(字段与 `metrics` 同名同算法;现行两者同一重排门槛)。 */
 function summarize(t, relationCandidateRecall) {
   return {
     positiveQueries: t.positive,
@@ -184,8 +259,7 @@ async function runFrozen(frozen) {
   const recallTally = newTally()
   for (const q of frozen.queries) {
     const targets = q.targets ?? []
-    // 两套口径跑**同一批查询、同一个池子、同一个 limit**,唯一差别是 purpose:
-    // recall 不过注入闸门(代表"向量路找不找得到"),inject 才含闸门(代表"真会被注入的东西")。
+    // 两份指标跑**同一批查询、同一个池子、同一个 limit 与同一重排门槛**,唯一差别是 purpose。
     const common = {
       query: q.query,
       nowMs: frozen.nowMs,
@@ -208,8 +282,8 @@ async function runFrozen(frozen) {
     rows.push({
       id: q.id,
       query: q.query,
-      ids, // 注入口径(含闸门)
-      candidateIds, // 检索口径(无闸门)
+      ids, // purpose:'inject'
+      candidateIds, // purpose:'recall'(同一重排门槛)
       targetIndex: idx,
       negative: targets.length === 0,
       ...(q.hard === true ? { hard: true } : {}),
@@ -220,14 +294,15 @@ async function runFrozen(frozen) {
   for (const rel of frozen.relations) {
     const fact = frozen.memories.find((m) => m.id === rel.factId)
     if (fact === undefined) continue
-    // 关系候选走 purpose:'relation',本来就不受注入闸门管制 → 两套口径共用同一个数字。
+    // 关系候选走 purpose:'relation',同样经过 embedding → 重排 → 唯一门槛。
     const hits = await search.search({
       query: fact.content,
       nowMs: frozen.nowMs,
       // 关系判断发生在提炼时,那时的工作区就是该记忆的籍贯;用它当 current 才有意义。
       current: { workspaceId: fact.workspaceId, sessionId: 's-eval-relation' },
       purpose: 'relation',
-      limit: Math.max(8, cfg.relationCandidateTopK),
+      // relationCandidateTopK 已随旧提炼关系判断一起从配置删除;评估沿用原默认值 8。
+      limit: Math.max(8, Number.isFinite(cfg.relationCandidateTopK) ? cfg.relationCandidateTopK : 8),
     })
     const ids = (hits ?? []).map((h) => h.id)
     relationRows.push({ ...rel, candidateIds: ids, targetInCandidates: ids.includes(rel.targetId) })
@@ -236,7 +311,7 @@ async function runFrozen(frozen) {
     ? 0
     : Number((relationRows.filter((r) => r.targetInCandidates).length / relationRows.length).toFixed(3))
 
-  // 注入口径:`metrics` 保持历史字段与顺序,门槛/负例细分只留在这里。
+  // 注入口径:`metrics` 保持历史字段与顺序,负例细分在这里。
   const metrics = {
     positiveQueries: injTally.positive,
     recallAt1: ratio(injTally.r1, injTally.positive),
@@ -263,8 +338,8 @@ async function runFrozen(frozen) {
 }
 
 /**
- * 跑冻结集评估:同一批查询跑两遍,分别给出注入口径(`metrics`,含闸门)与
- * 检索口径(`retrieval`,不过闸门)。注意二者都建在词袋哈希替身上,量不了语义质量。
+ * 跑冻结集评估:同一批查询分别给出注入口径(`metrics`)与检索口径(`retrieval`)。
+ * 单一机制下两者共用同一重排门槛;都建在词袋哈希替身上,量不了语义质量。
  */
 export async function runFrozenEval({ dataset = DEFAULT_DATASET, lane } = {}) {
   // 防回退:旧调用方若还传 lane,必须当场报错,不能静默按单路跑出一份"看起来一样"的数字。
@@ -303,8 +378,8 @@ async function main() {
     const m = report.metrics
     const r = report.retrieval
     console.log(`${dataset}: ${report.pool.memories} 记忆 + ${report.pool.hot} L0 · 伪向量 ${report.vector.dim} 维(离线词袋替身,量不了语义)`)
-    console.log(`检索(recall,不过注入闸门):R@1 ${r.recallAt1} · R@5 ${r.recallAt5} · MRR ${r.mrr} | 正例均召回 ${r.avgItemsPositive} 条 · 负例非空 ${r.negativeInjected}/${r.negativeQueries}(均 ${r.avgItemsNegative} 条) · 关系候选召回 ${r.relationCandidateRecall}`)
-    console.log(`注入(inject,含 soloCos 闸门):R@1 ${m.recallAt1} · R@5 ${m.recallAt5} · MRR ${m.mrr} | 正例均注入 ${m.avgItemsPositive} 条 · 负例注入 ${m.negativeInjected}/${m.negativeQueries}(均 ${m.avgItemsNegative} 条) · 关系候选召回 ${m.relationCandidateRecall}`)
+  console.log(`检索(recall,含唯一重排门槛):R@1 ${r.recallAt1} · R@5 ${r.recallAt5} · MRR ${r.mrr} | 正例均召回 ${r.avgItemsPositive} 条 · 负例非空 ${r.negativeInjected}/${r.negativeQueries}(均 ${r.avgItemsNegative} 条) · 关系候选召回 ${r.relationCandidateRecall}`)
+  console.log(`注入(inject,同一重排门槛):R@1 ${m.recallAt1} · R@5 ${m.recallAt5} · MRR ${m.mrr} | 正例均注入 ${m.avgItemsPositive} 条 · 负例注入 ${m.negativeInjected}/${m.negativeQueries}(均 ${m.avgItemsNegative} 条) · 关系候选召回 ${m.relationCandidateRecall}`)
     console.log(`报告:${outFile}`)
   }
 }

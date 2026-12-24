@@ -105,8 +105,8 @@ async function bootNotes({ notes = [], captures = [], memories = [] } = {}) {
     if (name === 'webServer') return { register: (definition) => { route = definition; return () => {} } }
     return undefined
   }
-  // legacy 管线只为避免后台整理/提炼定时器干扰 API 契约测试;notes 存储域照常打开。
-  const config = Config['~standard'].validate({ memoryPipeline: 'legacy' }).value
+    // 现行 notes 存储域照常打开;后台调度由假 ctx/timer 隔离,不干扰 API 契约测试。
+    const config = Config['~standard'].validate({}).value
   apply(fake.ctx, config)
   assert.ok(await waitFor(() => route !== null), 'webServer 注册 /neural-mind/api')
   const call = async (body, headers = {}) => {
@@ -117,7 +117,7 @@ async function bootNotes({ notes = [], captures = [], memories = [] } = {}) {
   return { fake, route, call }
 }
 
-test('noteList:空库返回空列表;stats/overview 的主题笔记计数全为 0 且旧字段保持', async () => {
+test('noteList:空库返回空列表;stats/overview 的主题笔记计数全为 0,旧事件/未决聚合已移除', async () => {
   const booted = await bootNotes()
   try {
     const listed = await booted.call({ action: 'noteList' })
@@ -139,7 +139,9 @@ test('noteList:空库返回空列表;stats/overview 的主题笔记计数全为 
     assert.deepEqual(overview.body.notes, stats.body.notes, 'overview 顶层 notes 与 stats.notes 同口径')
     assert.deepEqual(overview.body.stats.notes, stats.body.notes)
     assert.equal(overview.body.stats.active, 0, '旧 stats.active 口径未变')
-    assert.ok(overview.body.kinds && typeof overview.body.kinds.event === 'number', '旧 kinds 字段仍在')
+    assert.equal(Object.hasOwn(overview.body, 'kinds'), false)
+    assert.equal(Object.hasOwn(overview.body, 'memoryStats'), false)
+    assert.equal(Object.hasOwn(overview.body, 'recentLearned'), false)
   } finally {
     await booted.fake.dispose()
   }
@@ -377,7 +379,8 @@ test('记忆页 API:工作区主题笔记进入 list(scope=memory)/query/workspa
   try {
     const listed = await booted.call({ action: 'list', scope: 'memory', limit: 50 })
     assert.equal(listed.body.ok, true)
-    assert.deepEqual(listed.body.rows.map((row) => row.id).sort(), ['mem_1', 'n_active', 'n_archived'].sort())
+    assert.deepEqual(listed.body.rows.map((row) => row.id).sort(), ['n_active', 'n_archived'].sort())
+    assert.equal(listed.body.rows.some((row) => row.id === 'mem_1'), false, '历史事件即使还在旧表也不能进入列表')
     assert.equal(listed.body.rows.some((row) => row.id === 'n_hidden'), false, 'hidden 工作区笔记不列出')
     assert.equal(listed.body.rows.some((row) => row.id === 'n_global'), false, '全局笔记不进记忆页列表')
     const row = listed.body.rows.find((item) => item.id === 'n_active')
@@ -393,7 +396,7 @@ test('记忆页 API:工作区主题笔记进入 list(scope=memory)/query/workspa
     assert.deepEqual(row.sourceWorkspaces, [{ id: 'A:/repo/a', label: 'repo-a' }])
     assert.equal(row.hidden, false)
     assert.equal(listed.body.facets.kinds.note, 2, '主题笔记计入 note 分面')
-    assert.deepEqual(listed.body.facets.status, { active: 2, staged: 0, archived: 1 })
+    assert.deepEqual(listed.body.facets.status, { active: 1, staged: 0, archived: 1 })
     const archivedOnly = await booted.call({ action: 'list', scope: 'memory', status: 'archived' })
     assert.deepEqual(archivedOnly.body.rows.map((item) => item.id), ['n_archived'])
     const noteOnly = await booted.call({ action: 'list', scope: 'memory', kind: 'note' })
@@ -404,8 +407,9 @@ test('记忆页 API:工作区主题笔记进入 list(scope=memory)/query/workspa
     const byQuery = await booted.call({ action: 'list', scope: 'memory', query: '依赖管理' })
     assert.deepEqual(byQuery.body.rows.map((item) => item.id), ['n_active'], '可按标题/范围/正文搜索到笔记')
     const legacyDefault = await booted.call({ action: 'list', limit: 50 })
-    assert.equal(legacyDefault.body.rows.some((item) => item.kind === 'note'), false, '不传 scope/kind 的旧调用保持旧口径')
-    assert.equal(Object.hasOwn(legacyDefault.body.facets.kinds, 'note'), false, '旧调用 facets.kinds 不凭空加 note')
+    assert.equal(legacyDefault.body.rows.some((item) => item.id === 'mem_1'), false, '不传 scope 仍不返回历史事件')
+    assert.equal(legacyDefault.body.rows.some((item) => item.kind === 'note'), true, '不传 scope/kind 返回现行笔记(及律法/SOUL 控制记录)')
+    assert.equal(legacyDefault.body.facets.kinds.note, 2)
 
     const detail = await booted.call({ action: 'detail', id: 'n_active' })
     assert.equal(detail.body.ok, true)
@@ -422,21 +426,67 @@ test('记忆页 API:工作区主题笔记进入 list(scope=memory)/query/workspa
     assert.equal(globalDetail.body.ok, false)
     assert.equal(globalDetail.body.code, 'use-about-channel', '全局笔记引导去关于用户页签')
 
+    // 此实例没有 embedding/重排:语义搜索必须明确不可用,不能像旧实现那样自动改跑字面并返回笔记。
     const searchMemory = await booted.call({ action: 'search', query: 'pnpm', scope: 'memory', limit: 20 })
-    assert.equal(searchMemory.body.ok, true)
-    const searchIds = searchMemory.body.rows.map((item) => item.id)
-    assert.ok(searchIds.includes('n_active'), 'scope=memory 搜索能返回工作区笔记')
-    assert.equal(searchIds.includes('n_global'), false, '全局笔记不进记忆页搜索结果')
-    assert.equal(searchIds.includes('n_hidden'), false)
-    const hitRow = searchMemory.body.rows.find((item) => item.id === 'n_active')
-    assert.equal(hitRow.kind, 'note')
-    assert.equal(hitRow.title, '依赖管理')
+    assert.equal(searchMemory.body.ok, false)
+    assert.match(searchMemory.body.error, /记忆语义检索不可用/)
+    assert.equal(Object.hasOwn(searchMemory.body, 'rows'), false, '不可用时不返回字面兜底行')
   } finally {
     await booted.fake.dispose()
   }
 })
 
-test('记忆页 API:工作区主题笔记 archive/restore/hide 复用 ops 并立即生效;全局笔记走 about 通道;敏感标记被拒', async () => {
+test('记忆页语义搜索:命中工作区主题笔记返回 note 行;不可用时 fail-closed 且不调用 literal', async () => {
+  const active = note('n_active', {
+    scope: 'workspace', scopeId: 'A:/repo/a', workspaceId: 'A:/repo/a', workspaceLabel: 'repo-a',
+    title: '依赖管理', scopeNote: '只记这个项目使用的包管理器',
+    blocks: [{ id: 'b1', role: 'summary', text: '项目统一用 pnpm 管理依赖。' }],
+    content: '【依赖管理】\n范围：只记这个项目使用的包管理器\n项目统一用 pnpm 管理依赖。',
+    revision: 2, updatedAt: '2026-12-19T06:00:00.000Z',
+  })
+  const cfg = testConfig({})
+  const store = { memories: memoryTable(), hotbuffer: memoryTable(), notes: memoryTable(), captures: memoryTable(), outbox: memoryTable(), audit: memoryTable() }
+  await store.notes.put(active.id, active)
+  let literalCalls = 0
+  const make = (search) => createMemoriesHandlers({
+    ctx: { get: () => undefined }, cfg, rankCfg: { ...cfg.decay, ...cfg.scoring }, store, search,
+    audit: { write: async () => {} }, logger: { info: () => {} }, ops: undefined, embedder: undefined, curation: undefined,
+  })
+  const hit = { id: active.id, ref: 'mem', record: active, score: 0.2, relevance: 0.9, parts: {} }
+  const up = make({
+    search: async () => [hit],
+    literal: async () => { literalCalls += 1; return [] },
+    lastFailure: () => '',
+  })
+  const body = await up.searchAction({ query: 'pnpm', scope: 'memory', limit: 20 })
+  assert.equal(body.ok, true)
+  assert.equal(body.matchedBy, 'semantic')
+  assert.equal(body.semanticAvailable, true)
+  assert.equal(body.rows.length, 1)
+  assert.equal(body.rows[0].id, active.id)
+  assert.equal(body.rows[0].kind, 'note')
+  assert.equal(body.rows[0].title, '依赖管理')
+  assert.equal(body.rows[0].scope, 'workspace')
+  assert.equal(body.rows[0].workspaceLabel, 'repo-a')
+  assert.equal(body.rows[0].revision, 2)
+  assert.equal(literalCalls, 0, '语义命中时永不走字面')
+
+  const down = make({
+    search: async () => null,
+    literal: async () => { literalCalls += 1; return [hit] },
+    lastFailure: () => '本地重排模型还在加载中',
+  })
+  const failed = await down.searchAction({ query: 'pnpm', scope: 'memory', limit: 20 })
+  assert.equal(failed.ok, false)
+  assert.match(failed.error, /本地重排模型还在加载中/)
+  assert.match(failed.error, /不会退回余弦或字面匹配/)
+  assert.equal(failed.semanticAvailable, false)
+  assert.equal(Object.hasOwn(failed, 'rows'), false)
+  assert.equal(Object.hasOwn(failed, 'matchedBy'), false)
+  assert.equal(literalCalls, 0, '语义不可用时绝不自动调用字面检索')
+})
+
+test('记忆页 API:工作区主题笔记 archive/restore/hide 复用 ops 并立即生效;全局笔记走 about 通道;旧 sensitive 动作已下线', async () => {
   const captures = [
     capture('c_1', { workspaceId: 'A:/repo/a', workspaceLabel: 'repo-a' }),
     capture('c_2', { workspaceId: 'A:/repo/a', workspaceLabel: 'repo-a' }),
@@ -468,8 +518,9 @@ test('记忆页 API:工作区主题笔记 archive/restore/hide 复用 ops 并立
 
     const sensitive = await booted.call({ action: 'sensitive', id: 'n_ws', sensitive: true })
     assert.equal(sensitive.body.ok, false)
-    assert.equal(sensitive.body.code, 'not-supported-for-note')
-    assert.equal((await booted.call({ action: 'sensitive', id: 'n_global', sensitive: true })).body.code, 'use-about-channel')
+    assert.equal(sensitive.body.error, 'unknown action')
+    assert.equal((await booted.call({ action: 'sensitive', id: 'n_global', sensitive: true })).body.error, 'unknown action')
+    assert.equal((await booted.fake.tables.notes.get('n_ws')).sensitive, undefined, '旧 sensitive 动作不修改笔记')
     assert.equal((await booted.call({ action: 'archive', id: 'n_global' })).body.code, 'use-about-channel', '全局笔记不能从记忆页通用动作归档')
     assert.equal((await booted.fake.tables.notes.get('n_global')).status, 'active')
 
@@ -511,7 +562,7 @@ function previewHandlers({ hits, cfgOver = {} }) {
   })
 }
 
-test('recallPreview:短主题笔记整条预览含标题/范围/当前结论;长笔记改节选并标(节选);hidden 不回传', async () => {
+test('recallPreview:短主题笔记整条预览含标题/范围/当前结论;长笔记改节选并标(节选);hidden 与历史事件不回传', async () => {
   const shortNote = note('n_short', {
     scope: 'workspace', scopeId: 'A:/repo/a', workspaceId: 'A:/repo/a', workspaceLabel: 'repo-a',
     title: '依赖管理', scopeNote: '只记这个项目使用的包管理器',
@@ -547,9 +598,9 @@ test('recallPreview:短主题笔记整条预览含标题/范围/当前结论;长
   const preview = await handlers.recallPreview({ query: 'pnpm 发布 流程', workspaceId: 'A:/repo/a', limit: 5 })
   assert.equal(preview.ok, true)
   assert.equal(preview.hits.some((h) => h.id === 'n_hidden_secret'), false, 'hidden 笔记不返回命中')
+  assert.equal(preview.hits.some((h) => h.id === 'mem_1'), false, '历史事件不返回命中')
   const shortRow = preview.hits.find((h) => h.id === 'n_short')
   const longRow = preview.hits.find((h) => h.id === 'n_long')
-  const legacyRow = preview.hits.find((h) => h.id === 'mem_1')
   assert.equal(shortRow.notePreview.mode, 'full')
   assert.equal(shortRow.notePreview.included, true)
   const shortLine = preview.preview.lines.find((line) => line.includes('[n_short]'))
@@ -566,12 +617,8 @@ test('recallPreview:短主题笔记整条预览含标题/范围/当前结论;长
   assert.ok(longLine.includes('（节选）'), '长笔记标记节选')
   assert.equal(longLine.includes('LONGDETAIL'), false, '节选不塞未命中的超长历史块')
 
-  const legacyLine = preview.preview.lines.find((line) => line.includes('[mem_1]') || line.includes('旧事件正文'))
-  assert.ok(legacyLine, '旧事件预览仍存在')
-  assert.ok(legacyLine.startsWith('- [repo-a · '), '旧事件预览行格式不变')
-  assert.ok(legacyLine.includes('旧事件正文'))
-  assert.equal(legacyRow.notePreview, undefined)
-  assert.equal(preview.preview.chars, preview.preview.header.length + 2 + preview.preview.lines.reduce((sum, line) => sum + line.length + 1, 0))
+  assert.equal(preview.preview.lines.some((line) => line.includes('[mem_1]') || line.includes('旧事件正文')), false, '旧事件不进入预览行')
+  assert.equal(preview.preview.chars, preview.preview.header.length + 2 + preview.timeLegend.length + 1 + preview.preview.lines.reduce((sum, line) => sum + line.length + 1, 0))
 
   // 预算收紧:整条放不下且节选也超出单轮上限 → 不进 preview.lines,但命中仍如实标 included:false
   const tight = previewHandlers({ hits: [shortHit], cfgOver: { injectMaxChars: 60 } })
@@ -610,4 +657,23 @@ test('curateNow API 异常边界:runNow reject 返回稳定可展示 error,不�
   assert.deepEqual(out, { ok: false, status: 'unavailable', reason: 'curation-error', error: '整理未完成，请稍后重试', throttled: 0 })
   assert.equal(JSON.stringify(out).includes('SECRET_STACK_TOKEN'), false, '内部异常细节不返回给浏览器')
   assert.equal(/HTTP\s+\d+/i.test(JSON.stringify(out)), false, '不返回 HTTP 状态短语给界面当原因')
+})
+
+test('noteList:全局主题笔记下发规范化来源分支并集；旧全局笔记不出现空伪字段', async () => {
+  const notes = [
+    note('n_branch_global', { title: '跨项目分支来源', branchNames: ['main', 'fix/global', 'main'] }),
+    note('n_legacy_global', { title: '旧全局笔记' }),
+  ]
+  const booted = await bootNotes({ notes })
+  try {
+    const listed = await booted.call({ action: 'noteList' })
+    assert.equal(listed.body.ok, true, JSON.stringify(listed.body))
+    const tagged = listed.body.rows.find((row) => row.id === 'n_branch_global')
+    const legacy = listed.body.rows.find((row) => row.id === 'n_legacy_global')
+    assert.deepEqual(tagged.branchNames, ['fix/global', 'main'], '「关于用户」API 返回全部来源分支')
+    assert.equal('vectors' in tagged, false)
+    assert.equal(Object.hasOwn(legacy, 'branchNames'), false, '旧全局笔记缺字段保持缺省')
+  } finally {
+    await booted.fake.dispose()
+  }
 })

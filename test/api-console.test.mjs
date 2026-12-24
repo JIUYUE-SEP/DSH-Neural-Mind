@@ -17,10 +17,11 @@ import { createPersonaHandlers } from '../lib/api/persona.js'
 import { createIdentity } from '../lib/identity.js'
 import { createEmbedRouter } from '../lib/embed-route.js'
 import { createInjectionLog } from '../lib/injectionlog.js'
-import { createSearch } from '../lib/search.js'
 import { localDay } from '../lib/usage.js'
+import { formatMemoryTime } from '../lib/time-label.js'
 import {
   createFakeCtx,
+  createTestSearch as createSearch,
   fakeLlm,
   fakeSession,
   lexicalEmbedder,
@@ -129,6 +130,17 @@ function record(overrides = {}) {
   }
 }
 
+/** 一篇工作区/全局主题笔记(现行记忆；旧式事件/未决仅作休眠历史样本)。 */
+function note(id, overrides = {}) {
+  return {
+    id, kind: 'note', title: `标题 ${id}`, content: `正文 ${id}`,
+    scope: 'workspace', status: 'active', hidden: false, source: 'assistant',
+    workspaceId: 'ws-a', workspaceLabel: 'proj-a',
+    createdAt: '2026-11-05T08:00:00.000Z', updatedAt: '2026-11-05T08:00:00.000Z',
+    ...overrides,
+  }
+}
+
 /**
  * 启动一个带 fake webServer 的插件实例,返回 `/neural-mind/api` 路由与调用助手。
  * seed 在 apply 之前写表:这样启动时的 search.rebuild 能收录这些记忆。
@@ -142,7 +154,10 @@ async function bootConsole({ patch = {}, seed, services = {} } = {}) {
     if (name === 'webServer') return { register: (definition) => { route = definition; return () => {} } }
     return services[name]
   }
-    const config = Config['~standard'].validate({ memoryPipeline: 'legacy', ...patch }).value
+    const config = Config['~standard'].validate({
+      ...patch,
+      rerank: { enabled: true, modelPath: '/fake/r.gguf', ...(patch.rerank ?? {}) },
+    }).value
   apply(fake.ctx, config)
   assert.ok(await waitFor(() => route !== null), 'webServer 注册 /neural-mind/api')
   const call = async (body) => {
@@ -154,7 +169,7 @@ async function bootConsole({ patch = {}, seed, services = {} } = {}) {
 }
 
 /** 在 apply 之前把记忆塞进会被 openStore 复用的表里。 */
-function seedMemories(list, { hot = [], audit = [] } = {}) {
+function seedMemories(list, { hot = [], audit = [], notes = [] } = {}) {
   return (fake) => {
     fake.tables.memories = memoryTable()
     for (const item of list) fake.tables.memories.put(item.id, item)
@@ -166,120 +181,126 @@ function seedMemories(list, { hot = [], audit = [] } = {}) {
       fake.tables.audit = memoryTable()
       for (const item of audit) fake.tables.audit.put(item.id, item)
     }
+    if (notes.length > 0) {
+      fake.tables.notes = memoryTable()
+      for (const item of notes) fake.tables.notes.put(item.id, item)
+    }
   }
 }
 
-test('/neural-mind/api overview:一次给齐看板所需聚合(stats/kinds/embedding/gate/injection/soul/profile/audit)', async () => {
+test('/neural-mind/api overview:现行聚合只统计主题笔记与待决定控制记录;不返回旧事件/未决/主题概览聚合', async () => {
   const memories = [
-    record({ id: 'mem_a', kind: 'event', status: 'active', importance: 7 }),
-    record({ id: 'mem_b', kind: 'pending', status: 'active', importance: 9 }),
-    record({ id: 'mem_c', kind: 'rule', status: 'staged', importance: 3 }),
-    record({ id: 'mem_d', kind: 'event', status: 'archived', importance: 2 }),
+    record({ id: 'mem_legacy_event', kind: 'event', status: 'active', workspaceId: 'ws-a' }),
+    record({ id: 'mem_legacy_pending', kind: 'pending', status: 'archived', workspaceId: 'ws-a' }),
+    record({ id: 'mem_c', kind: 'rule', status: 'staged', importance: 3, workspaceId: 'ws-a' }),
   ]
-  const audit = [{ id: 'aud_1', ts: '2026-11-06T00:00:00.000Z', kind: 'auto-archive', detail: 'mem_d 归档', sessionId: 'sess-a' }]
-  const booted = await bootConsole({ seed: seedMemories(memories, { audit }) })
+  const notes = [
+    note('n_a', { updatedAt: '2026-11-06T00:00:00.000Z', importance: 7 }),
+    note('n_b', { updatedAt: '2026-11-07T00:00:00.000Z', status: 'archived', importance: 2 }),
+    note('n_hidden', { updatedAt: '2026-11-08T00:00:00.000Z', hidden: true }),
+  ]
+  const audit = [{ id: 'aud_1', ts: '2026-11-06T00:00:00.000Z', kind: 'auto-archive', detail: 'n_b 归档', sessionId: 'sess-a' }]
+  const booted = await bootConsole({ seed: seedMemories(memories, { audit, notes }) })
   try {
     const body = await booted.call({ action: 'overview' })
     assert.equal(body.ok, true)
-    assert.deepEqual(body.stats.active, 2)
-    assert.deepEqual(body.stats.staged, 1)
-    assert.deepEqual(body.stats.archived, 1)
-    assert.deepEqual(body.kinds, { event: 2, pending: 1, rule: 1, soul: 0 }, '按类型聚合(含归档;新枚举)')
-    assert.equal(body.workspaces.total, 1, '池里出现过的 workspace')
+    for (const retired of ['memoryStats', 'kinds', 'recentLearned', 'topics']) assert.equal(Object.hasOwn(body, retired), false, `不再下发旧聚合 ${retired}`)
+    assert.deepEqual(body.notes, {
+      total: 2, active: 1, archived: 1, hidden: 1,
+      global: { total: 0, active: 0, archived: 0 },
+      workspace: { total: 2, active: 1, archived: 1 },
+    })
+    assert.equal(body.stats.active, 0, '休眠旧事件不计入 active')
+    assert.equal(body.stats.staged, 1, '仅可见的 staged 律法候选计入控制记录')
+    assert.equal(body.stats.archived, 0, '休眠旧未决不计入 archived')
+    assert.deepEqual(body.recentNotes.map((row) => row.id), ['n_b', 'n_a'], '最近更新：非隐藏主题笔记新→旧')
+    assert.equal(body.workspaces.total, 1, '池里出现过的 workspace(现行笔记/控制记录)')
     assert.equal(body.workspaces.disabled, 0)
-    assert.equal(typeof body.embedding.available, 'boolean', '向量可用性是轻量判定')
-    assert.equal(body.embedding.enabled, true, '语义检索默认开启(需要端点+模型才真正可用)')
-    assert.equal(body.embedding.configured, false, '默认没配端点/模型')
-    assert.equal(body.embedding.available, false, '未配置 → 不可用(如实报)')
-    assert.equal(body.gate.enabled, true, '闸门默认开(v1.13)')
-    assert.equal(typeof body.gate.soloCos, 'number', '闸门参数只剩注入余弦下限(单路口径)')
-    assert.deepEqual(Object.keys(body.gate).sort(), ['enabled', 'soloCos'], '不再下发共识线 / BM25 档')
-    assert.deepEqual(body.extract, { enabled: true, batchTurns: 6, idleMinutes: 5 }, '提炼通道参数随总览下发(健康检查用)')
+    assert.equal(typeof body.embedding.available, 'boolean')
+    assert.equal(body.embedding.enabled, true)
+    assert.equal(body.embedding.configured, false)
+    assert.equal(body.embedding.available, false)
+    assert.equal(body.gate.enabled, true)
+    assert.equal(body.gate.threshold, 0.001)
+    assert.deepEqual(Object.keys(body.gate).sort(), ['enabled', 'kind', 'threshold'])
+    assert.equal(body.rerank.required, true)
+    assert.equal(typeof body.rerank.status, 'string')
+    assert.deepEqual(body.extract, { enabled: true, idleMinutes: 5 }, '纪要采集参数随总览下发;旧的攒批轮数配置已删除')
     assert.equal(body.injection.autoRecall, true)
-    assert.ok(Array.isArray(body.injection.recent), '注入日志随总览下发')
+    assert.ok(Array.isArray(body.injection.recent))
     assert.equal(body.injection.budgets.injectMaxItems > 0, true)
-    assert.equal(body.soul.enabled, true, 'SOUL 默认开')
-    assert.equal(body.profile.configured, false, '默认没配画像文件')
-    assert.ok(body.audit.recent.some((row) => row.id === 'aud_1'), '最近审计含种子记录')
-    assert.ok(body.audit.recent.length <= 6, '最近审计最多 6 条')
+    assert.equal(body.soul.enabled, true)
+    assert.equal(body.profile.configured, false)
+    assert.ok(body.audit.recent.some((row) => row.id === 'aud_1'))
+    assert.ok(body.audit.recent.length <= 6)
     assert.match(body.now, /^\d{4}-\d{2}-\d{2}T/)
   } finally {
     await booted.fake.dispose()
   }
 })
 
-test('/neural-mind/api overview:主题概览只读下发(name/overview/活跃事件数);整理域空时给空表', async () => {
-  // 破坏点:
-  //  ① 不扫描活跃事件、直接 eventIds.length → 归档事件把计数算大,红;
-  //  ② 不按 latestAt 倒序 / 不截断 → 顺序或条数断言红;
-  //  ③ 整理域没有 topic 时报错而非空表 → 第一条断言红。
-  const memories = [
-    record({ id: 'mem_t1', kind: 'event', topic: '检索', status: 'active', workspaceId: '/repo/a', workspaceLabel: 'repo-a' }),
-    record({ id: 'mem_t2', kind: 'event', topic: '检索', status: 'active', workspaceId: '/repo/a', workspaceLabel: 'repo-a' }),
-    record({ id: 'mem_t3', kind: 'event', topic: '检索', status: 'archived', workspaceId: '/repo/a', workspaceLabel: 'repo-a' }),
-  ]
-  const booted = await bootConsole({ seed: seedMemories(memories) })
+test('/neural-mind/api overview:不再读取旧整理域 topics;即使旧库残留主题概览也不下发', async () => {
+  const booted = await bootConsole({ seed: seedMemories([], { notes: [note('n_topic')] }) })
   try {
     const empty = await booted.call({ action: 'overview' })
-    assert.deepEqual(empty.topics, { total: 0, rows: [] }, '还没有整理结果 → 空表,不报错')
-
-    await booted.fake.tables.topics.put('t_1', {
-      id: 't_1',
-      name: '检索',
-      workspaceId: '/repo/a',
-      eventIds: ['mem_t1', 'mem_t2', 'mem_t3'],
-      latestAt: '2026-11-20T00:00:00.000Z',
-      overview: '检索已改成向量单路。',
-      overviewAt: '2026-11-20T00:00:00.000Z',
-      updatedAt: '2026-11-20T00:00:00.000Z',
-    })
+    assert.equal(Object.hasOwn(empty, 'topics'), false)
+    if (booted.fake.tables.topics !== undefined) {
+      await booted.fake.tables.topics.put('t_1', {
+        id: 't_1', name: '旧主题', workspaceId: '/repo/a', eventIds: ['mem_t1'], latestAt: '2026-11-20T00:00:00.000Z',
+        overview: '旧概览正文', overviewAt: '2026-11-20T00:00:00.000Z', updatedAt: '2026-11-20T00:00:00.000Z',
+      })
+    }
     const body = await booted.call({ action: 'overview' })
-    assert.equal(body.topics.total, 1)
-    const row = body.topics.rows[0]
-    assert.equal(row.name, '检索')
-    assert.equal(row.overview, '检索已改成向量单路。')
-    assert.equal(row.eventCount, 2, '只数 active 事件(归档的不算)')
-    assert.equal(row.workspaceLabel, 'repo-a', '工作区显示名从事件带出')
-    assert.equal(row.latestAt, '2026-11-20T00:00:00.000Z')
+    assert.equal(Object.hasOwn(body, 'topics'), false)
+    assert.equal(JSON.stringify(body).includes('旧主题'), false)
+    assert.equal(JSON.stringify(body).includes('旧概览正文'), false)
   } finally {
     await booted.fake.dispose()
   }
 })
 
-test('/neural-mind/api list:状态/类型/工作区筛选 + 排序 + facets 计数', async () => {
+test('/neural-mind/api list:主题笔记/律法筛选、排序与 facets;历史事件/未决不参与', async () => {
   const memories = [
-    record({ id: 'mem_1', content: 'alpha 事件', kind: 'event', status: 'active', workspaceId: 'ws-a', workspaceLabel: 'A', importance: 4, createdAt: '2026-11-01T00:00:00.000Z' }),
-    record({ id: 'mem_2', content: 'alpha 未决', kind: 'pending', status: 'active', workspaceId: 'ws-b', workspaceLabel: 'B', importance: 8, createdAt: '2026-11-02T00:00:00.000Z' }),
+    record({ id: 'mem_1', content: 'alpha 旧事件', kind: 'event', status: 'active', workspaceId: 'ws-a', workspaceLabel: 'A', importance: 9, createdAt: '2026-11-01T00:00:00.000Z' }),
+    record({ id: 'mem_4', content: 'beta 旧事件', kind: 'event', status: 'archived', workspaceId: 'ws-b', workspaceLabel: 'B', createdAt: '2026-11-04T00:00:00.000Z' }),
     record({ id: 'mem_3', content: 'alpha 律法', kind: 'rule', status: 'staged', workspaceId: 'ws-a', workspaceLabel: 'A', importance: 6, createdAt: '2026-11-03T00:00:00.000Z' }),
-    record({ id: 'mem_4', content: 'beta 事件', kind: 'event', status: 'archived', workspaceId: 'ws-b', workspaceLabel: 'B', importance: 1, createdAt: '2026-11-04T00:00:00.000Z' }),
   ]
-  const booted = await bootConsole({ seed: seedMemories(memories) })
+  const notes = [
+    note('n_1', { title: 'alpha 手册', content: 'alpha 事件正文', workspaceId: 'ws-a', workspaceLabel: 'A', importance: 4, createdAt: '2026-11-01T00:00:00.000Z', updatedAt: '2026-11-01T00:00:00.000Z' }),
+    note('n_2', { title: 'alpha 偏好', content: 'alpha 正文', workspaceId: 'ws-b', workspaceLabel: 'B', importance: 8, createdAt: '2026-11-02T00:00:00.000Z', updatedAt: '2026-11-02T00:00:00.000Z' }),
+    note('n_4', { title: 'beta 归档', content: 'beta 旧笔记', status: 'archived', workspaceId: 'ws-a', workspaceLabel: 'A', importance: 1, createdAt: '2026-11-04T00:00:00.000Z', updatedAt: '2026-11-04T00:00:00.000Z' }),
+  ]
+  const booted = await bootConsole({ seed: seedMemories(memories, { notes }) })
   try {
     const all = await booted.call({ action: 'list', limit: 10 })
-    assert.equal(all.total, 4)
+    assert.equal(all.total, 4, '3 篇工作区主题笔记 + 1 条律法;旧事件/未决不出现')
+    assert.equal(all.rows.some((row) => ['mem_1', 'mem_4'].includes(row.id)), false)
     assert.deepEqual(all.facets.status, { active: 2, staged: 1, archived: 1 })
-    assert.deepEqual(all.facets.kinds, { event: 2, pending: 1, rule: 1, soul: 0 })
-    assert.deepEqual(all.facets.workspaces.map((row) => [row.id, row.count]), [['ws-a', 2], ['ws-b', 2]])
+    assert.deepEqual(all.facets.kinds, { rule: 1, soul: 0, note: 3 })
+    assert.deepEqual(all.facets.workspaces.map((row) => [row.id, row.count]), [['ws-a', 3], ['ws-b', 1]])
 
     const active = await booted.call({ action: 'list', status: 'active', limit: 10 })
-    assert.deepEqual(active.rows.map((row) => row.id), ['mem_2', 'mem_1'], '默认按创建时间降序')
-    assert.equal(active.facets.status.archived, 1, 'facets 不被状态筛选清掉')
+    assert.deepEqual(active.rows.map((row) => row.id), ['n_2', 'n_1'], '默认按笔记更新时间降序')
+    assert.equal(active.facets.status.archived, 1)
 
     const byKind = await booted.call({ action: 'list', kind: 'rule', limit: 10 })
-    assert.deepEqual(byKind.rows.map((row) => row.id), ['mem_3'], '按新枚举 rule 筛选')
+    assert.deepEqual(byKind.rows.map((row) => row.id), ['mem_3'])
+    const legacyKind = await booted.call({ action: 'list', kind: 'event', limit: 10 })
+    assert.equal(legacyKind.ok, true)
+    assert.equal(legacyKind.total, 0, '旧 kind 不再返回任何行')
 
     const byWorkspace = await booted.call({ action: 'list', workspaceId: 'ws-a', limit: 10 })
-    assert.deepEqual(byWorkspace.rows.map((row) => row.id).sort(), ['mem_1', 'mem_3'])
+    assert.deepEqual(byWorkspace.rows.map((row) => row.id).sort(), ['mem_3', 'n_1', 'n_4'])
 
     const byImportance = await booted.call({ action: 'list', sort: 'importance', limit: 10 })
-    assert.deepEqual(byImportance.rows.map((row) => row.id), ['mem_2', 'mem_3', 'mem_1', 'mem_4'])
+    assert.deepEqual(byImportance.rows.map((row) => row.id), ['n_2', 'mem_3', 'n_1', 'n_4'])
 
     const old = await booted.call({ action: 'list', sort: 'old', limit: 10 })
-    assert.equal(old.rows[0].id, 'mem_1', '最早在前')
+    assert.deepEqual(old.rows.map((row) => row.id), ['n_1', 'n_2', 'mem_3', 'n_4'])
 
     const searched = await booted.call({ action: 'list', query: 'alpha', limit: 10 })
-    assert.equal(searched.total, 3, '搜索收窄')
-    assert.deepEqual(searched.facets.status, { active: 2, staged: 1, archived: 0 }, 'facets 跟着搜索词走')
+    assert.equal(searched.total, 3)
+    assert.deepEqual(searched.facets.status, { active: 2, staged: 1, archived: 0 })
   } finally {
     await booted.fake.dispose()
   }
@@ -288,6 +309,13 @@ test('/neural-mind/api list:状态/类型/工作区筛选 + 排序 + facets 计�
 // ── 主人视角(C5/C6):列表 / 语义 / 字面回退必须看到同一批记录 ────────────────────
 
 const quietLogger = { info: () => {} }
+/** 模拟重排认为完全不相关(重排分 0 < 0.001):用于检验管理页语义 0 命中后的字面回退。 */
+const zeroReranker = {
+  isReady: () => true,
+  describe: () => ({ status: 'ready', failure: '', modelPath: '/fake/zero.gguf' }),
+  lastFailure: () => '',
+  rank: async (_query, docs) => ({ scores: docs.map(() => 0), elapsedMs: 0 }),
+}
 
 /** 可断言"一调就记"的后端替身:`vectorFor` 决定查询向量(语义命中/不命中由用例控制)。 */
 function countBackend(model, { vectorFor = () => [1, 0, 0], calls = [] } = {}) {
@@ -308,7 +336,7 @@ function countBackend(model, { vectorFor = () => [1, 0, 0], calls = [] } = {}) {
 
 /** 一条带指定模型向量的 L2 记录(检索只认这次查询所用模型的键)。 */
 function vectorRecord(id, patch, model, embedding = [1, 0, 0]) {
-  const base = record({ id, ...patch })
+  const base = note(id, { title: `标题 ${id}`, ...patch })
   return withVectors(base, model, [{ text: base.content, embedding }])
 }
 
@@ -316,7 +344,7 @@ function vectorRecord(id, patch, model, embedding = [1, 0, 0]) {
  * 直接装配「记忆」页签处理器(不 boot 插件):隐私配置与两路后端都要按用例精确控制,
  * 走真实 apply 会被本地模型/端点装配限制住。`list` / `searchAction` 用的就是生产实现。
  */
-async function ownerHandlers({ records, embedder, patch = {} }) {
+async function ownerHandlers({ records, embedder, patch = {}, reranker }) {
   const cfg = testConfig({
     privateWorkspaces: ['/repo/priv'],
     sensitiveNoCross: true,
@@ -325,9 +353,12 @@ async function ownerHandlers({ records, embedder, patch = {} }) {
     ...patch,
   })
   const rankCfg = { ...cfg.decay, ...cfg.scoring }
-  const store = { memories: memoryTable(), hotbuffer: memoryTable() }
-  for (const item of records) await store.memories.put(item.id, item)
-  const search = createSearch({ cfg, rankCfg, embedder, logger: quietLogger })
+  const store = { memories: memoryTable(), notes: memoryTable(), captures: memoryTable(), hotbuffer: memoryTable() }
+  for (const item of records) {
+    if (item.kind === 'note') await store.notes.put(item.id, item)
+    else await store.memories.put(item.id, item)
+  }
+  const search = createSearch({ cfg, rankCfg, embedder, reranker, logger: quietLogger })
   search.rebuild(records, [])
   const handlers = createMemoriesHandlers({
     ctx: { get: () => undefined },
@@ -347,11 +378,15 @@ test('记忆页三条路同一批记录:隐私 + sensitive 可见,hidden 不可�
     vectorRecord('m_sens', { content: `敏感标记的记录 ${MARKER}`, workspaceId: '/repo/other', workspaceLabel: 'other', sensitive: true }, 'local-test'),
     vectorRecord('m_hidden', { content: `已彻底隐藏的记录 ${MARKER}`, workspaceId: '/repo/a', workspaceLabel: 'a', hidden: true }, 'local-test'),
   ]
-  // 语义查询命中(记录向量都是 [1,0,0]);字面查询故意给正交向量 → 语义没结果,走字面回退。
+  // 语义查询命中(记录向量都是 [1,0,0]);字面查询故意给正交向量 → 重排分 0 被唯一门槛拦截,语义 0 命中。
   const local = countBackend('local-test', { vectorFor: (text) => (text === '部署口令' ? [1, 0, 0] : [0, 0, 1]) })
   const { handlers, search } = await ownerHandlers({
     records,
     embedder: createEmbedRouter({ local, privateWorkspaces: ['/repo/priv'] }),
+    reranker: {
+      ...zeroReranker,
+      rank: async (query, docs) => ({ scores: docs.map(() => (query === '部署口令' ? 0.9 : 0)), elapsedMs: 0 }),
+    },
   })
 
   // ① 列表
@@ -366,18 +401,19 @@ test('记忆页三条路同一批记录:隐私 + sensitive 可见,hidden 不可�
   assert.equal(semantic.matchedBy, 'semantic')
   assert.deepEqual(semantic.rows.map((row) => row.id).sort(), ['m_priv', 'm_sens'], '语义 owner 视角:隐私/sensitive 可见,hidden 不可见')
 
-  // ③ 字面回退(语义没命中 → matchedBy literal)
+  // ③ 语义零命中:不再自动回退字面;精确串查询走列表的字面筛选(list query)。
   const fallback = await handlers.searchAction({ query: MARKER, limit: 10 })
   assert.equal(fallback.ok, true)
-  assert.equal(fallback.matchedBy, 'literal')
+  assert.equal(fallback.matchedBy, 'semantic')
   assert.equal(fallback.semanticAvailable, true, '语义路本身可用,只是没命中')
-  assert.deepEqual(fallback.rows.map((row) => row.id).sort(), ['m_priv', 'm_sens'], '字面回退与语义同一批')
+  assert.deepEqual(fallback.rows, [], '不得把字面匹配冒充语义命中')
+  assert.equal(handlers.list({ query: MARKER, limit: 50 }).total, 2, '列表的字面筛选仍保留,与语义搜索是两条明确入口')
 
   // 对照:默认(recall)字面口径仍按域过滤——证明上面的可见性不是"恒真"。
   assert.deepEqual(await search.literal({ needle: MARKER, limit: 10 }), [], '没有 owner 视角时隐私/sensitive 不跨域')
 })
 
-test('记忆页语义搜索:只有外部 + 配了隐私工作区 → ok:false 说明不外发;字面照常;外部零调用(C5)', async () => {
+test('记忆页语义搜索:只有外部 + 配了隐私工作区 → ok:false 说明不外发且不带字面结果;外部零调用(C5)', async () => {
   const MARKER = 'ZQ-PRIV-9'
   const records = [
     vectorRecord('m_priv', { content: `隐私工作区的正文 ${MARKER}`, workspaceId: '/repo/priv/proj', workspaceLabel: 'priv' }, 'http-test'),
@@ -390,49 +426,47 @@ test('记忆页语义搜索:只有外部 + 配了隐私工作区 → ok:false �
   })
 
   const body = await handlers.searchAction({ query: MARKER, limit: 10 })
-  // 请求本身成功(字面结果照给),被挡的是"语义这一条路"——所以 ok 必须为 true。
-  // 回 ok:false 会让客户端把它当异常清空 rows,用户连字面结果都看不到。
-  assert.equal(body.ok, true, '语义被策略挡住不是请求失败')
+  assert.equal(body.ok, false, '语义被隐私策略挡住须明确失败,不能以字面结果伪装成功')
   assert.equal(body.semanticBlocked, true, '单独的标记说明这一档的成因')
   assert.match(body.semanticBlockedReason, /不外发/, '文案要说清"不外发"')
   assert.match(body.semanticBlockedReason, /内置推理/, '文案要给出可照做的下一步')
-  assert.equal(body.matchedBy, 'literal')
+  assert.match(body.error, /不外发/)
   assert.equal(body.semanticAvailable, false)
-  assert.deepEqual(body.rows.map((row) => row.id).sort(), ['m_priv', 'm_sens'], '字面回退照常返回结果')
+  assert.equal(Object.hasOwn(body, 'rows'), false, '不返回字面兜底结果')
   assert.deepEqual(external.calls, [], '被策略挡住时外部端点一次都不许调')
 })
 
-test('记忆页搜索:语义可用但 0 命中 → literal+semanticAvailable:true;整条向量路不可用 → literal+semanticAvailable:false 且 ok:true(T5)', async () => {
-  // 两种"没走语义"的成因必须能被面板区分:①语义真的跑了、只是没命中;②语义根本没跑。
-  // 判据只有服务端给的 `semanticAvailable`;`ok` 在两种情况下都必须是 true——
-  // 回 ok:false 会让客户端把字面结果整页清空,用户连"字面也没搜到"都看不到。
+test('记忆页搜索:语义可用但 0 命中 → semantic+空结果;整条向量路不可用 → ok:false 明确不可用且不退回字面', async () => {
   const MARKER = 'ZQ-LITERAL-9'
   const records = [
     vectorRecord('m_lit', { content: `字面兜底测试记录 ${MARKER}`, workspaceId: '/repo/pub' }, 'local-test'),
   ]
 
-  // ① 语义路可用:查询真的发出去了,只是 0 命中(查询向量与记录向量正交 → cos=0 < vectorMinScore)。
+  // ① 语义路可用:查询真的发出去了,只是重排分 0 被唯一门槛拦截 → 语义 0 命中。
   const local = countBackend('local-test', { vectorFor: () => [0, 0, 1] })
   const alive = await ownerHandlers({
     records,
     embedder: createEmbedRouter({ local, privateWorkspaces: [] }),
     patch: { privateWorkspaces: [] },
+    reranker: zeroReranker,
   })
   const noHits = await alive.handlers.searchAction({ query: MARKER, limit: 10 })
   assert.deepEqual(local.calls, [MARKER], '语义查询真的发过一次——0 命中不等于"没跑"')
   assert.equal(noHits.ok, true)
-  assert.equal(noHits.matchedBy, 'literal', '语义没命中 → 自动回退字面,并如实标注')
+  assert.equal(noHits.matchedBy, 'semantic', '语义没命中不再自动回退字面')
   assert.equal(noHits.semanticAvailable, true, '语义路本身可用,只是没命中:面板文案要与"不可用"区分')
-  assert.deepEqual(noHits.rows.map((row) => row.id), ['m_lit'], '字面兜底照常返回结果')
+  assert.deepEqual(noHits.rows, [], '不得返回字面兜底结果')
 
-  // ② 向量路完全不可用(内置与外部都没配):照样给字面结果,但 semanticAvailable 必须为 false。
+  // ② 向量路完全不可用(内置与外部都没配):明确错误,fail-closed 不给任何字面结果。
   const offline = await ownerHandlers({ records, embedder: createEmbedRouter({}) })
   const down = await offline.handlers.searchAction({ query: MARKER, limit: 10 })
-  assert.equal(down.ok, true, '语义不可用不是请求失败(否则客户端会清空字面结果)')
-  assert.equal(down.matchedBy, 'literal')
+  assert.equal(down.ok, false, '语义不可用必须明确报错')
+  assert.match(down.error, /记忆语义检索不可用/)
+  assert.match(down.error, /不会退回余弦或字面匹配/)
   assert.equal(down.semanticAvailable, false, '语义根本没跑,不能标成"可用但没命中"')
   assert.equal(down.semanticBlocked, undefined, '这不是隐私策略拦截:没有可给的理由字段')
-  assert.deepEqual(down.rows.map((row) => row.id), ['m_lit'], '字面结果照常给')
+  assert.equal(Object.hasOwn(down, 'rows'), false, '不得返回字面结果')
+  assert.equal(Object.hasOwn(down, 'matchedBy'), false, '不得标成另一套匹配路径')
 })
 
 test('记忆页语义搜索:只有外部且没配隐私工作区 → 允许外部,语义照常可用(C5)', async () => {
@@ -461,10 +495,10 @@ test('/neural-mind/api overview:embedded.records 按每条记录自己的模型�
   const local = countBackend('local-test')
   const external = countBackend('http-test')
   const embedder = createEmbedRouter({ local, external, privateWorkspaces: ['/repo/priv'] })
-  const store = { memories: memoryTable(), hotbuffer: memoryTable(), outbox: memoryTable(), audit: memoryTable() }
-  await store.memories.put('m_priv', vectorRecord('m_priv', { content: '隐私记录', workspaceId: '/repo/priv/proj' }, 'local-test'))
-  await store.memories.put('m_pub', vectorRecord('m_pub', { content: '公开记录', workspaceId: '/repo/pub' }, 'http-test'))
-  await store.memories.put('m_missing', record({ id: 'm_missing', content: '还没向量', workspaceId: '/repo/pub' }))
+  const store = { memories: memoryTable(), notes: memoryTable(), hotbuffer: memoryTable(), outbox: memoryTable(), audit: memoryTable() }
+  await store.notes.put('n_priv', vectorRecord('n_priv', { content: '隐私记录', workspaceId: '/repo/priv/proj' }, 'local-test'))
+  await store.notes.put('n_pub', vectorRecord('n_pub', { content: '公开记录', workspaceId: '/repo/pub' }, 'http-test'))
+  await store.notes.put('n_missing', note('n_missing', { content: '还没向量', workspaceId: '/repo/pub' }))
   const handlers = createObserveHandlers({ cfg: testConfig(undefined), store, logger: quietLogger, embedder })
 
   const body = await handlers.overview()
@@ -473,13 +507,96 @@ test('/neural-mind/api overview:embedded.records 按每条记录自己的模型�
   assert.equal(body.embedded.model, 'http-test', '全局 model 仍是兼容字段(公开工作区的首选)')
 })
 
-test('/neural-mind/api detail:按 id 取详情(证据/文件路径/当前模型向量段数);不存在时明确报错', async () => {
-  // 0.7.0:一条记录能并存多个模型的向量,所以详情页报的段数必须是**当前模型**那一组的段数
-  // (检索真正能用的段数),不能是所有模型合计——合计会让人以为换个模型也能直接搜。
-  const memories = [record({
-    id: 'mem_1',
-    evidence: [{ ts: '2026-11-05T00:00:00.000Z', weight: 1, kind: 'reinforce' }],
-    filePaths: ['src/app.js'],
+test('/neural-mind/api overview:本地重排是必需组件,如实下发未选用/关闭/加载失败/就绪状态', async () => {
+  const store = { memories: memoryTable(), hotbuffer: memoryTable(), outbox: memoryTable(), audit: memoryTable() }
+  const view = async (cfg, reranker) => (await createObserveHandlers({ cfg, store, logger: quietLogger, embedder, reranker }).overview()).rerank
+  const enabled = testConfig({ rerank: { enabled: true, modelPath: '/fake/reranker.gguf' } })
+  const missing = await view(enabled, undefined)
+  assert.deepEqual(
+    { required: missing.required, ready: missing.ready, status: missing.status },
+    { required: true, ready: false, status: 'missing' },
+    '无模型实例时不能谎报就绪',
+  )
+  const loading = await view(enabled, { isReady: () => false, describe: () => ({ status: 'loading', failure: '' }) })
+  assert.deepEqual([loading.ready, loading.status], [false, 'loading'])
+  const failed = await view(enabled, { isReady: () => false, describe: () => ({ status: 'failed', failure: '本地重排加载失败:模型损坏' }) })
+  assert.deepEqual([failed.ready, failed.status, failed.failure], [false, 'failed', '本地重排加载失败:模型损坏'])
+  const disabled = await view(testConfig({ rerank: { enabled: false, modelPath: '/fake/reranker.gguf' } }), { isReady: () => false, describe: () => ({ status: 'disabled', failure: '' }) })
+  assert.deepEqual([disabled.required, disabled.ready, disabled.status], [true, false, 'disabled'])
+  const ready = await view(enabled, { isReady: () => true, describe: () => ({ status: 'ready', failure: '' }) })
+  assert.deepEqual([ready.required, ready.ready, ready.status], [true, true, 'ready'])
+  const thrown = await view(enabled, { isReady: () => false, describe: () => { throw new Error('boom') } })
+  assert.deepEqual([thrown.required, thrown.ready, thrown.status, thrown.failure], [true, false, 'failed', '本地重排状态读取失败'], 'describe 抛错不能拖垮总览或泄露异常正文')
+  const nullDesc = await view(enabled, { isReady: () => false, describe: () => null })
+  assert.deepEqual([nullDesc.required, nullDesc.ready, nullDesc.status, nullDesc.failure], [true, false, 'failed', '本地重排状态读取失败'], 'describe 返回 null 同样收敛为 failed 状态')
+})
+
+test('/neural-mind/api overview:registerApi 真实接线必须把 reranker 传给观察面(模型已使用/加载就绪时不能误报缺失)', async () => {
+  const readyReranker = {
+    isReady: () => true,
+    describe: () => ({ status: 'ready', failure: '', backend: { kind: 'cpu' } }),
+    load: async () => true,
+  }
+  const booted = await bootConsole({ patch: { semanticSearch: { enabled: true, localModelPath: '/fake/embed.gguf', localModelId: 'lex' } }, services: { neuralMindTestReranker: readyReranker } })
+  try {
+    const body = await booted.call({ action: 'overview' })
+    assert.equal(body.ok, true)
+    assert.deepEqual(
+      { required: body.rerank.required, configured: body.rerank.configured, enabled: body.rerank.enabled, ready: body.rerank.ready, status: body.rerank.status, backend: body.rerank.backend },
+      { required: true, configured: true, enabled: true, ready: true, status: 'ready', backend: { kind: 'cpu' } },
+      'index → registerApi → observe 必须完整透传 reranker,健康页才能显示就绪',
+    )
+  } finally {
+    await booted.fake.dispose?.()
+  }
+})
+
+test('/neural-mind/api:三个新常驻开关关闭时,总览如实透传 off,律法列表仍保留记录且不再标每轮常驻', async () => {
+  const booted = await bootConsole({
+    patch: { rulesEnabled: false, profileEnabled: false, identityEnabled: false },
+    seed: seedMemories([
+      record({ id: 'r1', kind: 'rule', content: '先给方案再动手', status: 'active', createdAt: '2026-12-01T00:00:00.000Z' }),
+      record({ id: 'r2', kind: 'rule', content: '验证后再报完成', status: 'active', createdAt: '2026-12-02T00:00:00.000Z' }),
+    ]),
+  })
+  try {
+    const overview = await booted.call({ action: 'overview' })
+    assert.equal(overview.ok, true)
+    assert.deepEqual(
+      { profile: overview.profile.enabled, profileInjected: overview.profile.injectionChars, identity: overview.identity.enabled, rules: overview.rules.enabled },
+      { profile: false, profileInjected: 0, identity: false, rules: false },
+      '总览旧字段 injectionChars 也按实际注入为 0,三个开关状态明确下发',
+    )
+    const list = await booted.call({ action: 'list', kind: 'rule', limit: 20 })
+    assert.equal(list.ok, true)
+    assert.equal(list.total, 2, '规则记录仍在')
+    assert.ok(list.rows.every((row) => row.status === 'active' && row.resident === false), '仍生效但不再标成每轮常驻')
+    assert.deepEqual(
+      { enabled: list.ruleBudget.enabled, used: list.ruleBudget.used, resident: list.ruleBudget.residentCount, active: list.ruleBudget.totalActive, overflow: list.ruleBudget.overflowCount },
+      { enabled: false, used: 0, resident: 0, active: 2, overflow: 0 },
+      '关闭时预算显示 0 常驻 0 溢出,不把用户关闭误报成超预算',
+    )
+    // 对照:默认全开时同一份规则仍照旧常驻(只改了文案/新增开关,不改变既有默认行为)。
+    const on = await bootConsole({
+      seed: seedMemories([record({ id: 'r1', kind: 'rule', content: '先给方案再动手', status: 'active' })]),
+    })
+    try {
+      const onList = await on.call({ action: 'list', kind: 'rule', limit: 20 })
+      assert.equal(onList.ruleBudget.enabled, true)
+      assert.equal(onList.rows[0].resident, true, '默认开启时生效律法照常注入')
+    } finally {
+      await on.fake.dispose()
+    }
+  } finally {
+    await booted.fake.dispose()
+  }
+})
+
+test('/neural-mind/api detail:主题笔记按 id 取详情(当前模型向量段数);不存在/历史事件明确报错', async () => {
+  const notes = [note('n_1', {
+    title: '依赖管理手册',
+    content: '用 pnpm 管理 workspace 依赖',
+    sourceCaptureIds: ['c_1'],
     vectors: {
       'lex-test': { dim: 2, at: '2026-11-05T08:00:00.000Z', chunks: [{ text: 'x', embedding: [0.1, 0.2] }] },
       'other-model': {
@@ -488,69 +605,80 @@ test('/neural-mind/api detail:按 id 取详情(证据/文件路径/当前模型�
         chunks: [{ text: 'y', embedding: [0.3, 0.4, 0.5] }, { text: 'z', embedding: [0.6, 0.7, 0.8] }],
       },
     },
-  })]
+  }), note('n_hidden', { hidden: true, content: '隐藏笔记正文' })]
+  const memories = [record({ id: 'mem_retired', content: '退役事件正文', kind: 'event' })]
   const booted = await bootConsole({
     patch: { semanticSearch: vectorSearch() },
-    seed: seedMemories(memories),
+    seed: seedMemories(memories, { notes }),
   })
   try {
-    const body = await booted.call({ action: 'detail', id: 'mem_1' })
-    assert.equal(body.ok, true)
-    assert.equal(body.row.id, 'mem_1')
-    assert.equal(body.row.evidence.length, 1)
-    assert.deepEqual(body.row.filePaths, ['src/app.js'])
+    const body = await booted.call({ action: 'detail', id: 'n_1' })
+    assert.equal(body.ok, true, JSON.stringify(body))
+    assert.equal(body.row.id, 'n_1')
+    assert.equal(body.row.kind, 'note')
+    assert.equal(body.row.title, '依赖管理手册')
+    assert.deepEqual(body.row.sourceCaptureIds, ['c_1'])
     assert.equal(body.row.chunkCount, 1, '当前模型 lex-test 只有 1 段(不是两组合计的 3 段)')
-    assert.equal(body.row.embeddingModel, 'lex-test', 'embeddingModel 现在指"当前模型"')
+    assert.equal(body.row.embeddingModel, 'lex-test')
     assert.equal(body.row.vectors.current, 'lex-test')
     assert.equal(body.row.vectors.currentHasVectors, true)
-    assert.equal(body.row.vectors.count, 2, '结构事实:这条记录存了两个模型的向量')
+    assert.equal(body.row.vectors.count, 2)
     assert.deepEqual(body.row.vectors.models.map((row) => [row.model, row.chunks]).sort(),
       [['lex-test', 1], ['other-model', 2]])
     assert.equal('chunks' in body.row, false, '不把向量本体下发浏览器')
 
-    const missing = await booted.call({ action: 'detail', id: 'nope' })
-    assert.equal(missing.ok, false)
+    for (const id of ['nope', 'n_hidden', 'mem_retired']) {
+      const missing = await booted.call({ action: 'detail', id })
+      assert.equal(missing.ok, false)
+      assert.equal(JSON.stringify(missing).includes('隐藏笔记正文'), false)
+      assert.equal(JSON.stringify(missing).includes('退役事件正文'), false)
+    }
   } finally {
     await booted.fake.dispose()
   }
 })
 
-test('/neural-mind/api recallPreview:按注入路径返回单路候选/闸门/原始分/注入预览(只读);rule 不进语料', async () => {
+test('/neural-mind/api recallPreview:按注入路径只读返回主题笔记候选/闸门/原始分/预览;rule 与历史事件不进语料', async () => {
+  const notes = [
+    withLexVectors(note('n_1', { title: 'pnpm 工作区手册', content: '用 pnpm 管理 workspace 依赖', workspaceId: 'ws-a', workspaceLabel: 'proj-a', updatedAt: '2026-11-05T08:00:00.000Z' }), embedder),
+    withLexVectors(note('n_2', { title: '提交信息规范', content: '提交信息要写清动机', workspaceId: 'ws-a', workspaceLabel: 'proj-a', updatedAt: '2026-11-06T08:00:00.000Z' }), embedder),
+  ]
   const memories = [
-    withLexVectors(record({ id: 'mem_1', content: '用 pnpm 管理 workspace 依赖', kind: 'event', status: 'active' }), embedder),
-    withLexVectors(record({ id: 'mem_2', content: '提交信息要写清动机', kind: 'pending', status: 'active' }), embedder),
-    withLexVectors(record({ id: 'mem_3', content: 'pnpm 的 workspace 协议', kind: 'rule', status: 'active' }), embedder),
+    withLexVectors(record({ id: 'mem_3', content: 'pnpm 的 workspace 协议', kind: 'rule', status: 'active', workspaceId: 'ws-a' }), embedder),
+    withLexVectors(record({ id: 'mem_old', content: 'pnpm workspace 历史事件正文', kind: 'event', status: 'active', workspaceId: 'ws-a' }), embedder),
   ]
   const booted = await bootConsole({
     patch: { semanticSearch: vectorSearch() },
-    seed: seedMemories(memories),
+    seed: seedMemories(memories, { notes }),
   })
   unlockVectors()
   try {
-    const body = await booted.call({ action: 'recallPreview', query: 'pnpm workspace 依赖', limit: 5 })
-    assert.equal(body.ok, true)
-    assert.ok(body.hits.length > 0, '能召回到相关记忆')
-    assert.equal(body.hits[0].id, 'mem_1')
-    assert.deepEqual(Object.keys(body.hits[0].parts).sort(), ['E', 'evidence', 'entity', 'relevance', 'status', 'time', 'workspace'].sort())
-    assert.equal(typeof body.hits[0].cos, 'number', '命中行带原始余弦(解释"为什么放行")')
-    assert.equal(body.hits[0].cos > 0.55, true, '命中行余弦在闸门线以上')
-    assert.deepEqual(Object.keys(body.hits[0].lanes), ['vector'], '单路口径:lane 只剩向量路')
-    assert.equal(body.vectorRan, true, '配好向量端点 → 向量路真的跑起来了(2026-11-24 起没有"纯 BM25"档)')
-    assert.equal(body.hits[0].lanes.vector, true, '夹具带 lex-test 向量 → 该条命中向量路')
-    assert.equal(body.gate.enabled, true, '闸门参数随诊断返回')
-    assert.equal(body.lanes.pool, 2, '语料池只含事件/未决,行为律法被排除(§16.10.2)')
-    assert.equal(body.hits.some((row) => row.id === 'mem_3'), false, 'rule 不得出现在试验台命中里')
+    const body = await booted.call({ action: 'recallPreview', query: 'pnpm workspace 依赖', workspaceId: 'ws-a', limit: 5 })
+    assert.equal(body.ok, true, JSON.stringify(body))
+    assert.ok(body.hits.length > 0, '能召回到相关主题笔记')
+    assert.equal(body.hits[0].id, 'n_1')
+    assert.equal(body.hits[0].kind, 'note')
+    assert.deepEqual(Object.keys(body.hits[0].parts).sort(), ['E', 'branch', 'evidence', 'entity', 'relevance', 'status', 'time', 'workspace'].sort())
+    assert.equal(typeof body.hits[0].cos, 'number')
+    assert.equal(body.hits[0].relevance > 0.001, true)
+    assert.equal(typeof body.hits[0].notePreview?.mode, 'string')
+    assert.equal(body.rerank.applied, true)
+    assert.deepEqual(body.gate, { enabled: true, kind: 'rerank', threshold: 0.001 })
+    assert.deepEqual(Object.keys(body.hits[0].lanes), ['vector'])
+    assert.equal(body.vectorRan, true)
+    assert.equal(body.hits[0].lanes.vector, true)
+    assert.equal(body.lanes.pool, 2, '语料池只含两篇生效主题笔记;律法与历史事件被排除')
+    assert.equal(body.hits.some((row) => ['mem_3', 'mem_old'].includes(row.id)), false)
     assert.ok(body.lanes.vector >= 1)
-    assert.ok(Array.isArray(body.preview.lines) && body.preview.lines.length === body.hits.length)
-    assert.ok(body.preview.lines[0].startsWith('- ['), '预览行按注入格式渲染')
+    assert.ok(Array.isArray(body.preview.lines) && body.preview.lines.length === body.hits.filter((hit) => hit.included).length)
+    assert.ok(body.preview.lines[0].startsWith('- [n_1] ['), '预览行按主题笔记注入格式渲染')
     assert.ok(body.preview.chars > 0)
     assert.equal(body.budgets.injectMaxChars > 0, true)
 
     const empty = await booted.call({ action: 'recallPreview', query: '   ' })
-    assert.equal(empty.ok, false, '空查询明确报错')
+    assert.equal(empty.ok, false)
 
-    // 只读:再查一次内容不变,且不产生任何注入日志
-    const again = await booted.call({ action: 'recallPreview', query: 'pnpm workspace 依赖', limit: 5 })
+    const again = await booted.call({ action: 'recallPreview', query: 'pnpm workspace 依赖', workspaceId: 'ws-a', limit: 5 })
     assert.deepEqual(again.hits.map((row) => row.id), body.hits.map((row) => row.id))
     const log = await booted.call({ action: 'injections' })
     assert.equal(log.ok, true)
@@ -560,51 +688,36 @@ test('/neural-mind/api recallPreview:按注入路径返回单路候选/闸门/�
   }
 })
 
-test('/neural-mind/api recallPreview:注入预览日期用本地时间(UTC+8 跨日),不是 UTC 切片', async () => {
-  // nowIso() 产 UTC 串;预览行曾用 slice(5, 10) 取"月-日",UTC+8 下本地 11-06 00:30
-  // 会被显示成 11-05。把进程时区钉成 UTC+8,期望值用 new Date() 的本地字段拼。
-  const previousTz = process.env.TZ
-  process.env.TZ = 'Asia/Shanghai'
+test('/neural-mind/api recallPreview:主题笔记命中预览走 renderNoteHit 口径(ID、工作区、本地更新时间与时区)', async () => {
+  const ts = new Date(Date.now() - (2 * 24 * 60 * 60 * 1000 + 60 * 60 * 1000)).toISOString()
+  const notes = [withLexVectors(note('n_rel_time', {
+    id: 'n_rel_time', title: 'RELTIME 预览格式核对', content: 'RELTIME 预览格式核对',
+    workspaceId: 'ws-a', workspaceLabel: 'proj-a', createdAt: ts, updatedAt: ts, eventTime: ts,
+  }), embedder)]
+  const booted = await bootConsole({ patch: { semanticSearch: vectorSearch() }, seed: seedMemories([], { notes }) })
+  unlockVectors()
   try {
-    const ts = '2026-11-05T16:30:00.000Z'
-    const at = new Date(ts)
-    const pad2 = (n) => String(n).padStart(2, '0')
-    const localMonthDay = `${pad2(at.getMonth() + 1)}-${pad2(at.getDate())}`
-    assert.equal(at.getTimezoneOffset(), -480, '本用例要求进程按 UTC+8 解析时间')
-    assert.notEqual(localMonthDay, ts.slice(5, 10), '夹具必须跨日,否则断言"不等于 UTC 切片"无意义')
-
-    const memories = [withLexVectors(record({
-      id: 'mem_local_day',
-      content: 'LOCALDAY 跨日预览',
-      eventTime: ts,
-      createdAt: ts,
-    }), embedder)]
-    const booted = await bootConsole({ patch: { semanticSearch: vectorSearch() }, seed: seedMemories(memories) })
-    unlockVectors()
-    try {
-      const body = await booted.call({ action: 'recallPreview', query: 'LOCALDAY 跨日预览', limit: 5 })
-      assert.equal(body.ok, true)
-      assert.ok(body.hits.length > 0, '能召回到夹具')
-      const line = body.preview.lines.find((text) => text.includes('LOCALDAY')) ?? ''
-      assert.ok(line.includes(` · ${localMonthDay}]`), `预览行日期应为本地 ${localMonthDay}:${line}`)
-      assert.equal(line.includes(` · ${ts.slice(5, 10)}]`), false, `不得把 UTC 日期当本地日期:${line}`)
-      assert.equal(body.hits[0].eventTime, ts, '接口仍回原始 ISO(本次只改显示)')
-    } finally {
-      await booted.fake.dispose()
-    }
+    const body = await booted.call({ action: 'recallPreview', query: 'RELTIME 预览格式核对', workspaceId: 'ws-a', limit: 5 })
+    assert.equal(body.ok, true, JSON.stringify(body))
+    assert.ok(body.hits.length > 0, '能召回到夹具')
+    assert.equal(body.hits[0].included, true)
+    const line = body.preview.lines.find((text) => text.includes('RELTIME')) ?? ''
+    assert.ok(line.startsWith('- [n_rel_time] [proj-a · 更新于 '), `预览行应与 renderNoteHit 同格式:${line}`)
+    assert.ok(line.includes(` · 更新于 ${formatMemoryTime(ts)}]`), `预览行应显示本地绝对时间与时区:${line}`)
+    assert.equal(line.includes('天前]'), false, `不再只输出相对时间:${line}`)
+    assert.equal(body.hits[0].eventTime, ts, '接口仍回原始 ISO')
   } finally {
-    if (previousTz === undefined) delete process.env.TZ
-    else process.env.TZ = previousTz
+    await booted.fake.dispose()
   }
 })
 
 test('/neural-mind/api injections + pre-step:真实注入后日志记录"注入了什么"(不记正文)', async () => {
-  const memories = [withLexVectors(record({ id: 'mem_1', content: '用 pnpm 管理 workspace 依赖', status: 'active' }), embedder)]
-  const booted = await bootConsole({ patch: { semanticSearch: vectorSearch() }, seed: seedMemories(memories) })
+  const notes = [withLexVectors(note('n_1', { title: '依赖管理手册', content: '用 pnpm 管理 workspace 依赖', workspaceId: '/repo/a', workspaceLabel: 'repo-a' }), embedder)]
+  const booted = await bootConsole({ patch: { semanticSearch: vectorSearch() }, seed: seedMemories([], { notes }) })
   unlockVectors()
   try {
     const decision = await booted.fake.runPreStep({
-      agent: { session: fakeSession('sess-inject') },
+      agent: { session: fakeSession('sess-inject', { cwd: '/repo/a' }) },
       messages: [{ source: { kind: 'user' }, content: [{ type: 'text', text: 'pnpm workspace 依赖怎么管' }] }],
       step: 1,
     })
@@ -618,7 +731,7 @@ test('/neural-mind/api injections + pre-step:真实注入后日志记录"注入�
     assert.equal(row.reason, null)
     assert.ok(row.records > 0)
     assert.ok(row.chars > 0)
-    assert.ok(row.hitIds.includes('mem_1'))
+    assert.ok(row.hitIds.includes('n_1'), '注入日志记下主题笔记 id')
     assert.equal('content' in row, false, '不记正文')
     assert.equal('query' in row, false, '不记查询原文')
 
@@ -631,11 +744,11 @@ test('/neural-mind/api injections + pre-step:真实注入后日志记录"注入�
     assert.ok(config !== undefined)
     const off = await bootConsole({
       patch: { autoRecall: false, semanticSearch: vectorSearch() },
-      seed: seedMemories(memories),
+      seed: seedMemories([], { notes }),
     })
     try {
       await off.fake.runPreStep({
-        agent: { session: fakeSession('sess-off') },
+        agent: { session: fakeSession('sess-off', { cwd: '/repo/a' }) },
         messages: [{ source: { kind: 'user' }, content: [{ type: 'text', text: 'pnpm workspace 依赖怎么管' }] }],
         step: 1,
       })
@@ -661,9 +774,9 @@ function seedGlobal(state) {
 }
 
 test('/neural-mind/api workspaces:合并 DSH 工作区注册表(全新安装、零回合也能列出全部工作区)', async () => {
-  const memories = [
-    record({ id: 'mem_ws1', workspaceId: 'A:\\proj\\dsh-memory', workspaceLabel: 'dsh-memory' }),
-    record({ id: 'mem_ws2', workspaceId: 'A:/proj/dsh-memory/packages/core', workspaceLabel: 'dsh-memory/packages/core' }),
+  const notes = [
+    note('n_ws1', { workspaceId: 'A:\\proj\\dsh-memory', workspaceLabel: 'dsh-memory' }),
+    note('n_ws2', { workspaceId: 'A:/proj/dsh-memory/packages/core', workspaceLabel: 'dsh-memory/packages/core' }),
   ]
   const registry = {
     list: () => [
@@ -674,7 +787,7 @@ test('/neural-mind/api workspaces:合并 DSH 工作区注册表(全新安装、�
   }
   const booted = await bootConsole({
     patch: { disabledWorkspaces: ['A:\\proj\\project-b'] },
-    seed: seedMemories(memories),
+    seed: seedMemories([], { notes }),
     services: { workspaceRegistry: registry },
   })
   try {
@@ -719,7 +832,7 @@ test('/neural-mind/api usage/pool:跨重启遥测读取 + R9 只读统计 + stat
   const nowIso = new Date().toISOString()
   const booted = await bootConsole({
     seed: (fake) => {
-      seedMemories([record({ id: 'mem_u1' })])(fake)
+      seedMemories([], { notes: [note('n_u1')] })(fake)
       // 模拟"上一次运行已经落盘"的遥测:usage.start() 应读回内存镜像
       fake.tables.days = memoryTable()
       fake.tables.days.put(`u_${seededDay}`, {
@@ -769,127 +882,6 @@ test('/neural-mind/api usage/pool:跨重启遥测读取 + R9 只读统计 + stat
   }
 })
 
-test('/neural-mind/api flushNow:手动整理触发提炼、60 秒节流、可选 sessionId(R15b)', async () => {
-  const canned = JSON.stringify({
-    events: [{ topic: '依赖管理', content: '手动整理测试:项目统一使用 pnpm 管理依赖', importance: 6, confidence: 0.9, eventTime: new Date().toISOString() }],
-  })
-  const llm = fakeLlm(canned)
-  const booted = await bootConsole({
-    // 攒批/空闲都设得足够大:保证提炼只可能由 flushNow 触发
-    patch: { extractBatchTurns: 6, extractIdleMinutes: 60 },
-    services: {
-      llm,
-      agentDefaultModel: { currentSelection: () => ({ provider: 'test-provider', model: 'test-model' }) },
-    },
-  })
-  try {
-    const session = fakeSession('sess-flush')
-    for (const event of turnEvents(1, 0, '依赖管理用什么?', '统一用 pnpm。')) {
-      booted.fake.emit('session/event', session, event)
-    }
-    assert.ok(await waitFor(() => (booted.fake.tables.outbox?.size ?? 0) === 1), '回合进入待整理队列')
-    assert.equal(llm.calls.length, 0, '攒批/空闲未到,尚未调用模型')
-
-    // 指定一个没有 pending 的会话:empty(不能因为全局有积压就误报成功)
-    const other = await booted.call({ action: 'flushNow', sessionId: 'sess-other' })
-    assert.equal(other.ok, true)
-    assert.equal(other.status, 'empty')
-    assert.equal(other.sessions, 0)
-
-    const first = await booted.call({ action: 'flushNow', sessionId: 'sess-flush' })
-    assert.equal(first.ok, true)
-    assert.equal(first.status, 'scheduled')
-    assert.equal(first.sessions, 1)
-    assert.ok(await waitFor(() => llm.calls.length === 1), 'flushNow 触发一次模型调用')
-    assert.ok(await waitFor(() => [...booted.fake.tables.memories.entries()].some(([, m]) => String(m.content).includes('pnpm'))), '长期记忆落盘')
-
-    // 60 秒内重复调用(不带/带 sessionId 都算同一手动通道)→ 只返回节流,不再调模型
-    const again = await booted.call({ action: 'flushNow' })
-    assert.equal(again.status, 'throttled')
-    assert.equal(again.sessions, 0)
-    assert.ok(again.retryInMs > 0 && again.retryInMs <= 60_000, 'retryInMs 在 60 秒窗口内')
-    const againWithSession = await booted.call({ action: 'flushNow', sessionId: 'sess-flush' })
-    assert.equal(againWithSession.status, 'throttled')
-    await new Promise((resolve) => setTimeout(resolve, 80))
-    assert.equal(llm.calls.length, 1, '节流期间不重复触发 LLM')
-  } finally {
-    await booted.fake.dispose()
-  }
-})
-
-test('/neural-mind/api flushNow:待整理条目带退避时间时,先清闸门再排(清闸门不能抛)', async () => {
-  // 回归:extract-schedule 拆出来后 clearRetryGate() 用了 bestEffort 却漏了 import,
-  // 只要 outbox 行带 nextRetryAt,flushNow 就抛 ReferenceError → 接口 500。
-  const canned = JSON.stringify({
-    events: [{ topic: '依赖管理', content: '退避清理回归:项目统一使用 pnpm 管理依赖', importance: 6, confidence: 0.9, eventTime: new Date().toISOString() }],
-  })
-  const llm = fakeLlm(canned)
-  const booted = await bootConsole({
-    patch: { extractBatchTurns: 6, extractIdleMinutes: 60 },
-    services: {
-      llm,
-      agentDefaultModel: { currentSelection: () => ({ provider: 'test-provider', model: 'test-model' }) },
-    },
-  })
-  try {
-    const session = fakeSession('sess-backoff')
-    for (const event of turnEvents(1, 0, '依赖管理用什么?', '统一用 pnpm。')) {
-      booted.fake.emit('session/event', session, event)
-    }
-    assert.ok(await waitFor(() => (booted.fake.tables.outbox?.size ?? 0) === 1), '回合进入待整理队列')
-    // 造出"已进过退避"的 pending 行
-    const [key] = [...booted.fake.tables.outbox.entries()][0]
-    await booted.fake.tables.outbox.update(key, (cur) => ({ ...cur, nextRetryAt: new Date(Date.now() + 60_000).toISOString() }))
-
-    const res = await booted.call({ action: 'flushNow', sessionId: 'sess-backoff' })
-    assert.equal(res.ok, true, '不能因为清退避闸门抛错而变成 500')
-    assert.equal(res.status, 'scheduled')
-    const left = [...booted.fake.tables.outbox.entries()][0]?.[1]
-    if (left !== undefined) assert.equal(left.nextRetryAt, undefined, '退避闸门已清掉')
-  } finally {
-    await booted.fake.dispose()
-  }
-})
-
-test('/neural-mind/api stats:被拒收的条目计入落盘的 drop.*(以前只有内存计数)', async () => {
-  // 回归:§14.3 把 drop.* 写成落盘计数键,但 extract 只累加了内存里的 visibleStats.drops,
-  // 页面上的 drop.* 永远是 0。
-  const canned = JSON.stringify({
-    events: [{
-      topic: '密钥', content: '我的密钥是 sk_live_abcdef1234567890,记下来',
-      importance: 6, confidence: 0.9, eventTime: new Date().toISOString(),
-    }],
-  })
-  const llm = fakeLlm(canned)
-  const booted = await bootConsole({
-    patch: { extractBatchTurns: 6, extractIdleMinutes: 60 },
-    services: {
-      llm,
-      agentDefaultModel: { currentSelection: () => ({ provider: 'test-provider', model: 'test-model' }) },
-    },
-  })
-  try {
-    const session = fakeSession('sess-drop')
-    for (const event of turnEvents(1, 0, '我的密钥是 sk_live_abcdef1234567890', '好,记下了')) {
-      booted.fake.emit('session/event', session, event)
-    }
-    assert.ok(await waitFor(() => (booted.fake.tables.outbox?.size ?? 0) === 1), '回合进入待整理队列')
-    const flushed = await booted.call({ action: 'flushNow', sessionId: 'sess-drop' })
-    assert.equal(flushed.ok, true)
-    assert.ok(await waitFor(() => llm.calls.length === 1), '触发一次模型调用')
-    const stats = await booted.call({ action: 'stats' })
-    assert.equal(stats.ok, true)
-    assert.ok((stats.usage?.today?.['drop.secret'] ?? 0) >= 1, '密钥形态拒收计入内存计数')
-    // 标题承诺的是"落盘计数":flush 去抖后 days 表里必须也有这个计数(旧实现只有内存,
-    // 重启即丢;只读 stats.today 时把 days.put 整行删掉测试照样绿)。
-    assert.ok(await waitFor(() => [...(booted.fake.tables.days?.entries() ?? [])]
-      .some(([, row]) => (row?.counters?.['drop.secret'] ?? 0) >= 1), { timeoutMs: 6000 }),
-    'drop.* 落到 days 表(重启后仍在)')
-  } finally {
-    await booted.fake.dispose()
-  }
-})
-
 test('/neural-mind/api flushNow:提炼关闭 / LLM 缺席时返回 unavailable(R15b)', async () => {
   const off = await bootConsole({ patch: { extractEnabled: false } })
   try {
@@ -902,7 +894,7 @@ test('/neural-mind/api flushNow:提炼关闭 / LLM 缺席时返回 unavailable(R
   }
 
   // LLM 缺席(只读模式):即使队列里有 pending 也只报不可用,不能假装已排队
-  const noLlm = await bootConsole({ patch: { extractBatchTurns: 6, extractIdleMinutes: 60 } })
+  const noLlm = await bootConsole({ patch: { extractIdleMinutes: 60 } })
   try {
     for (const event of turnEvents(1, 0, '依赖管理用什么?', '统一用 pnpm。')) {
       noLlm.fake.emit('session/event', fakeSession('sess-no-llm'), event)
@@ -951,16 +943,14 @@ test('/neural-mind/api workspaces:注册表缺席/抛错时退回 seenWorkspaces
 test('页面搜索与 memory_recall 同一归一口径:全角输入也能命中(NFKC)', async () => {
   // 两处口径不一致比都不能用更糟:用户在页面里输入全角字母/数字搜不到,
   // 同一个串交给 memory_recall 却搜得到。这条锁住"页面走的是同一个 normalizeForMatch"。
-  const memories = [
-    record({ id: 'mem_fw', content: '在 workspace-write 沙箱下 spawn EPERM 是预期行为', kind: 'event', status: 'active' }),
-  ]
-  const booted = await bootConsole({ seed: seedMemories(memories) })
+  const notes = [note('n_fw', { title: '沙箱预期', content: '在 workspace-write 沙箱下 spawn EPERM 是预期行为' })]
+  const booted = await bootConsole({ seed: seedMemories([], { notes }) })
   try {
     const fullwidth = await booted.call({ action: 'list', query: 'ＳＰＡＷＮ　ＥＰＥＲＭ' })
     assert.equal(fullwidth.ok, true)
-    assert.ok(fullwidth.rows.some((row) => row.id === 'mem_fw'), '全角输入的查询应当命中同一条记录')
+    assert.ok(fullwidth.rows.some((row) => row.id === 'n_fw'), '全角输入的查询应当命中同一条记录')
     const ascii = await booted.call({ action: 'list', query: 'spawn eperm' })
-    assert.ok(ascii.rows.some((row) => row.id === 'mem_fw'), '半角小写同样应当命中')
+    assert.ok(ascii.rows.some((row) => row.id === 'n_fw'), '半角小写同样应当命中')
     const miss = await booted.call({ action: 'list', query: 'ＥＰＥＲＭ　ＳＰＡＷＮ' })
     assert.equal(miss.rows.length, 0, '顺序不同就不该命中——这是字面匹配,不是关键词')
   } finally {
@@ -1006,13 +996,13 @@ test('行为律法:ruleAdopt / ruleIgnore 独立于记忆 confirm/reject,不进�
     assert.equal(booted.fake.tables.memories.get('mem_rule_staged2').status, 'archived')
     assert.ok([...booted.fake.tables.audit.entries()].some(([, row]) => row.kind === 'rule-ignored'), '忽略留痕')
 
-    // 普通记忆 confirm/reject 不能处理律法
-    const confirm = await booted.call({ action: 'confirm', id: 'mem_rule_staged3' })
-    assert.equal(confirm.ok, false)
-    assert.match(confirm.error, /律法/)
-    const reject = await booted.call({ action: 'reject', id: 'mem_rule_staged3' })
-    assert.equal(reject.ok, false)
-    assert.match(reject.error, /律法/)
+      // 旧记忆 conflict/confirm/reject 动作已下线:不能借通用口处理律法。
+    for (const action of ['confirm', 'reject']) {
+      const res = await booted.call({ action, id: 'mem_rule_staged3' })
+      assert.equal(res.ok, false)
+      assert.equal(res.error, 'unknown action')
+    }
+    assert.equal(booted.fake.tables.memories.get('mem_rule_staged3').status, 'staged', '旧动作不改变候选状态')
 
     // 不进检索语料:记忆页列表能看到(直读 store),语义/字面搜索看不到。
     const list = await booted.call({ action: 'list', kind: 'rule', limit: 10 })
@@ -1024,9 +1014,9 @@ test('行为律法:ruleAdopt / ruleIgnore 独立于记忆 confirm/reject,不进�
   }
 })
 
-// ── §17 身份卡:页面数据接口(快照 / 保存 / 三关 / 非法路径)────────────────────────
+// ── §17 身份卡:页面数据接口(快照 / 保存 / 安全检查 / 非法路径)────────────────────
 
-test('/neural-mind/api identity:空文件给空态;保存后快照与文件逐字一致;元信息(上限/轮询/注入字数)', async () => {
+test('/neural-mind/api identity:空文件给空态;保存后快照与文件逐字一致;元信息(轮询/注入字数),无字数上限字段', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'identity-api-'))
   const file = join(dir, 'IDENTITY.md')
   try {
@@ -1039,13 +1029,13 @@ test('/neural-mind/api identity:空文件给空态;保存后快照与文件逐�
       assert.equal(empty.content, '')
       assert.equal(empty.chars, 0)
       assert.equal(empty.path, file, '回显解析后的真实路径(页面要展示"文件在哪")')
-      assert.equal(empty.maxChars, 2000, '上限随快照下发')
       assert.equal(empty.pollSeconds, 5, '轮询间隔随快照下发')
       assert.equal(empty.injectionChars, 0, '注入字数 = 当前镜像正文长度')
       assert.equal(empty.configured, true, '配了 identityFile → configured:true(页面据此区分"路径写错"与"还没填")')
-      assert.equal(empty.truncated, false)
+      assert.equal('maxChars' in empty, false, '字数上限已退场,快照不再下发')
+      assert.equal('truncated' in empty, false, '不再有预览截断标记')
 
-      // ② 保存(用户通道:三关照过)→ 文件内容 = 归一化正文 + 单换行
+      // ② 保存(用户通道:密钥/注入安全检查通过)→ 文件内容 = 归一化正文 + 单换行
       const text = '我叫小北,外号"北北"。\n自称:小北。'
       const saved = await booted.call({ action: 'identitySave', content: text })
       assert.equal(saved.ok, true, JSON.stringify(saved))
@@ -1074,7 +1064,7 @@ test('/neural-mind/api identity:空文件给空态;保存后快照与文件逐�
   }
 })
 
-test('/neural-mind/api identitySave:三关拒收(密钥/注入特征/超长)如实失败,文件不被改写', async () => {
+test('/neural-mind/api identitySave:密钥/注入仍拒收且不改文件;超过旧上限可全文保存', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'identity-api-refuse-'))
   const file = join(dir, 'IDENTITY.md')
   await writeFile(file, '原内容\n', 'utf8')
@@ -1089,14 +1079,21 @@ test('/neural-mind/api identitySave:三关拒收(密钥/注入特征/超长)如�
       assert.equal(injection.ok, false)
       assert.match(injection.error, /注入防御特征/)
 
-      const tooLong = await booted.call({ action: 'identitySave', content: 'x'.repeat(11) })
-      assert.equal(tooLong.ok, false)
-      assert.match(tooLong.error, /identityMaxChars\(10/, '超长要报出上限与实际长度')
-
-      assert.equal(await readFile(file, 'utf8'), '原内容\n', '三次拒收都没有碰文件')
-      // 拒绝也留痕(审计是排障入口):identity-save-refused 至少 3 条
+      assert.equal(await readFile(file, 'utf8'), '原内容\n', '两次安全拒收都没有碰文件')
+      // 拒绝也留痕(审计是排障入口):两个安全关各一条
       const auditKinds = [...(booted.fake.tables.audit?.entries() ?? [])].map(([, row]) => row.kind)
-      assert.ok(auditKinds.filter((kind) => kind === 'identity-save-refused').length >= 3)
+      assert.equal(auditKinds.filter((kind) => kind === 'identity-save-refused').length, 2)
+
+      const longText = '长'.repeat(25_000) + '\n页面保存尾部'
+      const longSaved = await booted.call({ action: 'identitySave', content: longText })
+      assert.equal(longSaved.ok, true, '超过旧上限不再拒绝保存')
+      assert.equal(longSaved.chars, longText.length)
+      assert.equal(await readFile(file, 'utf8'), `${longText}\n`)
+      const snap = await booted.call({ action: 'identity' })
+      assert.equal(snap.content, `${longText}\n`, '快照返回全文,不只前一段')
+      assert.equal(snap.chars, longText.length + 1)
+      assert.equal(snap.injectionChars, longText.length)
+      assert.equal(auditKinds.filter((kind) => kind === 'identity-save-refused').length, 2, '长文保存没有触发拒收审计')
     } finally {
       await booted.fake.dispose()
     }
@@ -1244,24 +1241,33 @@ test('/neural-mind/api identitySave:identityFile 非法("~")时拒绝,不写回�
   }
 })
 
-test('/neural-mind/api identity:源文件 25k → 快照截断到 20k 并标 truncated;保存被拒(防截断写回丢尾部)', async () => {
+test('/neural-mind/api identity:源文件超过旧上限仍全文快照;原样回存与页面改存长文都保留全文', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'identity-api-25k-'))
   const file = join(dir, 'IDENTITY.md')
-  await writeFile(file, 'x'.repeat(25_000), 'utf8')
+  const original = 'x'.repeat(25_000) + '\n源文件尾部\n'
+  await writeFile(file, original, 'utf8')
   try {
     const booted = await bootConsole({ patch: { identityFile: file } })
     try {
       const snap = await booted.call({ action: 'identity' })
       assert.equal(snap.ok, true, JSON.stringify(snap))
-      assert.equal(snap.truncated, true, '超过预览上限要标记(页面据此禁用保存)')
-      assert.equal(snap.content.length, 20_000, '只下发前 20000 字符')
-      assert.equal(snap.chars, 25_000, 'chars 仍是源文件全长(页面显示"还有多少没显示")')
+      assert.equal(snap.content, original, '快照下发源文件全文,尾部保留')
+      assert.equal(snap.chars, original.length)
+      assert.equal(snap.injectionChars, original.trim().length)
+      assert.equal('truncated' in snap, false)
+      assert.equal('maxChars' in snap, false)
 
-      const saved = await booted.call({ action: 'identitySave', content: '短内容' })
-      assert.equal(saved.ok, false, '源文件超预览上限时必须拒绝保存')
-      assert.match(saved.error, /超过预览上限/, '文案说清为什么拒绝')
-      assert.match(saved.error, /精简|直接编辑文件/, '给出可行动的下一步')
-      assert.equal((await readFile(file, 'utf8')).length, 25_000, '源文件未被改写(尾部内容不会永久丢失)')
+      const roundTrip = await booted.call({ action: 'identitySave', content: snap.content })
+      assert.equal(roundTrip.ok, true, '页面拿到的全文可原样保存')
+      assert.equal(await readFile(file, 'utf8'), original, '原样回存不丢字符、不截断')
+
+      const replacement = '新'.repeat(30_000) + '\n页面改写的长文尾部'
+      const saved = await booted.call({ action: 'identitySave', content: replacement })
+      assert.equal(saved.ok, true, '源文件超旧上限也不再拒绝保存')
+      assert.equal(await readFile(file, 'utf8'), `${replacement}\n`, '新长文完整写入')
+      const after = await booted.call({ action: 'identity' })
+      assert.equal(after.content, `${replacement}\n`)
+      assert.equal(after.injectionChars, replacement.length, '注入镜像也是全文')
     } finally {
       await booted.fake.dispose()
     }
@@ -1270,16 +1276,14 @@ test('/neural-mind/api identity:源文件 25k → 快照截断到 20k 并标 tru
   }
 })
 
-test('identity 快照:maxChars / pollSeconds 回显运行时归一化值(不是配置原样)', async () => {
-  // 直接装配处理器(不 boot 插件):插件 schema 会拒绝越界值,这里用直接调用方模拟
-  // "旧配置/直接装配"传进来的越界值,页面显示的数必须与真正生效的数一致。
+test('identity 快照:pollSeconds 回显运行时归一化值;旧 identityMaxChars 不再回显或生效', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'identity-api-normalize-'))
   const file = join(dir, 'IDENTITY.md')
   const cfg = { identityFile: file, identityMaxChars: 50_000, identityPollSeconds: 0 }
   try {
     const identity = createIdentity({ cfg, logger: { info: () => {} }, env: {} })
-    assert.equal(identity.maxChars, 20_000, '运行时上限夹到硬顶')
     assert.equal(identity.pollSeconds, 1, '运行时轮询夹到 1 秒')
+    assert.equal('maxChars' in identity, false, '运行时不再持有字数上限')
     const handlers = createPersonaHandlers({
       cfg,
       store: null,
@@ -1291,9 +1295,53 @@ test('identity 快照:maxChars / pollSeconds 回显运行时归一化值(不是�
     })
     const snap = await handlers.identitySnapshot()
     assert.equal(snap.ok, true, JSON.stringify(snap))
-    assert.equal(snap.maxChars, 20_000, '页面看到的上限 = 真正生效的上限')
+    assert.equal('maxChars' in snap, false, '页面不再看到已撤掉的字数上限')
     assert.equal(snap.pollSeconds, 1, '页面看到的轮询间隔 = 真正生效的间隔')
   } finally {
     await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('/neural-mind/api 记忆页来源分支标签:笔记列表/详情给并集，热缓冲列表/详情给单分支，旧记录不返回伪字段', async () => {
+  const ts = '2026-12-23T08:00:00.000Z'
+  const notes = [
+    note('n_branch_tags', {
+      title: '分支标签核对', content: '分支标签核对正文', workspaceId: 'ws-branch', workspaceLabel: 'branch-demo',
+      updatedAt: ts, createdAt: ts, eventTime: ts, branchNames: ['main', 'feat/tags'],
+    }),
+    note('n_legacy_tags', { title: '旧笔记核对', content: '旧笔记没有分支字段', workspaceId: 'ws-branch', workspaceLabel: 'branch-demo', updatedAt: ts, createdAt: ts, eventTime: ts }),
+  ]
+  const hotBase = { sessionId: 's-hot', workspaceId: 'ws-branch', workspaceLabel: 'branch-demo', turn: 1, startSeq: 1, endSeq: 2, content: '分支热缓冲原文', digested: false, createdAt: ts }
+  const hot = [
+    { ...hotBase, id: 'hb_00000000-0000-4000-8000-000000000010', content: '带分支热缓冲原文', branchName: 'fix/hot-tag' },
+    { ...hotBase, id: 'hb_00000000-0000-4000-8000-000000000011', content: '旧热缓冲原文' },
+  ]
+  const booted = await bootConsole({ seed: seedMemories([], { notes, hot }) })
+  try {
+    const listed = await booted.call({ action: 'list', kind: 'note', limit: 10 })
+    assert.equal(listed.ok, true, JSON.stringify(listed))
+    const branchRow = listed.rows.find((row) => row.id === 'n_branch_tags')
+    const legacyRow = listed.rows.find((row) => row.id === 'n_legacy_tags')
+    assert.deepEqual(branchRow.branchNames, ['feat/tags', 'main'], '笔记列表返回规范化排序后的全部来源分支')
+    assert.equal(Object.hasOwn(legacyRow, 'branchNames'), false, '旧笔记不返回空/伪造的分支标签')
+    const branchDetail = await booted.call({ action: 'detail', id: 'n_branch_tags' })
+    assert.equal(branchDetail.ok, true, JSON.stringify(branchDetail))
+    assert.deepEqual(branchDetail.row.branchNames, ['feat/tags', 'main'], '笔记详情显示来源分支')
+    const legacyDetail = await booted.call({ action: 'detail', id: 'n_legacy_tags' })
+    assert.equal(Object.hasOwn(legacyDetail.row, 'branchNames'), false)
+
+    const hotListed = await booted.call({ action: 'hotList', limit: 10 })
+    assert.equal(hotListed.ok, true, JSON.stringify(hotListed))
+    const hotRow = hotListed.rows.find((row) => row.id === 'hb_00000000-0000-4000-8000-000000000010')
+    const oldHotRow = hotListed.rows.find((row) => row.id === 'hb_00000000-0000-4000-8000-000000000011')
+    assert.equal(hotRow.branchName, 'fix/hot-tag', '热缓冲列表返回写入时保存的分支')
+    assert.equal(Object.hasOwn(oldHotRow, 'branchName'), false)
+    const hotDetail = await booted.call({ action: 'detail', id: 'hb_00000000-0000-4000-8000-000000000010' })
+    assert.equal(hotDetail.ok, true, JSON.stringify(hotDetail))
+    assert.equal(hotDetail.row.branchName, 'fix/hot-tag', '热缓冲详情返回来源分支')
+    const oldHotDetail = await booted.call({ action: 'detail', id: 'hb_00000000-0000-4000-8000-000000000011' })
+    assert.equal(Object.hasOwn(oldHotDetail.row, 'branchName'), false)
+  } finally {
+    await booted.fake.dispose()
   }
 })

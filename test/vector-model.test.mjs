@@ -16,10 +16,9 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createReembedder } from '../lib/embed.js'
 import { createEmbedRouter } from '../lib/embed-route.js'
-import { createSearch } from '../lib/search.js'
 import { hasVectorsFor, setVectors, vectorsOf } from '../lib/schema.js'
 import { DAY_MS } from '../lib/util.js'
-import { memoryTable, testConfig, waitFor, withVectors } from './helpers.mjs'
+import { createTestSearch as createSearch, lexicalReranker, memoryTable, testConfig, waitFor, withVectors } from './helpers.mjs'
 
 const FIXED_AT = '2026-11-20T00:00:00.000Z'
 const NOW = Date.parse('2026-11-20T12:00:00Z')
@@ -29,23 +28,39 @@ const isoDaysAgo = (d) => new Date(NOW - d * DAY_MS).toISOString()
 const cfg = testConfig({ coldStartMinLocal: 0, relevanceGate: { enabled: false } })
 const rankCfg = { ...cfg.decay, ...cfg.scoring }
 const quiet = { info: () => {} }
+/** 本文件只测"按模型取向量":重排替身对进入候选的每条都给正分,不按词面二次筛。 */
+const rankReady = {
+  ...lexicalReranker(),
+  rank: async (_query, docs) => ({ scores: docs.map(() => 0.5), elapsedMs: 0 }),
+}
 
-/** 一条只差向量的最小记忆;向量由各用例显式挂到指定模型下。 */
+/** 一条只差向量的最小主题笔记;向量由各用例显式挂到指定模型下。 */
 function memory(over) {
+  const createdAt = over.createdAt ?? isoDaysAgo(1)
   return {
     id: over.id,
     content: over.content,
-    kind: 'event',
+    kind: 'note',
+    scope: 'workspace',
+    scopeId: over.workspaceId ?? '/repo/a',
+    workspaceId: '/repo/a',
+    workspaceLabel: 'a',
+    title: over.title ?? over.content,
+    scopeNote: '范围',
+    blocks: [{ id: 'summary', role: 'summary', text: over.content }],
+    topic: over.id,
+    sourceCaptureIds: [],
+    revision: 1,
+    vectorsRevision: 1,
     source: 'user',
     importance: 5,
     confidence: 0.9,
-    eventTime: isoDaysAgo(1),
-    workspaceId: '/repo/a',
-    workspaceLabel: 'a',
+    eventTime: createdAt,
     sessionId: 's1',
     evidence: [],
     status: 'active',
-    createdAt: isoDaysAgo(1),
+    createdAt,
+    updatedAt: createdAt,
     ...over,
   }
 }
@@ -62,7 +77,7 @@ function embedderFor(model, queryVec) {
 
 const current = { workspaceId: '/repo/a', sessionId: 's2' }
 
-test('模型隔离:同一记录并存 A/B 两组向量,用 A 查询只跟 A 比(B 不参与打分)', async () => {
+test('模型隔离:同一记录并存 A/B 两组向量,查询只取当前模型的向量组进候选', async () => {
   // 夹具故意让 B 的向量与查询同向(cos=1)、A 的向量正交(cos=0):
   // 实现只要把 B 的向量拿去算分,这条就会被召回——"隔离"失守会立刻变红。
   const both = withVectors(
@@ -75,13 +90,15 @@ test('模型隔离:同一记录并存 A/B 两组向量,用 A 查询只跟 A 比(
     [{ text: '双模型向量夹具', embedding: [1, 0] }],
   )
   const build = (model) => {
-    const search = createSearch({ cfg, rankCfg, embedder: embedderFor(model, [1, 0]), logger: quiet })
+    const search = createSearch({ cfg, rankCfg, embedder: embedderFor(model, [1, 0]), reranker: rankReady, logger: quiet })
     search.rebuild([both], [])
     return search
   }
 
   const hitsA = await build('model-a').search({ query: '随便问点什么', purpose: 'recall', current, limit: 5 })
-  assert.deepEqual(hitsA.map((h) => h.id), [], 'A 模型查询:A 的向量正交 → 不召回(混入 B 的向量就会变红)')
+  assert.deepEqual(hitsA.map((h) => h.id), ['m_two_models'], 'A 的向量(即使余弦为 0)是候选,重排给 0.5 后命中')
+  const diagA = await build('model-a').diagnose({ query: '随便问点什么', purpose: 'recall', current, limit: 5 })
+  assert.equal(diagA.cos.m_two_models, 0, 'A 模型查询只按 A 的正交向量算余弦;若混入 B 会变成 1')
 
   // 对照:B 模型查询必须命中同一条。没有这条对照,上面的"不召回"可能只是夹具根本没有可用向量。
   const hitsB = await build('model-b').search({ query: '随便问点什么', purpose: 'recall', current, limit: 5 })
@@ -99,7 +116,7 @@ test('缺当前模型向量:不召回,diagnose 用 unvectored/vectorModel 说清
     'model-b',
     [{ text: '乙', embedding: [1, 0] }],
   )
-  const search = createSearch({ cfg, rankCfg, embedder: embedderFor('model-a', [1, 0]), logger: quiet })
+  const search = createSearch({ cfg, rankCfg, embedder: embedderFor('model-a', [1, 0]), reranker: rankReady, logger: quiet })
   search.rebuild([withA, onlyB], [])
 
   const hits = await search.search({ query: '随便问点什么', purpose: 'recall', current, limit: 5 })
@@ -160,18 +177,16 @@ test('重嵌入:换模型只加新组(旧组不丢);换回旧模型时无需再�
   const now = new Date().toISOString()
   const oldChunks = [{ text: '重新嵌入夹具', embedding: [1, 2] }]
   const store = { memories: memoryTable(), hotbuffer: memoryTable() }
-  await store.memories.put('m_reembed', {
-    id: 'm_reembed',
+  // 旧式事件退役后 createReembedder 只扫描 L0 热缓冲(主题笔记由笔记整理器补嵌)。
+  await store.hotbuffer.put('hb_reembed', {
+    id: 'hb_reembed',
     content: '重新嵌入夹具',
-    kind: 'event',
-    source: 'user',
-    importance: 5,
-    confidence: 0.9,
-    eventTime: now,
-    workspaceId: '/pub',
     sessionId: 's',
-    evidence: [],
-    status: 'active',
+    workspaceId: '/pub',
+    turn: 1,
+    startSeq: 1,
+    endSeq: 2,
+    digested: false,
     createdAt: now,
     vectors: { 'model-old': { dim: 2, at: FIXED_AT, chunks: oldChunks } },
   })
@@ -196,9 +211,9 @@ test('重嵌入:换模型只加新组(旧组不丢);换回旧模型时无需再�
   const newCalls = []
   makeReembedder('model-new', newCalls).kick()
   assert.ok(await waitFor(() => newCalls.length === 1), '缺当前模型的向量 → 会重嵌入')
-  assert.ok(await waitFor(() => store.memories.get('m_reembed').vectors?.['model-new'] !== undefined),
+  assert.ok(await waitFor(() => store.hotbuffer.get('hb_reembed').vectors?.['model-new'] !== undefined),
     '新模型的组已落盘')
-  const afterNew = await store.memories.get('m_reembed')
+  const afterNew = await store.hotbuffer.get('hb_reembed')
   assert.deepEqual(afterNew.vectors['model-old'], { dim: 2, at: FIXED_AT, chunks: oldChunks },
     '换模型重嵌入不许抹掉旧模型的向量(换回去还要用)')
   assert.deepEqual(afterNew.vectors['model-new'].chunks, [{ text: '重新嵌入夹具', embedding: [9, 9] }])
@@ -219,7 +234,7 @@ test('旧结构只保读:只有 chunks/embeddingModel(无 vectors)的记录按"�
     embeddingModel: 'model-a',
     chunks: [{ text: '旧结构夹具', embedding: [1, 0] }],
   }
-  const search = createSearch({ cfg, rankCfg, embedder: embedderFor('model-a', [1, 0]), logger: quiet })
+  const search = createSearch({ cfg, rankCfg, embedder: embedderFor('model-a', [1, 0]), reranker: rankReady, logger: quiet })
   search.rebuild([legacy], [])
   const hits = await search.search({ query: '随便问点什么', purpose: 'recall', current, limit: 5 })
   assert.deepEqual(hits.map((h) => h.id), [], '旧 chunks 不再参与打分(否则换模型后会拿旧向量算分)')

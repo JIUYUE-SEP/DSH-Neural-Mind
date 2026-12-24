@@ -10,7 +10,9 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { Config } from '../lib/config.js'
 import { resolveConfig } from '../lib/compat.js'
+import { apply } from '../lib/index.js'
 import { DEFAULT_SENSITIVE_KEYWORDS, prescreenSensitive } from '../lib/text.js'
+import { createFakeCtx, fakeLlm, fakeSession, lexicalReranker, testConfig, turnEvents, waitFor } from './helpers.mjs'
 
 const defaults = () => resolveConfig(Config['~standard'].validate(undefined).value)
 
@@ -38,24 +40,32 @@ test('默认值可被用户显式覆盖(打开开关 + 自填词表)', () => {
   assert.deepEqual(cfg.sensitiveKeywords, ['诊断', '薪酬'], '显式词表生效')
 })
 
-test('默认值:相关性闸门只剩开关 + 单路余弦线(2026-11-24 裁决:纯向量单路)', () => {
+test('默认值:唯一注入门槛是重排分 0.001;旧余弦闸门/及格线/冷启动配置已撤', () => {
   const cfg = defaults()
-  assert.equal(cfg.relevanceGate.enabled, true, '闸门默认开(v1.13)')
-  // 2026-11-24 裁决:BM25 关键词路删除,闸门只剩 `{ enabled, soloCos }`。
-  // 按**键集合**断言(而不是只删旧值断言):把共识线 / BM25 档加回来的实现必须让这条红。
-  assert.deepEqual(
-    Object.keys(cfg.relevanceGate).sort(),
-    ['enabled', 'soloCos'],
-    '闸门只有开关 + 注入余弦下限',
-  )
-  assert.equal(cfg.relevanceGate.soloCos, 0.55, '注入余弦下限默认 0.55(与 DESIGN §5 一致)')
-  // 配置账本删除项:整个 bm25 配置对象与两个纯 BM25 档键都不该再出现。
+  assert.equal(cfg.relevanceGate, undefined, 'relevanceGate(开关+soloCos)整套撤掉')
+  assert.equal(cfg.vectorMinScore, undefined, '旧余弦候选及格线已撤')
+  assert.equal(cfg.coldStartMinLocal, undefined, '旧冷启动余弦收紧已撤')
+  assert.equal(cfg.candidateMultiplier, undefined, '旧顶层候选倍数已撤(归入 rerank)')
   assert.equal(cfg.bm25, undefined, 'bm25 配置对象已随关键词路整体删除')
-  assert.equal(cfg.relevanceGate.consensusCos, undefined, '共识线(cos)已删')
-  assert.equal(cfg.relevanceGate.consensusBm25, undefined, '共识线(BM25)已删')
-  assert.equal(cfg.relevanceGate.soloBm25, undefined, 'BM25 单路线已删')
-  assert.equal(cfg.relevanceGate.bm25OnlyMin, undefined, '纯 BM25 档已删')
-  assert.equal(cfg.relevanceGate.bm25OnlyMinPoolSize, undefined, '纯 BM25 档池子阈值已删')
+  assert.equal(cfg.rerank.injectMinRelevance, 0.001, '唯一注入门槛默认 0.001')
+  assert.equal(cfg.rerank.gateSoloCos, undefined, '重排后的余弦门槛已撤')
+  assert.equal(cfg.rerank.candidateMultiplier, 4)
+})
+
+test('旧保存配置可打开:含已撤 relevanceGate/gateSoloCos/vectorMinScore 等键仍校验通过,保留的新字段照常生效', () => {
+  const old = {
+    relevanceGate: { enabled: true, soloCos: 0.55 },
+    vectorMinScore: 0.2,
+    coldStartMinLocal: 10,
+    candidateMultiplier: 2,
+    rerank: { enabled: true, modelPath: '/old/reranker.gguf', gateSoloCos: 0.46, candidateMultiplier: 4, injectMinRelevance: 0.001 },
+  }
+  const result = Config['~standard'].validate(old)
+  assert.equal(result.issues, undefined, `旧配置不得校验失败:${JSON.stringify(result.issues ?? [])}`)
+  const cfg = resolveConfig(result.value)
+  assert.equal(cfg.rerank.modelPath, '/old/reranker.gguf', '仍保留的必需重排路径照常读入')
+  assert.equal(cfg.rerank.injectMinRelevance, 0.001)
+  assert.equal(cfg.inlineBudgetMs, 600, '其它现行默认值照常补齐')
 })
 
 // ── §16.12 记忆整理:新增 4 项、移除 10+ 项 ─────────────────────────────────
@@ -64,23 +74,23 @@ test('默认值:相关性闸门只剩开关 + 单路余弦线(2026-11-24 裁决:
 // 键长回来 → `check-config-ledger` 与 §10 账本对不上,而账本门禁不在本文件里,
 // 所以这里用**键集合**断言把"悄悄加回退役键"挡在单测阶段。
 
-test('默认值:整理层四项(curation.enabled/intervalHours/idleDays/ruleBudgetChars)', () => {
+test('默认值:整理层三项(curation.enabled/intervalHours/ruleBudgetChars)', () => {
   const cfg = defaults()
   assert.deepEqual(
     cfg.curation,
-    { enabled: true, intervalHours: 5, idleDays: 90, ruleBudgetChars: 600 },
-    '§16.12.1 的四项与默认值',
+    { enabled: true, intervalHours: 5, ruleBudgetChars: 600 },
+    '旧 idleDays 已随旧整理器删除,只保留现行三项',
   )
-  // 破坏点:把 EVENT_MAX_PER_BATCH 做成配置项塞进 curation → 键集合断言红。
   assert.deepEqual(
     Object.keys(cfg.curation).sort(),
-    ['enabled', 'idleDays', 'intervalHours', 'ruleBudgetChars'],
-    '单批事件上限是解析侧常量(§16.5.1),不做配置项',
+    ['enabled', 'intervalHours', 'ruleBudgetChars'],
+    '旧整理器专用的 idleDays 等键不得长回来',
   )
-  // 显式关闭:整理层总开关可关,且不改变其余三项的值。
+  // 显式关闭:整理层总开关可关,且不改变其余两项的值。
   const off = resolveConfig(Config['~standard'].validate({ curation: { enabled: false } }).value)
   assert.equal(off.curation.enabled, false)
   assert.equal(off.curation.intervalHours, 5, '只关开关不影响其余默认值')
+  assert.equal(off.curation.ruleBudgetChars, 600)
 })
 
 test('配置账本:§16 移除的键不得长回来(顶层 + decay + scoring 键集合)', () => {
@@ -117,44 +127,122 @@ test('配置账本:§16 移除的键不得长回来(顶层 + decay + scoring 键
   }
 })
 
-test('默认值:relationCandidateTopK 保留且默认 8(§16.5.3 候选集只用于判 topic 归属)', () => {
+test('旧提炼/核验/整理配置已从默认配置面退场', () => {
   const cfg = defaults()
-  // 关系判断退役 ≠ 候选集退役:提炼仍要拿本批原文检索 top-K 既有事件来判 topic 归属。
-  // 破坏点:把它当"关系相关键"一并删掉 → 提炼候选集恒空,topic 复用失效。
-  assert.equal(Object.hasOwn(cfg, 'relationCandidateTopK'), true, '候选集大小仍是配置项')
-  assert.equal(cfg.relationCandidateTopK, 8, '默认 8(§16.5.3)')
+  for (const key of [
+    'memoryPipeline', 'extractBatchTurns', 'verifyBeforeInject', 'verifyIntervalDays',
+    'nonTextExts', 'verifyContentReserveMs', 'relationCandidateTopK', 'stagingAutoArchiveDays',
+  ]) {
+    assert.equal(Object.hasOwn(cfg, key), false, `${key} 不应再出现在默认配置`)
+    assert.equal(Object.hasOwn(Config.dict, key), false, `${key} 不应再定义在 Config schema`)
+  }
+  assert.equal(Object.hasOwn(cfg.curation, 'idleDays'), false, 'curation.idleDays 已删除')
+  assert.equal(Object.hasOwn(Config.dict.curation.dict, 'idleDays'), false)
+})
+
+test('旧保存配置兼容:memoryPipeline:"legacy" 与其它已撤键仍被接受,但不再定义也不生效', () => {
+  const legacy = {
+    memoryPipeline: 'legacy',
+    extractBatchTurns: 6,
+    verifyBeforeInject: true,
+    verifyIntervalDays: 7,
+    nonTextExts: ['.png', '.pdf'],
+    verifyContentReserveMs: 50,
+    relationCandidateTopK: 8,
+    stagingAutoArchiveDays: 30,
+    curation: { enabled: true, idleDays: 90, ruleBudgetChars: 600 },
+  }
+  const result = Config['~standard'].validate(legacy)
+  assert.equal(result.issues, undefined, `旧配置不得校验失败:${JSON.stringify(result.issues ?? [])}`)
+  const cfg = resolveConfig(result.value)
+  // schemastery 对未声明的旧键按原样带过(与既有 identityMaxChars/openingDigest 回归一致),
+  // 但现行配置面未定义它们,运行时代码也不读取;保留的现行项仍按默认值解包。
+  assert.equal(cfg.curation.enabled, true)
+  assert.equal(cfg.curation.intervalHours, 5, '未提供的现行整理字段照常补默认值')
+  assert.equal(cfg.curation.ruleBudgetChars, 600)
+  assert.equal(cfg.autoRecall, true)
+  assert.equal(cfg.inlineBudgetMs, 600)
+  for (const key of ['memoryPipeline', 'extractBatchTurns', 'verifyBeforeInject', 'verifyIntervalDays', 'nonTextExts', 'verifyContentReserveMs', 'relationCandidateTopK', 'stagingAutoArchiveDays']) {
+    assert.equal(Object.hasOwn(defaults(), key), false, `${key} 已从现行默认配置剔除`)
+    assert.equal(Object.hasOwn(Config.dict, key), false, `${key} 已从配置 schema 剔除`)
+  }
+  assert.equal(Object.hasOwn(Config.dict.curation.dict, 'idleDays'), false, 'curation.idleDays 已从配置 schema 剔除')
+})
+
+test('旧配置 memoryPipeline:"legacy" 启动后仍只走现行纪要→主题笔记通道,不产出旧 event/pending', async () => {
+  const canned = JSON.stringify({ note: '用户说这个项目统一使用 pnpm 管理依赖。', ruleHints: [], soulSignal: null, soulContent: null, soulSummary: null })
+  const llm = fakeLlm(canned)
+  llm.listProviders = () => [{ id: 'fake', name: 'Fake' }]
+  const services = {
+    llm,
+    timer: {},
+    agentDefaultModel: { currentSelection: () => ({ provider: 'fake', model: 'fake-model' }) },
+  }
+  const fake = createFakeCtx({ services })
+  fake.ctx.get = (name) => {
+    if (name === 'storageDomain') return fake.fakeStorageDomain
+    if (name === 'neuralMindTestReranker') return lexicalReranker()
+    return services[name]
+  }
+  // 与生产同路:先经 Config 校验并解包,旧键被接受但不进入任何现行分支。
+  const legacy = testConfig({
+    memoryPipeline: 'legacy',
+    extractEnabled: true,
+    extractMaxInputChars: 256,
+    curation: { enabled: false },
+    llm: { extract: 'fake/model', overview: 'fake/model' },
+  })
+  assert.equal(legacy.memoryPipeline, 'legacy', '旧值保留用于诊断,但运行时不再读取')
+  await apply(fake.ctx, legacy)
+  try {
+    const session = fakeSession('s-legacy-config', { cwd: '/nonexistent-dir' })
+    const userText = '我们项目依赖管理统一用 pnpm，别的不要用。'.repeat(20)
+    for (const event of turnEvents(1, 0, userText, '好的。')) fake.emit('session/event', session, event)
+    assert.ok(await waitFor(() => (fake.tables.captures?.size ?? 0) === 1, { timeoutMs: 4000 }), '现行纪要通道照常产出 capture')
+    const captured = [...fake.tables.captures.entries()][0][1]
+    assert.equal(captured.content.includes('pnpm'), true)
+    const legacyRows = [...(fake.tables.memories?.entries?.() ?? [])].map(([, row]) => row).filter((row) => row.kind === 'event' || row.kind === 'pending')
+    assert.deepEqual(legacyRows, [], '明确写 legacy 也不再产出旧 event/pending')
+    assert.equal(llm.calls.length, 1, '只调用一次纪要模型')
+  } finally {
+    await fake.dispose()
+  }
 })
 
 // ── §17 身份卡 + §4.6 子代理可见性:新增 4 项 ─────────────────────────────────
 
-test('默认值:身份卡三项(identityFile 空 = $DSH_HOME/IDENTITY.md / identityMaxChars 2000 / identityPollSeconds 5)', () => {
+test('默认值:身份卡保留路径与轮询两项;identityMaxChars 与 soulMaxChars 已从配置退场', () => {
   const cfg = defaults()
   // identityFile 空串不是"没配"的含糊状态:它明确表示"用默认位置",所以默认值必须是空串,
   // 不能预填一个绝对路径(那样换 DSH_HOME 的用户会被钉死在旧机器路径上)。
   assert.equal(cfg.identityFile, '', '默认走 $DSH_HOME/IDENTITY.md')
-  assert.equal(cfg.identityMaxChars, 2000, '写入与注入上限默认 2000(与 SOUL 同量级)')
   assert.equal(cfg.identityPollSeconds, 5, '外部手改探测默认 5 秒')
-  // 破坏点:把默认值改成别的数字/预填路径 → 上面三条红
+  for (const key of ['identityMaxChars', 'soulMaxChars', 'openingDigest', 'openingDigestDays', 'digestLineChars', 'digestBlockChars']) {
+    assert.equal(Object.hasOwn(cfg, key), false, `${key} 已从现行配置退场`)
+  }
   const custom = resolveConfig(Config['~standard'].validate({
     identityFile: '~/IDENTITY.md',
-    identityMaxChars: 500,
     identityPollSeconds: 0,
   }).value)
   assert.equal(custom.identityFile, '~/IDENTITY.md', '显式配置原样保留(展开在代码侧做)')
-  assert.equal(custom.identityMaxChars, 500)
   assert.equal(custom.identityPollSeconds, 0, '0 是合法取值(代码侧夹到 1 秒),不在 schema 层拒绝')
 })
 
-test('边界:identityMaxChars 只收 1–20000(0 / 负数 / 超硬顶在 schema 层拒绝)', () => {
-  // 复核修复:上限与页面预览(20k)是同一个数;0/负数会让"上限"变成"不注入"或"不设防",
-  // 都在 schema 层挡掉,而不是等运行时猜。
-  for (const value of [0, -1, 0.5, 20_001, 100_000]) {
-    const result = Config['~standard'].validate({ identityMaxChars: value })
-    assert.ok(Array.isArray(result.issues) && result.issues.length > 0, `${value} 越界必须被拒绝`)
-  }
-  for (const value of [1, 20_000]) {
-    const cfg = resolveConfig(Config['~standard'].validate({ identityMaxChars: value }).value)
-    assert.equal(cfg.identityMaxChars, value, `${value} 是合法取值`)
+test('旧配置兼容:已撤字数上限与近期动态键不报错、不生效、不成为现行配置', () => {
+  for (const legacy of [
+    { identityMaxChars: 0 },
+    { identityMaxChars: 50_000 },
+    { soulMaxChars: 2000 },
+    { openingDigest: true, openingDigestDays: 7, digestLineChars: 100, digestBlockChars: 300 },
+  ]) {
+    const result = Config['~standard'].validate(legacy)
+    assert.equal(result.issues, undefined, `旧键不应让配置校验失败: ${JSON.stringify(legacy)}`)
+    const cfg = resolveConfig(result.value)
+    // schemastery 会原样带过未知旧键供迁移审计,但默认配置面不再定义它们,运行时代码也不读取。
+    for (const key of Object.keys(legacy)) {
+      assert.equal(Object.hasOwn(defaults(), key), false, `${key} 不在现行默认配置`)
+    }
+    assert.equal(cfg.autoRecall, true, '其它现行默认值照常生效')
   }
 })
 
@@ -173,18 +261,17 @@ test('默认值:subagentStaticSections 默认 same-mind,且只接受三档枚举
   assert.match(JSON.stringify(bad.issues), /rules-only/, '错误信息要列出合法取值')
 })
 
-test('默认值:本地重排默认不配置模型(旧余弦行为不变)，开启后的冻结策略默认值为宽池4倍/闸门0.46', () => {
+test('默认值:本地重排是必需组件(模型仍需手选)，参数为宽池4倍/唯一门槛0.001', () => {
   const cfg = defaults()
-  assert.equal(cfg.rerank.enabled, true, '重排总开关默认允许，但必须配置模型路径且模型就绪才生效')
-  assert.equal(cfg.rerank.modelPath, '', '默认不指定重排模型：未配置时检索完全走旧余弦路径')
-  assert.equal(cfg.rerank.gateSoloCos, 0.46, '重排就绪时的注入候选余弦下限')
+  assert.equal(cfg.rerank.enabled, true, '重排开关默认开')
+  assert.equal(cfg.rerank.modelPath, '', '默认不指定重排模型:由用户通过模型面板下载并选用,未选时语义检索不可用而不是退余弦')
+  assert.equal(cfg.rerank.gateSoloCos, undefined, '不再有重排后的余弦门槛')
   assert.equal(cfg.rerank.candidateMultiplier, 4, '重排就绪时 4×injectMaxItems=20 条候选')
-  assert.equal(cfg.rerank.injectMinRelevance, 0.001, '重排生效后最高重排分低于 0.001 则本轮零注入')
+  assert.equal(cfg.rerank.injectMinRelevance, 0.001, '唯一注入门槛:最高重排分低于 0.001 则本轮零注入')
   assert.equal(cfg.rerank.contextSize, 1024)
   assert.equal(cfg.rerank.timeoutMs, 1500, '单次重排等待上限；在线还受 inlineBudgetMs 总预算约束')
   assert.equal(cfg.rerank.input, 'content', '默认把整条记忆正文交给重排')
-  assert.equal(cfg.relevanceGate.soloCos, 0.55, '既有原闸门默认值不动：未启用重排时行为原样')
-  assert.equal(cfg.candidateMultiplier, 2, '既有候选倍数默认值不动')
+  assert.equal(cfg.relevanceGate, undefined, '旧余弦闸门已不存在')
   assert.equal(cfg.inlineBudgetMs, 600, '正式在线内联延迟总预算默认 600ms（用户 2026-12-18 明确选择）')
 
   const badInput = Config['~standard'].validate({ rerank: { input: 'full' } })
@@ -193,4 +280,39 @@ test('默认值:本地重排默认不配置模型(旧余弦行为不变)，开�
   assert.ok(Array.isArray(badContext.issues) && badContext.issues.length > 0, '重排上下文过小要被拒绝')
   const badMinRelevance = Config['~standard'].validate({ rerank: { injectMinRelevance: 1.1 } })
   assert.ok(Array.isArray(badMinRelevance.issues) && badMinRelevance.issues.length > 0, '注入阈值必须在 0..1')
+})
+
+// ── 配置说明如实:与实现对齐 ─────────────────────────────────────────────────
+//
+// 说明文案会进宿主设置镜像,也是用户判断"要不要清空 baseUrl"的唯一依据之一;
+// 文案与实现相反比没有说明更糟,所以把关键语义钉在单测里。
+
+test('配置说明:内置模型与外部端点可并存,纯本地需清空 baseUrl/modelId', () => {
+  const semantic = Config.dict.semanticSearch.dict
+  const local = semantic.localModelPath.meta.description
+  const baseUrl = semantic.baseUrl.meta.description
+  const modelId = semantic.modelId.meta.description
+  // 实现(lib/embed-route.js):双路并存、公开工作区外部优先并同时写内置、隐私工作区只走内置、外部失败回落内置。
+  for (const needle of ['并存', '公开工作区', '外部优先', '同时写内置', '隐私工作区只走内置', '回落内置', '清空 baseUrl']) {
+    assert.ok(local.includes(needle), `localModelPath 说明应包含「${needle}」: ${local}`)
+  }
+  assert.doesNotMatch(local, /二选一|不再看/, '不能再写与实现相反的"二选一/不再看 baseUrl"')
+  assert.doesNotMatch(baseUrl, /空 = 不召回/, '只配内置模型时 baseUrl 留空仍可召回')
+  assert.match(baseUrl, /内置/, 'baseUrl 说明要讲清留空只是不用外部端点')
+  assert.match(modelId, /baseUrl|外部端点/, 'modelId 说明要讲清外部端点需两项都填')
+})
+
+test('配置说明:soulEditDailyBudget 按本地日界;旧 extractBatchTurns 配置项已移除', () => {
+  const budget = Config.dict.soulEditDailyBudget.meta.description
+  assert.ok(budget.includes('本地日界'), `应说明按本地日界: ${budget}`)
+  assert.equal(budget.includes('UTC'), false, '实现(lib/soul.js dayOf → util.localDate)统一按本地日,不按 UTC')
+  assert.equal(Config.dict.extractBatchTurns, undefined, '只服务旧提炼管线的配置项已删除')
+})
+
+test('配置说明:自定义下载镜像后只用该镜像,不再自动回退官方或内置镜像', () => {
+  const mirror = Config.dict.semanticSearch.dict.modelMirror.meta.description
+  for (const needle of ['自定义镜像', '只用该镜像', '不再自动回退', '官方', '内置']) {
+    assert.ok(mirror.includes(needle), `modelMirror 说明应包含「${needle}」: ${mirror}`)
+  }
+  assert.match(mirror, /hf-mirror\.com/, '内置回退镜像域名要写清,用户才知道默认走什么')
 })

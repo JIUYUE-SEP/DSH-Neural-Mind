@@ -62,8 +62,6 @@
     "check:host": "node tools/check-host-compat.mjs",
     "check:shapes": "node tools/check-session-shapes.mjs",
     "test:e2e": "node tools/e2e-conversation.mjs",
-    "test:e2e:default": "node tools/e2e-conversation.mjs --default-smoke",
-    "test:default-extract": "node tools/default-extract-smoke.mjs",
     "test:upgrade": "node tools/upgrade-smoke.mjs",
     "test:release-matrix": "node tools/release-matrix.mjs",
     "verify:release": "npm test && node tools/check-host-compat.mjs && node tools/check-session-shapes.mjs && node tools/e2e-conversation.mjs && node tools/release-matrix.mjs"

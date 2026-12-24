@@ -2,10 +2,10 @@
  * 画像 / 身份卡 / SOUL 面板契约测试(常驻设定三页 · 页内编辑重构)。
  *
  * 依据 docs/ops/console-refactor-wireframes.md §5 / §8:
- *  - DOC-01 统一保存状态机:脏/未超限/未截断才可保存;保存中互斥;失败保留草稿并就地报错;
+ *  - DOC-01 统一保存状态机:脏且非 busy 才可保存;保存中互斥;失败保留草稿并就地报错;
  *  - DOC-02 不丢草稿:脏放弃有确认;页签切换草稿保留由外壳负责、页头刷新不覆盖草稿;
  *    重读失败保留旧内容并说明显示的是上次成功读取内容;
- *  - DOC-03 上限读服务端字段(缺省回退),truncated / 超限禁写并解释;
+ *  - DOC-03 三层取消字数上限:页面不判断上限/截断,任意长草稿可整篇保存与展示;
  *  - DOC-04 路径可见、可复制;未配置 / 显式路径缺失给引导;
  *  - SOUL 的编辑是页内模式,覆盖层只用于差异对比 / 全部历史;窗口内错误/成功就地可见。
  *
@@ -37,13 +37,13 @@ const SOUL_PATH = 'C:/Users/x/SOUL.md'
 
 const profileFixture = (over = {}) => ({
   ok: true, path: PROFILE_PATH, content: PROFILE_CONTENT, chars: PROFILE_CONTENT.length,
-  truncated: false, injectionChars: 120, pollSeconds: 5, ...over,
+  injectionChars: 120, pollSeconds: 5, ...over,
 })
 
 const identityFixture = (over = {}) => ({
   ok: true, path: IDENTITY_PATH, content: IDENTITY_CONTENT, chars: IDENTITY_CONTENT.length,
-  maxChars: 2000, pollSeconds: 5, injectionChars: 64,
-  exists: true, configured: true, truncated: false, ...over,
+  pollSeconds: 5, injectionChars: 64,
+  exists: true, configured: true, ...over,
 })
 
 const HISTORY = [
@@ -55,7 +55,7 @@ const HISTORY = [
 
 const soulFixture = (over = {}) => ({
   ok: true, path: SOUL_PATH, content: SOUL_CONTENT, chars: SOUL_CONTENT.length,
-  maxChars: 2000, enabled: true, selfEditEnabled: true, dailyUsed: 1, dailyBudget: 5,
+  enabled: true, selfEditEnabled: true, dailyUsed: 1, dailyBudget: 5,
   persisted: true, lastVersion: { ts: '2026-11-01T08:00:00.000Z', author: 'agent' },
   history: HISTORY, proposals: [], ...over,
 })
@@ -185,7 +185,8 @@ test('画像:默认只读预览与元信息就位,点编辑才出现页内 texta
       assert.ok(hasText(texts, key), `缺少文案 ${key}`)
     }
     assert.ok(hasText(texts, PROFILE_PATH), '展示来源路径')
-    assert.ok(hasText(texts, `${PROFILE_CONTENT.length} / 20000 profileChars`), '字符/上限(服务端缺省回退 20000)')
+    assert.ok(hasText(texts, `${PROFILE_CONTENT.length} profileChars`), '只展示实际字符数,不再有字数上限')
+    assert.equal(texts.includes('20000'), false, '不再展示已退场的 20000 字符上限')
     assert.equal(texts.includes('profileStatusEmpty'), false, '有内容 → 不是未填写')
     assert.equal(collectByProp(tree, 'spellCheck').length, 0, '只读预览不摆 textarea')
     assert.equal(findByText(tree, 'profileSave').length, 0, '只读预览没有保存按钮')
@@ -218,8 +219,8 @@ test('画像:默认只读预览与元信息就位,点编辑才出现页内 texta
     assert.notEqual(buttonByText(tree, 'profileUndo').props.disabled, true, '未改动也提供退出编辑入口')
     const count = nodesByClass(tree, 'per-charcount')[0]
     assert.ok(count !== undefined)
-    assert.equal(count.props['data-over'], 'false')
-    assert.ok(hasText(collectText(count).join(' '), `${PROFILE_CONTENT.length} / 20000 profileChars`))
+    assert.equal('data-over' in count.props, false, '不再有旧超限样式状态')
+    assert.ok(hasText(collectText(count).join(' '), `${PROFILE_CONTENT.length} profileChars`))
   } finally {
     await panel.restore()
   }
@@ -244,7 +245,7 @@ test('画像:未改动直接退出编辑无需确认;改动后放弃先确认,�
     tree = panel.render()
     let texts = collectText(tree)
     assert.ok(texts.includes('profileDirty'), '改动 → 出现脏标记')
-    assert.equal(buttonByText(tree, 'profileSave').props.disabled, false, '有改动且未超限 → 可保存')
+    assert.equal(buttonByText(tree, 'profileSave').props.disabled, false, '有改动 → 可保存')
     const reload = nodeByAction(tree, 'profile-reload')
     assert.equal(reload.props.disabled, true, '脏态禁用重新读取')
     assert.equal(reload.props.title, 'profileReloadBlocked')
@@ -315,7 +316,7 @@ test('画像:保存中禁用编辑与重复提交,成功后回只读预览、更
     const preview = nodesByClass(tree, 'doc-preview')[0]
     assert.equal(collectText(preview).join(''), NEXT, '预览展示刚保存的内容')
     assert.ok(hasRoleText(tree, 'status', 'profileSaved'), '保存成功就地 role=status 提示')
-    assert.equal(hasText(collectText(tree), '12 / 20000 profileChars'), true, '字数用保存响应字段更新')
+    assert.equal(hasText(collectText(tree), '12 profileChars'), true, '字数用保存响应字段更新')
     assert.ok(hasText(collectText(tree), 'perInjected(18)'), '本轮注入字符随保存响应更新')
     assert.deepEqual(actionsOf(panel.calls), ['profile', 'profileSave'], '画像保存不强制额外重读')
     assert.equal(panel.calls.find((call) => call.action === 'profileSave').body.content, NEXT)
@@ -367,79 +368,59 @@ test('画像:保存失败保留草稿并在编辑块内 role=alert 报错,之后
   }
 })
 
-test('画像:上限读 maxChars(缺省回退 20000),超限标记与禁存,恰好等于上限可存', async () => {
+test('画像:超过旧 20000 上限的长文在页面可编辑、可保存并整篇发出,无上限提示或 data-over', async () => {
+  const NEXT = '长'.repeat(25_000) + '\n页面长文尾部'
   const panel = await mountPanel('ProfileCard', {
-    payloads: { profile: profileFixture({ maxChars: 300 }) },
+    payloads: { profile: profileFixture(), profileSave: { ok: true, chars: NEXT.length, injectionChars: NEXT.length } },
   })
   try {
     let tree = panel.render()
     clickAction(tree, 'profile-edit')
     tree = panel.render()
-    typeInto(tree, 'a'.repeat(300))
+    typeInto(tree, NEXT)
     tree = panel.render()
-    let texts = collectText(tree)
-    assert.equal(hasText(texts, 'perOverLimit'), false, '恰好等于上限不算超限')
-    assert.equal(buttonByText(tree, 'profileSave').props.disabled, false, '在上限内可保存')
-    let count = nodesByClass(tree, 'per-charcount')[0]
-    assert.equal(count.props['data-over'], 'false')
-    assert.ok(hasText(collectText(count).join(' '), '300 / 300 profileChars'))
-
-    typeInto(tree, 'a'.repeat(301))
+    assert.equal(buttonByText(tree, 'profileSave').props.disabled, false, '超旧上限仍可保存')
+    assert.equal(nodeByAction(tree, 'profile-reload').props.disabled, true, '脏态仍禁重读,与字数无关')
+    const count = nodesByClass(tree, 'per-charcount')[0]
+    assert.equal('data-over' in count.props, false, '不再标超限色')
+    assert.equal(collectText(count).join(' '), `${NEXT.length} profileChars`)
+    const texts = collectText(tree)
+    assert.equal(hasText(texts, 'perOverLimit') || texts.includes('20000'), false, '不出现已撤掉的上限提示')
+    buttonByText(tree, 'profileSave').props.onClick()
+    await panel.harness.settle(4)
+    assert.equal(panel.calls.filter((call) => call.action === 'profileSave').length, 1)
+    assert.equal(panel.calls.find((call) => call.action === 'profileSave').body.content, NEXT, '整篇草稿原样发给后端,不截断')
     tree = panel.render()
-    texts = collectText(tree)
-    assert.ok(hasText(texts, 'perOverLimit(300)'), '超限给出服务端上限')
-    assert.equal(buttonByText(tree, 'profileSave').props.disabled, true, '超限禁存')
-    assert.equal(nodeByAction(tree, 'profile-reload').props.disabled, true, '脏态同时禁重读')
-    count = nodesByClass(tree, 'per-charcount')[0]
-    assert.equal(count.props['data-over'], 'true', '字符计数标警示色')
-    assert.ok(hasText(collectText(count).join(' '), '301 / 300 profileChars'), '计数按真实长度/上限更新')
+    assert.equal(collectText(nodesByClass(tree, 'doc-preview')[0]).join(''), NEXT, '保存后预览展示全文')
+    assert.ok(hasText(collectText(tree), `${NEXT.length} profileChars`))
   } finally {
     await panel.restore()
   }
 })
 
-test('画像:响应缺 maxChars 时回退 20000,20001 超限禁存', async () => {
-  const panel = await mountPanel('ProfileCard', { payloads: { profile: profileFixture() } })
-  try {
-    let tree = panel.render()
-    clickAction(tree, 'profile-edit')
-    tree = panel.render()
-    typeInto(tree, 'x'.repeat(20_000))
-    tree = panel.render()
-    assert.equal(buttonByText(tree, 'profileSave').props.disabled, false, '20000 字符整可保存')
-    assert.equal(nodesByClass(tree, 'per-charcount')[0].props['data-over'], 'false')
-    typeInto(tree, 'x'.repeat(20_001))
-    tree = panel.render()
-    assert.equal(buttonByText(tree, 'profileSave').props.disabled, true)
-    assert.ok(hasText(collectText(tree), 'perOverLimit(20000)'), '回退上限也进入超限提示')
-    assert.equal(nodesByClass(tree, 'per-charcount')[0].props['data-over'], 'true')
-    assert.ok(hasText(collectText(nodesByClass(tree, 'per-charcount')[0]), '20001 / 20000 profileChars'))
-  } finally {
-    await panel.restore()
-  }
-})
-
-test('画像:服务端 truncated 警告并禁存,直接调用保存入口也不发请求', async () => {
+test('画像:响应里残留旧的 maxChars/truncated 也不生效,全文仍可编辑保存', async () => {
+  const FULL = 'a'.repeat(25_000)
   const panel = await mountPanel('ProfileCard', {
-    payloads: { profile: profileFixture({ truncated: true }), profileSave: { ok: true } },
+    payloads: {
+      // 模拟旧版夹具/缓存响应:新前端不再据此禁存、提示或截断。
+      profile: profileFixture({ content: FULL, chars: FULL.length, maxChars: 300, truncated: true }),
+      profileSave: { ok: true, chars: FULL.length + 1, injectionChars: FULL.length + 1 },
+    },
   })
   try {
     let tree = panel.render()
     let texts = collectText(tree)
-    assert.ok(hasText(texts, 'perTruncatedTitle'), '预览态提示只载入前段')
-    assert.ok(hasText(texts, 'perTruncated(20000)'), '说明截断上限')
+    assert.equal(hasText(texts, 'perTruncatedTitle') || texts.includes('20000'), false, '不显示旧截断/上限提示')
+    assert.equal(collectText(nodesByClass(tree, 'doc-preview')[0]).join(''), FULL, '服务端给多少就展示多少')
     clickAction(tree, 'profile-edit')
     tree = panel.render()
-    typeInto(tree, 'x')
+    typeInto(tree, FULL + 'x')
     tree = panel.render()
-    texts = collectText(tree)
-    assert.ok(hasText(texts, 'perTruncatedTitle'), '编辑态仍可见截断警告')
-    const saveNode = buttonByText(tree, 'profileSave')
-    assert.equal(saveNode.props.disabled, true, '截断禁存')
-    saveNode.props.onClick()
-    await panel.harness.settle(2)
-    assert.deepEqual(actionsOf(panel.calls), ['profile'], '绕过 disabled 直接触发也不得写回截断文件')
-    assert.equal(editor(tree).props.value, 'x', '草稿仍在')
+    assert.equal(buttonByText(tree, 'profileSave').props.disabled, false, '旧字段不能把保存按钮禁掉')
+    buttonByText(tree, 'profileSave').props.onClick()
+    await panel.harness.settle(3)
+    assert.equal(panel.calls.find((call) => call.action === 'profileSave')?.body.content, FULL + 'x', '整篇发往后端')
+    assert.equal(hasText(collectText(panel.render()), 'perOverLimit'), false, '不渲染旧超限提示')
   } finally {
     await panel.restore()
   }
@@ -717,11 +698,11 @@ test('画像:来源路径可复制,成功/失败都有 role=status 反馈', asyn
   }
 })
 
-test('画像:英文界面文案全部走词典,超限/错误/计数不出现中文', async () => {
+test('画像:英文界面文案全部走词典,长文/计数不出现中文', async () => {
   const panel = await mountPanel('ProfileCard', {
     payloads: {
       profile: profileFixture({
-        content: '# Me\n- concise answers\n', chars: 23, maxChars: 300, injectionChars: 12, pollSeconds: 5,
+        content: '# Me\n- concise answers\n', chars: 23, injectionChars: 12, pollSeconds: 5,
       }),
     },
     t: enT,
@@ -735,20 +716,47 @@ test('画像:英文界面文案全部走词典,超限/错误/计数不出现中�
     assert.ok(hasText(texts, '12 chars injected this turn'))
     clickAction(tree, 'profile-edit')
     tree = panel.render()
-    typeInto(tree, 'x'.repeat(301))
+    typeInto(tree, 'x'.repeat(25_001))
     tree = panel.render()
     texts = collectText(tree)
-    assert.equal(hasCJK(texts), false, '英文编辑/超限提示不得出现中文')
+    assert.equal(hasCJK(texts), false, '英文长文编辑不得出现中文')
     assert.ok(hasText(texts, 'Edit: User brief'))
     assert.ok(hasText(texts, 'Save changes'))
     assert.ok(hasText(texts, 'Discard changes'))
-    assert.ok(hasText(texts, 'Over the 300-char limit; the backend will reject the save'))
+    assert.ok(hasText(texts, '25001 chars'))
+    assert.equal(texts.some((text) => text.includes('limit') || text.includes('reject the save')), false, '不再出现旧上限提示')
+    assert.equal(nodeByAction(tree, 'profile-save').props.disabled, false, '长文仍可保存')
   } finally {
     await panel.restore()
   }
 })
 
 // ══ 身份卡 IdentityCard ═══════════════════════════════════════════════════
+
+test('常驻注入关闭:用户说明与身份卡仍显示并可读,但状态改标「注入已关闭(内容保留)」而非本轮注入字数', async () => {
+  const profilePanel = await mountPanel('ProfileCard', {
+    payloads: { profile: profileFixture({ enabled: false, injectionChars: 0 }) },
+  })
+  try {
+    const texts = collectText(profilePanel.render())
+    assert.ok(hasText(texts, 'perInjectionOff'), '用户说明标注入已关闭')
+    assert.equal(texts.some((text) => text.startsWith('perInjected(')), false, '不再显示本轮注入 N 字符')
+    assert.ok(hasText(texts, 'profileEdit'), '内容仍可读可编辑')
+  } finally {
+    await profilePanel.restore()
+  }
+  const identityPanel = await mountPanel('IdentityCard', {
+    payloads: { identity: identityFixture({ enabled: false, injectionChars: 0 }) },
+  })
+  try {
+    const texts = collectText(identityPanel.render())
+    assert.ok(hasText(texts, 'perInjectionOff'), '身份卡标注入已关闭')
+    assert.equal(texts.some((text) => text.startsWith('perInjected(')), false, '不再显示本轮注入 N 字符')
+    assert.ok(hasText(texts, 'identityEdit'), '内容仍可读可编辑')
+  } finally {
+    await identityPanel.restore()
+  }
+})
 
 test('身份卡:挂载即拉 identity,默认只读预览;有内容时不抢焦点,点编辑才开页内编辑器', async () => {
   const panel = await mountPanel('IdentityCard', { payloads: { identity: identityFixture() } })
@@ -763,7 +771,7 @@ test('身份卡:挂载即拉 identity,默认只读预览;有内容时不抢焦�
       assert.ok(hasText(texts, key), `缺少文案 ${key}`)
     }
     assert.ok(hasText(texts, IDENTITY_PATH))
-    assert.ok(hasText(texts, `${IDENTITY_CONTENT.length} / 2000 identityChars`))
+    assert.ok(hasText(texts, `${IDENTITY_CONTENT.length} identityChars`))
     assert.equal(collectByProp(tree, 'spellCheck').length, 0, '只读预览没有 textarea')
     const preview = nodesByClass(tree, 'doc-preview')[0]
     assert.equal(collectText(preview).join(''), IDENTITY_CONTENT)
@@ -787,7 +795,7 @@ test('身份卡:挂载即拉 identity,默认只读预览;有内容时不抢焦�
   }
 })
 
-test('身份卡:空卡给引导空态,点「开始填写」才打开编辑器并聚焦;aria-describedby 关联计数与上限', async () => {
+test('身份卡:空卡给引导空态,点「开始填写」才打开编辑器并聚焦;aria-describedby 只关联字符计数', async () => {
   const panel = await mountPanel('IdentityCard', {
     payloads: { identity: identityFixture({ content: '', chars: 0, injectionChars: 0 }) },
   })
@@ -810,13 +818,12 @@ test('身份卡:空卡给引导空态,点「开始填写」才打开编辑器并
     assert.deepEqual(actionsOf(panel.calls), ['identity'], '打开编辑器不调后端')
 
     const ids = String(area.props['aria-describedby'] ?? '').split(' ').filter((id) => id !== '')
-    assert.equal(ids.length, 2, 'aria-describedby 指向字符数与上限两段说明')
-    assert.equal(new Set(ids).size, 2, '两个 id 不重复')
+    assert.equal(ids.length, 1, 'aria-describedby 只指向字符数说明(不再有字数上限段)')
     const described = collectByProp(tree, 'id').filter((node) => ids.includes(node.props.id))
-    assert.equal(described.length, 2, '两段说明元素真实存在')
+    assert.equal(described.length, 1, '计数说明元素真实存在')
     const describedText = described.map((node) => collectText(node).join(' ')).join(' | ')
-    assert.ok(hasText(describedText, '0 / 2000 identityChars'), '关联到字符数')
-    assert.ok(hasText(describedText, 'identityLimit(2000)'), '关联到上限说明')
+    assert.ok(hasText(describedText, '0 identityChars'), '关联到字符数')
+    assert.equal(describedText.includes('limit'), false, '不再关联已退场的上限说明')
 
     clickAction(tree, 'identity-undo')
     tree = panel.render()
@@ -916,7 +923,7 @@ test('身份卡:保存成功后自动重读;重读挂起期间 busy 覆盖禁用
     assert.equal(collectText(nodesByClass(tree, 'doc-preview')[0]).join(''), NEXT, '预览以服务端重读结果为准')
     assert.ok(hasRoleText(tree, 'status', 'identitySaved'), '重读成功后 role=status 已保存')
     const texts = collectText(tree)
-    assert.ok(hasText(texts, `${NEXT.length} / 2000 identityChars`), '字数更新为保存响应/重读后的值')
+    assert.ok(hasText(texts, `${NEXT.length} identityChars`), '字数更新为保存响应/重读后的值')
     assert.equal(texts.includes('identityDirty'), false)
     assert.deepEqual(actionsOf(panel.calls), ['identity', 'identitySave', 'identity'], '保存只触发一次自动重读')
     assert.equal(panel.calls.find((call) => call.action === 'identitySave').body.content, NEXT)
@@ -1123,90 +1130,68 @@ test('身份卡:页头刷新干净时重读(含编辑中基线),脏态不请求�
   }
 })
 
-test('身份卡:truncated 警告并禁存(直接调用保存也不发请求)', async () => {
+test('身份卡:超过旧 20000 上限的长文可整篇保存并自动重读全文,页面不再警告或禁存', async () => {
+  let stored = IDENTITY_CONTENT
+  const NEXT = '身'.repeat(25_000) + '\n身份长文尾部'
   const panel = await mountPanel('IdentityCard', {
-    payloads: { identity: identityFixture({ truncated: true }), identitySave: { ok: true } },
+    payloads: {
+      identity: () => identityFixture({ content: stored, chars: stored.length }),
+      identitySave: (body) => { stored = body.content; return { ok: true, chars: stored.length, injectionChars: stored.length } },
+    },
   })
   try {
     let tree = panel.render()
-    let texts = collectText(tree)
-    assert.ok(hasText(texts, 'identityTruncatedTitle'))
-    assert.ok(hasText(texts, 'identityTruncated(20000)'))
     clickAction(tree, 'identity-edit')
     tree = panel.render()
-    typeInto(tree, '新身份草稿\n')
+    typeInto(tree, NEXT)
     tree = panel.render()
-    assert.equal(buttonByText(tree, 'identitySave').props.disabled, true, '截断时禁存')
+    const texts = collectText(tree)
+    assert.equal(hasText(texts, 'identityTruncatedTitle'), false, '无截断警告')
+    assert.equal(texts.some((text) => text.includes('identityOverLimit')), false, '无超限警告')
+    assert.equal(collectText(nodesByClass(tree, 'per-charcount')[0]).join(' '), `${NEXT.length} identityChars`)
+    assert.equal(buttonByText(tree, 'identitySave').props.disabled, false, '长文可保存')
     buttonByText(tree, 'identitySave').props.onClick()
-    await panel.harness.settle(2)
-    assert.deepEqual(actionsOf(panel.calls), ['identity'], '直接触发保存入口也必须拒绝写回截断内容')
-    assert.ok(hasText(collectText(tree), 'identityTruncatedTitle'), '截断警告在编辑态仍可见')
+    await panel.harness.settle(5)
+    assert.equal(panel.calls.find((call) => call.action === 'identitySave').body.content, NEXT, '整篇草稿原样发出,不截断')
+    tree = panel.render()
+    assert.equal(collectText(nodesByClass(tree, 'doc-preview')[0]).join(''), NEXT, '自动重读后预览全文')
+    assert.ok(hasRoleText(tree, 'status', 'identitySaved'))
   } finally {
     await panel.restore()
   }
 })
 
-test('身份卡:maxChars 读服务端字段,0 / 恰好等于上限 / 缺失都不崩,也不把 undefined / NaN 送上屏', async () => {
-  const zero = await mountPanel('IdentityCard', {
-    payloads: { identity: identityFixture({ content: 'a', chars: 1, maxChars: 0, injectionChars: 0 }) },
+test('身份卡:旧响应里的 maxChars=0/极小值/truncated 不生效,不显示 undefined/NaN,超长草稿仍可存', async () => {
+  const FULL = '长'.repeat(25_001)
+  let stored = 'a'
+  const panel = await mountPanel('IdentityCard', {
+    payloads: {
+      identity: () => identityFixture({ content: stored, chars: stored.length, maxChars: 0, truncated: true, injectionChars: 0 }),
+      identitySave: (body) => { stored = body.content; return { ok: true, chars: stored.length, injectionChars: stored.length } },
+    },
   })
   try {
-    let tree = zero.render()
+    let tree = panel.render()
     let texts = collectText(tree)
-    assert.ok(hasText(texts, '1 / 0 identityChars'), '上限 0 原样展示')
+    assert.ok(hasText(texts, '1 identityChars'))
     assert.equal(hasText(texts, 'undefined') || hasText(texts, 'NaN'), false)
+    assert.equal(texts.includes('File too large') || texts.includes('identityTruncatedTitle'), false)
     clickAction(tree, 'identity-edit')
-    tree = zero.render()
+    tree = panel.render()
+    typeInto(tree, FULL)
+    tree = panel.render()
     texts = collectText(tree)
-    assert.ok(hasText(texts, 'identityOverLimit(0)'), '非空内容在 0 上限下即超限')
-    assert.equal(nodesByClass(tree, 'per-charcount')[0].props['data-over'], 'true')
-    assert.equal(buttonByText(tree, 'identitySave').props.disabled, true)
     assert.equal(findByText(tree, 'identitySave').length, 1)
+    assert.equal(hasText(texts, 'identityOverLimit'), false)
     assert.equal(hasText(texts, 'undefined') || hasText(texts, 'NaN'), false)
+    assert.equal(nodesByClass(tree, 'per-charcount')[0].props['data-over'], undefined, '不再有超限样式状态')
+    assert.equal(buttonByText(tree, 'identitySave').props.disabled, false, '旧 maxChars=0 也不能禁存')
+    buttonByText(tree, 'identitySave').props.onClick()
+    await panel.harness.settle(5)
+    assert.equal(panel.calls.find((call) => call.action === 'identitySave').body.content, FULL)
+    assert.equal(collectText(nodesByClass(panel.render(), 'doc-preview')[0]).join(''), FULL)
   } finally {
-    await zero.restore()
-  }
-
-  const missing = await mountPanel('IdentityCard', {
-    payloads: { identity: identityFixture({ content: 'a', chars: 1, maxChars: undefined, injectionChars: 0 }) },
-  })
-  try {
-    let tree = missing.render()
-    let texts = collectText(tree)
-    assert.ok(hasText(texts, '1 / ? identityChars'), '缺 maxChars 不猜上限')
-    assert.equal(hasText(texts, 'undefined') || hasText(texts, 'NaN'), false)
-    clickAction(tree, 'identity-edit')
-    tree = missing.render()
-    typeInto(tree, '长于任何未声明上限的草稿')
-    tree = missing.render()
-    texts = collectText(tree)
-    assert.equal(hasText(texts, 'identityOverLimit'), false, '缺上限时不凭预览常量判超限')
-    assert.equal(nodesByClass(tree, 'per-charcount')[0].props['data-over'], 'false')
-    assert.ok(hasText(collectText(nodesByClass(tree, 'per-charcount')[0]), '/ ? identityChars'))
-    assert.equal(buttonByText(tree, 'identitySave').props.disabled, false, '缺上限仍可提交,由后端裁决')
-    assert.equal(hasText(texts, 'undefined') || hasText(texts, 'NaN'), false)
-  } finally {
-    await missing.restore()
-  }
-
-  const boundary = await mountPanel('IdentityCard', {
-    payloads: { identity: identityFixture({ content: 'a', chars: 1, maxChars: 5, injectionChars: 0 }) },
-  })
-  try {
-    let tree = boundary.render()
-    clickAction(tree, 'identity-edit')
-    tree = boundary.render()
-    typeInto(tree, 'abcde')
-    tree = boundary.render()
-    assert.equal(hasText(collectText(tree), 'identityOverLimit'), false)
-    assert.equal(buttonByText(tree, 'identitySave').props.disabled, false, '等于上限可保存')
-    typeInto(tree, 'abcdef')
-    tree = boundary.render()
-    assert.ok(hasText(collectText(tree), 'identityOverLimit(5)'))
-    assert.equal(buttonByText(tree, 'identitySave').props.disabled, true)
-    assert.equal(nodesByClass(tree, 'per-charcount')[0].props['data-over'], 'true')
-  } finally {
-    await boundary.restore()
+    await panel.restore()
   }
 })
 
@@ -1306,7 +1291,7 @@ test('身份卡:两次重读乱序返回只认最新一次,旧响应不回退内
   }
 })
 
-test('身份卡:英文界面字典完整(missing / truncated / 超限 / 计数),不出现中文', async () => {
+test('身份卡:英文界面字典完整(missing / 长文 / 计数),不出现中文', async () => {
   const full = await mountPanel('IdentityCard', {
     payloads: { identity: identityFixture({ content: 'I am Vector.\n', chars: 13, injectionChars: 8 }) }, t: enT,
   })
@@ -1326,11 +1311,13 @@ test('身份卡:英文界面字典完整(missing / truncated / 超限 / 计数),
     assert.equal(editor(tree).props['aria-label'], 'Identity card content')
     assert.ok(hasText(texts, 'Save changes'))
     assert.ok(hasText(texts, 'Discard changes'))
-    typeInto(tree, 'x'.repeat(2001))
+    typeInto(tree, 'x'.repeat(25_001))
     tree = full.render()
     texts = collectText(tree)
-    assert.equal(hasCJK(texts), false, '英文超限提示不得出现中文')
-    assert.ok(hasText(texts, 'Over the 2000-char limit; the backend will reject the save'))
+    assert.equal(hasCJK(texts), false, '英文长文编辑不得出现中文')
+    assert.ok(hasText(texts, '25001 chars'))
+    assert.equal(texts.some((text) => text.includes('limit') || text.includes('Saving is disabled')), false, '不再出现旧上限或截断告警')
+    assert.equal(nodeByAction(tree, 'identity-save').props.disabled, false, '长文仍可保存')
   } finally {
     await full.restore()
   }
@@ -1348,21 +1335,6 @@ test('身份卡:英文界面字典完整(missing / truncated / 超限 / 计数),
     await missing.restore()
   }
 
-  const truncated = await mountPanel('IdentityCard', {
-    payloads: { identity: identityFixture({ content: 'I am Vector.\n', chars: 13, truncated: true, injectionChars: 0 }) }, t: enT,
-  })
-  try {
-    let tree = truncated.render()
-    assert.equal(hasCJK(collectText(tree)), false, '英文截断告警不得出现中文')
-    assert.ok(hasText(collectText(tree), 'File too large; only the first part was loaded'))
-    clickAction(tree, 'identity-edit')
-    tree = truncated.render()
-    const texts = collectText(tree)
-    assert.equal(hasCJK(texts), false, '英文编辑态截断告警不得出现中文')
-    assert.ok(hasText(texts, 'Saving is disabled to avoid overwriting the rest of the file'))
-  } finally {
-    await truncated.restore()
-  }
 })
 
 // ══ SOUL SoulCard ═════════════════════════════════════════════════════════
@@ -1384,7 +1356,7 @@ test('SOUL:挂载即拉 soul;头部元信息、只读预览、两个开关与最
     assert.ok(meta !== undefined, '元信息容器保留旧 className 契约')
     const metaText = collectText(meta).join(' ')
     assert.ok(metaText.includes(SOUL_PATH), '元信息展示来源路径')
-    assert.ok(hasText(metaText, `${SOUL_CONTENT.length} / 2000 soulCharsUnit`), '字符/上限')
+    assert.ok(hasText(metaText, `${SOUL_CONTENT.length} soulCharsUnit`), '只显示实际字符数,不再有字数上限')
     assert.ok(hasText(metaText, 'soulTodayEdit 1/5'), '今日提议 used/budget')
     assert.ok(hasText(metaText, 'soulVersionCount 4'), '版本数')
     assert.ok(hasText(metaText, 'soulLastVersion'), '最后一版时间')
@@ -1559,8 +1531,8 @@ test('SOUL:页内编辑不弹覆盖层;脏态放弃先确认,确认后本地回�
     assert.equal(nodeByAction(tree, 'soul-reload').props.title, 'soulReloadBlocked')
     const count = nodesByClass(tree, 'mem-charcount')[0]
     assert.ok(count !== undefined)
-    assert.equal(count.props['data-over'], 'false')
-    assert.ok(hasText(collectText(count).join(' '), `${DRAFT.length} / 2000 soulCharsUnit`))
+    assert.equal('data-over' in count.props, false, '不再有超限样式状态')
+    assert.ok(hasText(collectText(count).join(' '), `${DRAFT.length} soulCharsUnit`))
 
     clickAction(tree, 'soul-undo')
     tree = panel.render()
@@ -1662,7 +1634,7 @@ test('SOUL:保存走页内 soulSave,成功后自动重读刷新历史/字数并 
     assert.ok(hasText(collectText(nodesByClass(tree, 'mem-soul-preview')[0]).join(''), NEXT))
     assert.ok(hasRoleText(tree, 'status', 'soulSaved'), '保存成功 role=status')
     let texts = collectText(tree)
-    assert.ok(hasText(texts, `${NEXT.length} / 2000 soulCharsUnit`), '字数更新为刚保存内容长度')
+    assert.ok(hasText(texts, `${NEXT.length} soulCharsUnit`), '字数更新为刚保存内容长度')
     assert.ok(hasText(texts, 'soulVersionCount 5'), '版本数随重读更新')
     assert.equal(nodesByClass(nodesByClass(tree, 'soul-history')[0], 'mem-soul-v').length, 3, '历史仍只展示最近 3 版')
     assert.equal(texts.includes('soulDirty'), false)
@@ -1849,89 +1821,47 @@ test('SOUL:空 SOUL 给写第一版引导,点「写第一版」打开页内编�
   }
 })
 
-test('SOUL:truncated 警告并禁存(直接触发保存入口也不发 soulSave);保存操作不回显为未保存', async () => {
+test('SOUL:超过旧上限的长文可整篇编辑保存并自动重读全文;旧截断/maxChars 字段不再警告或禁存', async () => {
+  let stored = SOUL_CONTENT
+  const NEXT = '灵'.repeat(25_000) + '\nSOUL 长文尾部'
   const panel = await mountPanel('SoulCard', {
     payloads: {
-      soul: soulFixture({ truncated: true, sourceChars: 250_000, chars: SOUL_CONTENT.length }),
-      soulSave: { ok: true },
+      // 旧服务端/缓存残留的 truncated/sourceChars/maxChars 必须完全被忽略。
+      soul: () => soulFixture({
+        content: stored, chars: stored.length, truncated: stored === SOUL_CONTENT, sourceChars: 250_000,
+        maxChars: 0,
+      }),
+      soulSave: (body) => { stored = body.content; return { ok: true, chars: stored.length } },
     },
   })
   try {
     let tree = panel.render()
     let texts = collectText(tree)
-    assert.ok(hasText(texts, 'soulTruncatedTitle'))
-    assert.ok(hasText(texts, 'soulTruncated(250000,' + SOUL_CONTENT.length + ')'),
-      '截断说明用真实全文/已载入长度,不误套 maxChars')
+    assert.equal(hasText(texts, 'soulTruncatedTitle'), false, '无截断警告')
+    assert.equal(hasText(texts, 'undefined') || hasText(texts, 'NaN'), false, '不显示 undefined/NaN')
+    assert.ok(hasText(texts, `${SOUL_CONTENT.length} soulCharsUnit`))
     clickAction(tree, 'soul-edit')
     tree = panel.render()
-    texts = collectText(tree)
-    assert.ok(hasText(texts, 'soulTruncatedTitle'), '编辑态仍可见截断警告')
-    assert.equal(buttonByText(tree, 'soulSave').props.disabled, true, '源文件截断禁存')
-    typeInto(tree, 'x')
+    typeInto(tree, NEXT)
     tree = panel.render()
-    assert.equal(buttonByText(tree, 'soulSave').props.disabled, true)
+    texts = collectText(tree)
+    assert.equal(hasText(texts, 'soulOverLimit'), false, '无超限警告')
+    assert.equal('data-over' in nodesByClass(tree, 'mem-charcount')[0].props, false, '不再标超限样式')
+    assert.ok(hasText(collectText(nodesByClass(tree, 'mem-charcount')[0]).join(' '), `${NEXT.length} soulCharsUnit`))
+    assert.equal(buttonByText(tree, 'soulSave').props.disabled, false, '超过旧上限仍可保存')
     buttonByText(tree, 'soulSave').props.onClick()
-    await panel.harness.settle(2)
-    assert.deepEqual(actionsOf(panel.calls), ['soul'], '绕过 disabled 直接触发也拒绝写回截断文件')
-    assert.equal(editor(tree).props.value, 'x')
+    await panel.harness.settle(5)
+    assert.equal(panel.calls.find((call) => call.action === 'soulSave').body.content, NEXT, '整篇草稿原样发给后端')
+    tree = panel.render()
+    const previewText = nodesByClass(tree, 'soul-preview-text')[0]
+    assert.ok(previewText !== undefined)
+    assert.equal(collectText(previewText).join(''), NEXT, '自动重读后预览展示全文')
+    assert.ok(hasRoleText(tree, 'status', 'soulSaved'))
+    texts = collectText(tree)
+    assert.ok(hasText(texts, `${NEXT.length} soulCharsUnit`))
+    assert.equal(hasText(texts, 'soulDirty'), false, '保存成功后不回显为未保存')
   } finally {
     await panel.restore()
-  }
-})
-
-test('SOUL:上限读 maxChars(恰好等于可存、超限禁存并警示);缺 maxChars 不猜上限不崩', async () => {
-  const panel = await mountPanel('SoulCard', {
-    payloads: { soul: soulFixture({ content: '12345', chars: 5, maxChars: 10 }), soulSave: { ok: true } },
-  })
-  try {
-    let tree = panel.render()
-    let texts = collectText(tree)
-    assert.ok(hasText(texts, '5 / 10 soulCharsUnit'))
-    clickAction(tree, 'soul-edit')
-    tree = panel.render()
-    typeInto(tree, '12345678901')
-    tree = panel.render()
-    texts = collectText(tree)
-    assert.ok(hasText(texts, 'soulOverLimit(10)'), '超限提示带服务端上限')
-    assert.equal(buttonByText(tree, 'soulSave').props.disabled, true, '超限禁存')
-    let count = nodesByClass(tree, 'mem-charcount')[0]
-    assert.equal(count.props['data-over'], 'true')
-    assert.ok(hasText(collectText(count).join(' '), '11 / 10 soulCharsUnit'))
-    buttonByText(tree, 'soulSave').props.onClick()
-    await panel.harness.settle(2)
-    assert.deepEqual(actionsOf(panel.calls), ['soul'], '超限时直接调用保存入口也不发请求')
-
-    typeInto(tree, '1234567890')
-    tree = panel.render()
-    texts = collectText(tree)
-    assert.equal(hasText(texts, 'soulOverLimit'), false, '恰好上限不提示超限')
-    assert.equal(buttonByText(tree, 'soulSave').props.disabled, false, '恰好等于上限可保存')
-    count = nodesByClass(tree, 'mem-charcount')[0]
-    assert.equal(count.props['data-over'], 'false')
-  } finally {
-    await panel.restore()
-  }
-
-  const missing = await mountPanel('SoulCard', {
-    payloads: { soul: soulFixture({ content: '12345', chars: 5, maxChars: undefined }) },
-  })
-  try {
-    let tree = missing.render()
-    let texts = collectText(tree)
-    assert.ok(hasText(texts, '5 / ? soulCharsUnit'), '缺上限显示 ? 不显示 undefined')
-    assert.equal(hasText(texts, 'undefined') || hasText(texts, 'NaN'), false)
-    clickAction(tree, 'soul-edit')
-    tree = missing.render()
-    typeInto(tree, 'x'.repeat(3000))
-    tree = missing.render()
-    texts = collectText(tree)
-    assert.equal(hasText(texts, 'soulOverLimit'), false, '未声明上限时不凭旧常量判超限')
-    assert.equal(nodesByClass(tree, 'mem-charcount')[0].props['data-over'], 'false')
-    assert.ok(hasText(collectText(nodesByClass(tree, 'mem-charcount')[0]).join(' '), '3000 / ? soulCharsUnit'))
-    assert.equal(buttonByText(tree, 'soulSave').props.disabled, false, '未声明上限时交给后端裁决')
-    assert.equal(hasText(texts, 'undefined') || hasText(texts, 'NaN'), false)
-  } finally {
-    await missing.restore()
   }
 })
 
@@ -2316,6 +2246,36 @@ test('SOUL:大改整篇提议先标大改,采纳要多一次确认才落笔(第�
   }
 })
 
+test('SOUL:超长提议跳过字符级高亮时仍按大改二次确认(等长整篇重写不能漏判)', async () => {
+  const current = '甲'.repeat(2001)
+  const proposal = {
+    id: 'm_long_rewrite', content: '乙'.repeat(2001), mode: 'replace',
+    reason: '等长整篇重写', chars: 2001, createdAt: '2026-10-20T00:00:00.000Z',
+  }
+  const panel = await mountPanel('SoulCard', {
+    payloads: {
+      soul: soulFixture({ content: current, chars: current.length, proposals: [proposal], history: [], lastVersion: null }),
+    },
+  })
+  try {
+    let tree = panel.render()
+    clickAction(tree, 'soul-proposal-adopt')
+    tree = panel.render()
+    const overlay = overlayOf(tree)
+    assert.ok(overlay !== undefined, '整篇提议先开对比层')
+    const texts = collectText(overlay)
+    assert.ok(hasText(texts, 'soulBigChange'), '超过 2000 字符且内容不同必须标大改')
+    assert.ok(hasText(texts, 'soulBigChangeConfirm'), '第一次确认只 arm,不直接采纳')
+    assert.deepEqual(actionsOf(panel.calls), ['soul'], '确认前不发采纳请求')
+    const classes = collectByProp(overlay, 'className').map((node) => String(node.props.className ?? ''))
+    assert.ok(classes.some((name) => name.includes('mem-diff-two')), '超长对比退化为并排全文')
+    assert.ok(collectText(overlay).join('').includes(current), '左侧原版全文保留')
+    assert.ok(collectText(overlay).join('').includes(proposal.content), '右侧新版全文保留')
+  } finally {
+    await panel.restore()
+  }
+})
+
 test('SOUL:整篇提议采纳失败(非冲突)保留对比层,错误在覆盖层内 role=alert 可见而非只闪现背后卡片', async () => {
   const proposal = { id: 'm_small_err', content: '示例人格\n- 先给结论!\n', mode: 'replace', reason: '加一个感叹号', chars: 12, createdAt: '2026-10-20T00:00:00.000Z' }
   const panel = await mountPanel('SoulCard', {
@@ -2348,7 +2308,7 @@ test('SOUL:英文界面词汇完整;逐行 diff / 字符级 diff 超限说明走
   const normal = await mountPanel('SoulCard', {
     payloads: {
       soul: soulFixture({
-        content: 'abcde', chars: 5, maxChars: 10, history: [], lastVersion: null,
+        content: 'abcde', chars: 5, history: [], lastVersion: null,
         dailyUsed: 0, dailyBudget: 5, injectionChars: 0,
       }),
     },
@@ -2361,16 +2321,18 @@ test('SOUL:英文界面词汇完整;逐行 diff / 字符级 diff 超限说明走
     assert.ok(hasText(texts, 'A character sheet, not memory'))
     clickAction(tree, 'soul-edit')
     tree = normal.render()
-    typeInto(tree, 'x'.repeat(11))
+    typeInto(tree, 'x'.repeat(25_001))
     tree = normal.render()
     texts = collectText(tree)
-    assert.equal(hasCJK(texts), false, '英文页内编辑/超限提示不得出现中文')
-    assert.ok(hasText(texts, 'Over the 10-char limit; trim it before saving'))
+    assert.equal(hasCJK(texts), false, '英文页内长文编辑不得出现中文')
+    assert.ok(hasText(texts, '25001 chars'))
+    assert.equal(texts.some((text) => text.includes('Over the') || text.includes('trim it before saving')), false, '旧上限提示已退场')
+    assert.equal(nodeByAction(tree, 'soul-save').props.disabled, false, '长文仍可保存')
   } finally {
     await normal.restore()
   }
 
-  const longText = Array.from({ length: 2001 }, (_, i) => 'line ' + i).join('\n')
+  const longText = Array.from({ length: 2001 }, (_, i) => i === 2000 ? 'line 2000 PREV-TAIL' : 'line ' + i).join('\n')
   const lineLong = await mountPanel('SoulCard', {
     payloads: {
       soul: soulFixture(),
@@ -2378,7 +2340,7 @@ test('SOUL:英文界面词汇完整;逐行 diff / 字符级 diff 超限说明走
         ok: true,
         entry: {
           id: 'soul_v4', ts: '2026-11-01T08:00:00.000Z', author: 'agent', reason: 'auto rewrite',
-          prevContent: longText, nextContent: longText + '\nmore',
+          prevContent: longText, nextContent: longText + '\nNEXT-TAIL',
         },
       },
     },
@@ -2398,6 +2360,10 @@ test('SOUL:英文界面词汇完整;逐行 diff / 字符级 diff 超限说明走
     assert.ok(hasText(mainText, 'Version too long'))
     assert.ok(hasText(mainText, '2001'), '超限提示带真实行数')
     assert.ok(hasText(mainText, '2000'), '超限提示带上限')
+    assert.ok(mainText.includes('PREV-TAIL'), '跳过逐行高亮后左侧完整旧版仍展示到尾部')
+    assert.ok(mainText.includes('NEXT-TAIL'), '右侧完整新版仍展示到尾部')
+    const twoClasses = collectByProp(main, 'className').map((node) => String(node.props.className ?? ''))
+    assert.ok(twoClasses.some((name) => name.includes('mem-diff-two')), '超长版本差异改为并排全文')
   } finally {
     await lineLong.restore()
   }

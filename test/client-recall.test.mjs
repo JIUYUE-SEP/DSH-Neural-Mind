@@ -131,7 +131,8 @@ const WORKSPACES = {
 
 const GATE = {
   enabled: true,
-  soloCos: 0.55,
+  kind: 'rerank',
+  threshold: 0.001,
 }
 
 const BUDGETS = { injectMaxItems: 6, injectMaxChars: 1600, excerptChars: 160 }
@@ -151,7 +152,7 @@ function recallResult(overrides = {}) {
       {
         id: 'mem_1',
         content: '部署脚本放在 scripts/deploy.ps1,用 -Env staging 参数',
-        kind: 'event',
+        kind: 'note',
         status: 'active',
         workspaceLabel: 'dsh-memory',
         eventTime: '2026-11-06T10:00:00.000Z',
@@ -166,7 +167,7 @@ function recallResult(overrides = {}) {
       {
         id: 'mem_2',
         content: '明天下午三点开评审会',
-        kind: 'pending',
+        kind: 'rule',
         status: 'active',
         workspaceLabel: 'dsh-memory',
         eventTime: '2026-11-05T09:00:00.000Z',
@@ -244,7 +245,7 @@ test('召回:运行成功渲染摘要条、闸门 chips、单路徽章与注入�
       ['gate', 'inject'],
     )
     assert.ok(nodeText(mgr.nodes('data-gate', 'inject')[0]).includes('rcRuleInject'), '阈值 chip 用注入线文案')
-    assert.ok(nodeText(mgr.nodes('data-gate', 'inject')[0]).includes('0.55'), '阈值取 gate.soloCos')
+    assert.ok(nodeText(mgr.nodes('data-gate', 'inject')[0]).includes('0.001'), '阈值取唯一重排分门槛 gate.threshold')
     // 命中列表:两条、排名顺序、正文摘要、单路徽章、score/relevance/cos
     assert.deepEqual(
       mgr.nodes('data-hit-id').map((node) => node.props['data-hit-id']),
@@ -275,7 +276,7 @@ test('召回:运行成功渲染摘要条、闸门 chips、单路徽章与注入�
 })
 
 test('召回:命中行的类型 / 状态走词典,不把内部枚举(kind/status)直接上屏', async () => {
-  // 命中行旧实现直接打印 host 枚举 `fact` / `active`;面板其它地方都用 memKind* / mem*。
+  // 命中行旧实现直接打印 host 枚举;现在与记忆列表共用 browse-detail 的 kindLabel / statusLabel。
   // 这里用 t 返回 key 的默认口径,断言唯一来源的映射真的被调用。
   const mgr = mountCard(RecallCard, {
     payloads: { workspaces: WORKSPACES, recallPreview: recallResult() },
@@ -284,36 +285,36 @@ test('召回:命中行的类型 / 状态走词典,不把内部枚举(kind/status
     await runExperiment(mgr)
     const firstHit = mgr.nodes('data-hit-id')[0]
     const texts = collectText(firstHit)
-    assert.ok(texts.includes('memKindEvent'), '类型显示「事件」的词典文案')
+    assert.ok(texts.includes('memKindNote'), '主题笔记显示对应词典文案')
     assert.ok(texts.includes('memActive'), '状态显示「活跃」的词典文案')
-    assert.equal(texts.includes('event'), false, '不得直接打印 kind 枚举')
+    assert.equal(texts.includes('note'), false, '不得直接打印 kind 枚举')
     assert.equal(texts.includes('active'), false, '不得直接打印 status 枚举')
   } finally {
     mgr.restore()
   }
 })
 
-test('召回:注入阈值 chip 的 cos 来自 gate.soloCos(不是写死的常量)', async () => {
+test('召回:重排分门槛 chip 的数值来自 gate.threshold(不是写死的常量)', async () => {
   // 反常量用例:换一个阈值,渲染必须跟着变——只断言"出现过某个数"是抓不到写死的。
   const mgr = mountCard(RecallCard, {
     props: { t: (key, params) => (params === undefined ? key : `${key}:${params.cos}`) },
     payloads: {
       workspaces: WORKSPACES,
-      recallPreview: recallResult({ gate: { enabled: true, soloCos: 0.62 } }),
+      recallPreview: recallResult({ gate: { enabled: true, kind: 'rerank', threshold: 0.62 } }),
     },
   })
   try {
     await runExperiment(mgr)
     const chip = nodeText(mgr.nodes('data-gate', 'inject')[0])
-    assert.ok(chip.includes('rcGateInject'), '注入线 chip 在')
-    assert.ok(chip.includes('0.62'), `阈值应取 payload 的 soloCos,实际文案 ${chip}`)
-    assert.equal(chip.includes('0.55'), false, '不得退回默认常量')
+    assert.ok(chip.includes('rcGateInject'), '重排分门槛 chip 在')
+    assert.ok(chip.includes('0.62'), `阈值应取 payload 的 threshold,实际文案 ${chip}`)
+    assert.equal(chip.includes('0.55'), false, '不得退回旧余弦默认常量')
   } finally {
     mgr.restore()
   }
 })
 
-test('召回:检索正常但没有命中 → 空态,而不是错误(向量路关闭/闸门关闭/冷启动也能展示)', async () => {
+test('召回:检索正常但没有命中 → 空态,而不是错误(向量路关闭/闸门关闭;旧 coldStart 字段不再展示)', async () => {
   const mgr = mountCard(RecallCard, {
     payloads: {
       workspaces: WORKSPACES,
@@ -336,9 +337,9 @@ test('召回:检索正常但没有命中 → 空态,而不是错误(向量路关
     assert.ok(!hasText(mgr, 'rcUnavailable'), '空结果不是检索不可用')
     assert.equal(alertsOf(mgr).length, 0, '空态不弹错误横幅')
     assert.ok(hasText(mgr, 'rcPreviewEmpty'), '没有可注入内容时预览给说明')
-    // 摘要条要如实交代"向量路关闭/冷启动";闸门关闭时只留开关 chip
+    // 摘要条要如实交代"向量路关闭";现行无冷启动收紧,旧响应字段也不渲染;闸门关闭时只留开关 chip
     assert.ok(nodeText(mgr.nodes('data-summary', 'lane')[0]).includes('rcVectorOff'))
-    assert.equal(mgr.nodes('data-summary', 'cold').length, 1, '冷启动时展示收紧提示')
+    assert.equal(mgr.nodes('data-summary', 'cold').length, 0, '冷启动收紧机制已撤掉,不再渲染旧提示')
     assert.deepEqual(mgr.nodes('data-gate').map((node) => node.props['data-gate']), ['gate'], '闸门关闭不再展示阈值')
   } finally {
     mgr.restore()
@@ -1283,10 +1284,10 @@ test('词典:召回/审计源码里的 t("key") 中英文都有,片段内 key �
   // 不允许无声覆盖共享 base 词(同名 key 会让一种语言"看起来有、其实是旧文案")
   assert.deepEqual(Object.keys(rcZh).filter((key) => key in baseZh), [], '与 base 重复的 key')
   // 控制台重构后:召回(上下文/过期提示/诊断/预算/隐私拦截)与审计(双视图/日期分组/
-  // 常见 kind 标签/运行日志)的文案都收在本片段;每语言 140 条(含本地重排降级标签)。
+  // 常见 kind 标签/运行日志)的文案都收在本片段;每语言 138 条(含本地重排降级标签;已删旧冷启动收紧 2 条)。
   // 按**实际条数**锁:新增文案要同时改这个数,删文案不会被"不少于 N 条"悄悄放过。
-  assert.equal(Object.keys(rcZh).length, 140, '召回/审计词条数量(zh)')
-  assert.equal(Object.keys(rcEn).length, 140, '召回/审计词条数量(en)')
+  assert.equal(Object.keys(rcZh).length, 138, '召回/审计词条数量(zh)')
+  assert.equal(Object.keys(rcEn).length, 138, '召回/审计词条数量(en)')
   // 单路口径与本次新增的关键文案必须在两种语言里都到位(删旧档时最容易漏掉一种)
   for (const key of [
     'rcGateInject', 'rcRuleInject', 'rcGateInjectHint',

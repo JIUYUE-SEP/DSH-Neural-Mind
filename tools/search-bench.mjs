@@ -4,7 +4,6 @@
  *  - search:  向量单路检索的 p50/p95(纯向量单路:向量路不可用即不召回,旧的 BM25 档已随裁决移除)
  *  - inject:  search + excerptFor(候选渲染预算)的 p50/p95
  *  - write:   corpus 索引写入成本(upsertMemory)
- *  - digest:  openingDigest 的同步全表扫描成本
  *  - 资源:    CPU / RSS
  *
  * 单次 wall-clock 不作为 CI 硬门禁;报告落 bench-results/,C 的启动门槛以多轮数据为准。
@@ -77,19 +76,7 @@ function corpusOf(size) {
   })
 }
 
-function digestCorpusOf(size) {
-  return Array.from({ length: size }, (_, i) => ({
-    ...base,
-    id: `d_${String(i).padStart(8, '0')}`,
-    content: `第 ${i} 条近期动态`,
-    temporal: 'state',
-    eventTime: now,
-    expiresAt: '2030-01-01T00:00:00.000Z',
-    importance: 5 + (i % 5),
-  }))
-}
-
-/** 只给不发检索的路径(write / openingDigest)用:它们不该被向量路可用性左右,所以刻意用不可用的 embedder。 */
+/** 只给不发检索的写入路径(write)用:它不该被向量路可用性左右,所以刻意用不可用的 embedder。 */
 const noEmbedder = { model: 'none', available: async () => false, embedQuery: async () => null, embedChunks: async () => undefined }
 const benchEmbedder = {
   model: 'bench-model',
@@ -144,19 +131,6 @@ function measureWrite(size) {
   return { ...s, msPerRecord: Number((s.p50 / size).toFixed(4)) }
 }
 
-function measureDigest(size) {
-  const records = digestCorpusOf(size)
-  const search = createSearch({ cfg, rankCfg, embedder: noEmbedder, logger: { info: () => {} } })
-  search.rebuild(records, [])
-  const times = []
-  for (let r = 0; r < rounds; r += 1) {
-    const t0 = performance.now()
-    search.openingDigest({ current: { workspaceId: '/bench/a', sessionId: 's-bench' }, nowMs: Date.now(), days: 7, limit: 3 })
-    times.push(performance.now() - t0)
-  }
-  return stats(times)
-}
-
 const cpu0 = process.cpuUsage()
 const results = []
 for (const size of sizes) {
@@ -168,7 +142,6 @@ for (const size of sizes) {
   results.push({ size, metric: 'search', lane: 'vector', ...(await measureSearch(search)) })
   results.push({ size, metric: 'inject', lane: 'vector', ...(await measureSearch(search, true)) })
   results.push({ size, metric: 'write', lane: 'corpus', ...measureWrite(size) })
-  results.push({ size, metric: 'openingDigest', lane: 'sync', ...measureDigest(size) })
 }
 const cpu = process.cpuUsage(cpu0)
 const report = {

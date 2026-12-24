@@ -7,10 +7,11 @@ import {
   fakeToolsService,
   turnEvents,
   testConfig,
+  waitFor,
 } from './helpers.mjs'
 
 /**
- * A10 退避重试回归:失败两次后,第二次退避是 5 分钟,不是 60 秒。
+ * A10 退避重试回归(现行纪要采集):失败两次后,第二次退避是 5 分钟,不是 60 秒。
  * 旧实现固定 60s 醒来一次,醒来时 pendingFor 为空就直接 return,
  * 不会按 nextRetryAt 再排定时器,于是条目永远停在 pending/retries=2。
  *
@@ -27,9 +28,10 @@ async function until(condition, label, tries = 500) {
   assert.fail(`等待超时:${label}`)
 }
 
-test('A10:连续失败后按 5 分钟退避继续重试,不依赖新回合', async (t) => {
+test('A10:纪要采集连续失败后按 5 分钟退避继续重试,不依赖新回合', async (t) => {
   const llm = {
     calls: 0,
+    listProviders: () => [{ id: 'fake', name: 'Fake' }],
     stream: () => {
       llm.calls += 1
       return (async function* () {
@@ -45,24 +47,28 @@ test('A10:连续失败后按 5 分钟退避继续重试,不依赖新回合', asy
     timer: {},
   }
   fake.ctx.get = (name) => services[name]
-  apply(fake.ctx, testConfig({
-    extractEnabled: true,
-    extractBatchTurns: 1,
-    extractIdleMinutes: 60,
-    outboxMaxRetries: 5,
-  }))
 
   try {
-    await until(() => fake.tools.has('memory_forget'), '插件 boot 完成')
+    await apply(fake.ctx, testConfig({
+      extractEnabled: true,
+      extractIdleMinutes: 60,
+      extractMaxInputChars: 256,
+      outboxMaxRetries: 5,
+      curation: { enabled: false },
+      llm: { extract: 'fake/model' },
+    }))
+    assert.ok(await waitFor(() => fake.tools.has('memory_forget'), { timeoutMs: 3000 }), '插件 boot 完成')
     // boot 里的文件探测/存储超时用真实定时器跑完,再接管时钟。
     await new Promise((resolve) => setTimeout(resolve, 50))
     t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
 
     const session = fakeSession('s-retry')
-    for (const e of turnEvents(1, 0, '触发一次提炼失败', '好。')) fake.emit('session/event', session, e)
+    for (const e of turnEvents(1, 0, '触发一次纪要采集失败。'.repeat(30), '好。')) {
+      fake.emit('session/event', session, e)
+    }
 
     await until(() => (fake.tables.outbox?.size ?? 0) > 0, 'outbox 登记')
-    await until(() => llm.calls === 1, '第一次提炼调用')
+    await until(() => llm.calls === 1, '第一次纪要采集调用')
     await until(() => {
       const row = [...fake.tables.outbox.entries()][0]?.[1]
       return row?.status === 'pending' && row.nextRetryAt !== undefined

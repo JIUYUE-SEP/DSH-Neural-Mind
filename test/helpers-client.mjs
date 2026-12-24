@@ -289,6 +289,9 @@ export function makeFetchRouter(payloads = {}, defaults = {}) {
     if (headers['content-type'] !== 'application/json') throw new Error('fetch 缺少 content-type: application/json')
     if (headers['x-neural-mind-client'] !== '1') throw new Error('fetch 缺少 x-neural-mind-client: 1(宿主同源校验会 403)')
     const body = JSON.parse(init?.body ?? '{}')
+    if (headers['x-neural-mind-action'] !== String(body.action ?? '')) {
+      throw new Error(`fetch 缺少或写错 x-neural-mind-action(应为 ${String(body.action ?? '')},长文保存会被请求体护栏拒绝)`)
+    }
     calls.push({ action: body.action, body, url, init })
     const source = payloads[body.action]
     const value = typeof source === 'function' ? source(body) : source

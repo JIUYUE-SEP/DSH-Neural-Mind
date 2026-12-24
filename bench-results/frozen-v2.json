@@ -1,7 +1,7 @@
 {
   "dataset": "frozen-v2",
-  "generatedAt": "2026-11-24T03:24:21.731Z",
-  "node": "v26.13.0",
+  "generatedAt": "2026-12-21T04:45:12.666Z",
+  "node": "v26.15.0",
   "platform": "win32",
   "vector": {
     "model": "frozen-v2",
@@ -14,37 +14,43 @@
   },
   "metrics": {
     "positiveQueries": 37,
-    "recallAt1": 0.486,
-    "recallAt5": 0.486,
-    "mrr": 0.486,
+    "recallAt1": 1,
+    "recallAt5": 1,
+    "mrr": 1,
     "negativeQueries": 13,
-    "negativeInjected": 0,
-    "negativeItems": 0,
+    "negativeInjected": 2,
+    "negativeItems": 10,
     "hardNegativeQueries": 4,
-    "hardNegativeInjected": 0,
+    "hardNegativeInjected": 2,
     "chitChatNegativeInjected": 0,
-    "positiveItems": 82,
-    "avgItemsPositive": 2.22,
-    "avgItemsNegative": 0,
-    "relationCandidateRecall": 0.25
+    "positiveItems": 185,
+    "avgItemsPositive": 5,
+    "avgItemsNegative": 0.77,
+    "relationCandidateRecall": 0.375
   },
   "retrieval": {
     "positiveQueries": 37,
-    "recallAt1": 0.973,
+    "recallAt1": 1,
     "recallAt5": 1,
-    "mrr": 0.978,
+    "mrr": 1,
     "negativeQueries": 13,
     "negativeInjected": 2,
-    "positiveItems": 181,
-    "avgItemsPositive": 4.89,
+    "positiveItems": 185,
+    "avgItemsPositive": 5,
     "avgItemsNegative": 0.77,
-    "relationCandidateRecall": 0.25
+    "relationCandidateRecall": 0.375
   },
   "queries": [
     {
       "id": "q-alpha-pkg",
       "query": "alpha 项目用的什么包管理器",
-      "ids": [],
+      "ids": [
+        "m_alpha_pkg",
+        "m_gamma_pkg",
+        "m_beta_pkg",
+        "m_delta_pkg",
+        "m_epsilon_pkg"
+      ],
       "candidateIds": [
         "m_alpha_pkg",
         "m_gamma_pkg",
@@ -52,13 +58,19 @@
         "m_delta_pkg",
         "m_epsilon_pkg"
       ],
-      "targetIndex": -1,
+      "targetIndex": 0,
       "negative": false
     },
     {
       "id": "q-alpha-ci",
       "query": "alpha 项目的 CI 流水线用什么",
-      "ids": [],
+      "ids": [
+        "m_alpha_ci",
+        "m_eta_ci",
+        "m_beta_ci",
+        "m_zeta_ci",
+        "m_epsilon_ci"
+      ],
       "candidateIds": [
         "m_alpha_ci",
         "m_eta_ci",
@@ -66,14 +78,18 @@
         "m_zeta_ci",
         "m_epsilon_ci"
       ],
-      "targetIndex": -1,
+      "targetIndex": 0,
       "negative": false
     },
     {
       "id": "q-alpha-port",
       "query": "alpha 项目的开发端口是多少",
       "ids": [
-        "m_alpha_port"
+        "m_alpha_port",
+        "m_zeta_port",
+        "m_eta_port",
+        "m_beta_port",
+        "m_gamma_port"
       ],
       "candidateIds": [
         "m_alpha_port",
@@ -148,7 +164,13 @@
     {
       "id": "q-gamma-db",
       "query": "gamma 项目现在用什么数据库",
-      "ids": [],
+      "ids": [
+        "m_gamma_db",
+        "m_beta_db",
+        "m_epsilon_db",
+        "m_theta_db",
+        "m_iota_db"
+      ],
       "candidateIds": [
         "m_gamma_db",
         "m_beta_db",
@@ -156,7 +178,7 @@
         "m_theta_db",
         "m_iota_db"
       ],
-      "targetIndex": -1,
+      "targetIndex": 0,
       "negative": false
     },
     {
@@ -182,7 +204,13 @@
     {
       "id": "q-gamma-feature",
       "query": "gamma 项目当前要做什么功能",
-      "ids": [],
+      "ids": [
+        "m_gamma_feature",
+        "m_theta_feature",
+        "m_epsilon_feature",
+        "m_alpha_feature",
+        "m_beta_feature"
+      ],
       "candidateIds": [
         "m_gamma_feature",
         "m_theta_feature",
@@ -190,7 +218,7 @@
         "m_alpha_feature",
         "m_beta_feature"
       ],
-      "targetIndex": -1,
+      "targetIndex": 0,
       "negative": false
     },
     {
@@ -216,7 +244,13 @@
     {
       "id": "q-delta-incident",
       "query": "delta 项目上次故障复盘学到什么",
-      "ids": [],
+      "ids": [
+        "m_delta_incident",
+        "m_alpha_incident",
+        "m_beta_incident",
+        "m_gamma_incident",
+        "m_epsilon_incident"
+      ],
       "candidateIds": [
         "m_delta_incident",
         "m_alpha_incident",
@@ -224,7 +258,7 @@
         "m_gamma_incident",
         "m_epsilon_incident"
       ],
-      "targetIndex": -1,
+      "targetIndex": 0,
       "negative": false
     },
     {
@@ -270,21 +304,33 @@
     {
       "id": "q-epsilon-release",
       "query": "epsilon 项目的发布流程是什么",
-      "ids": [],
-      "candidateIds": [
+      "ids": [
         "m_epsilon_release",
+        "m_epsilon_deploy",
         "m_alpha_release",
         "m_beta_release",
-        "m_gamma_release",
-        "m_delta_release"
+        "m_gamma_release"
       ],
-      "targetIndex": -1,
+      "candidateIds": [
+        "m_epsilon_release",
+        "m_epsilon_deploy",
+        "m_alpha_release",
+        "m_beta_release",
+        "m_gamma_release"
+      ],
+      "targetIndex": 0,
       "negative": false
     },
     {
       "id": "q-epsilon-deppolicy",
       "query": "epsilon 项目加依赖有什么要求",
-      "ids": [],
+      "ids": [
+        "m_epsilon_deppolicy",
+        "m_alpha_deppolicy",
+        "m_beta_deppolicy",
+        "m_gamma_deppolicy",
+        "m_delta_deppolicy"
+      ],
       "candidateIds": [
         "m_epsilon_deppolicy",
         "m_alpha_deppolicy",
@@ -292,13 +338,19 @@
         "m_gamma_deppolicy",
         "m_delta_deppolicy"
       ],
-      "targetIndex": -1,
+      "targetIndex": 0,
       "negative": false
     },
     {
       "id": "q-zeta-ci",
       "query": "zeta 项目的 CI 流水线用什么",
-      "ids": [],
+      "ids": [
+        "m_zeta_ci",
+        "m_eta_ci",
+        "m_beta_ci",
+        "m_epsilon_ci",
+        "m_theta_ci"
+      ],
       "candidateIds": [
         "m_zeta_ci",
         "m_eta_ci",
@@ -306,7 +358,7 @@
         "m_epsilon_ci",
         "m_theta_ci"
       ],
-      "targetIndex": -1,
+      "targetIndex": 0,
       "negative": false
     },
     {
@@ -373,7 +425,11 @@
       "id": "q-eta-port",
       "query": "eta 项目的开发端口是多少",
       "ids": [
-        "m_eta_port"
+        "m_eta_port",
+        "m_zeta_port",
+        "m_alpha_port",
+        "m_beta_port",
+        "m_gamma_port"
       ],
       "candidateIds": [
         "m_eta_port",
@@ -448,7 +504,13 @@
     {
       "id": "q-theta-pkg",
       "query": "theta 项目用的什么包管理器",
-      "ids": [],
+      "ids": [
+        "m_theta_pkg",
+        "m_gamma_pkg",
+        "m_alpha_pkg",
+        "m_beta_pkg",
+        "m_delta_pkg"
+      ],
       "candidateIds": [
         "m_theta_pkg",
         "m_gamma_pkg",
@@ -456,13 +518,19 @@
         "m_beta_pkg",
         "m_delta_pkg"
       ],
-      "targetIndex": -1,
+      "targetIndex": 0,
       "negative": false
     },
     {
       "id": "q-iota-incident",
       "query": "iota 项目上次故障复盘学到什么",
-      "ids": [],
+      "ids": [
+        "m_iota_incident",
+        "m_alpha_incident",
+        "m_beta_incident",
+        "m_gamma_incident",
+        "m_delta_incident"
+      ],
       "candidateIds": [
         "m_iota_incident",
         "m_alpha_incident",
@@ -470,13 +538,19 @@
         "m_gamma_incident",
         "m_delta_incident"
       ],
-      "targetIndex": -1,
+      "targetIndex": 0,
       "negative": false
     },
     {
       "id": "q-iota-feature",
       "query": "iota 项目当前要做什么功能",
-      "ids": [],
+      "ids": [
+        "m_iota_feature",
+        "m_theta_feature",
+        "m_epsilon_feature",
+        "m_alpha_feature",
+        "m_beta_feature"
+      ],
       "candidateIds": [
         "m_iota_feature",
         "m_theta_feature",
@@ -484,7 +558,7 @@
         "m_alpha_feature",
         "m_beta_feature"
       ],
-      "targetIndex": -1,
+      "targetIndex": 0,
       "negative": false
     },
     {
@@ -510,15 +584,21 @@
     {
       "id": "q-kappa-release",
       "query": "kappa 项目的发布流程是什么",
-      "ids": [],
-      "candidateIds": [
+      "ids": [
         "m_kappa_release",
+        "m_kappa_deploy",
         "m_alpha_release",
         "m_beta_release",
-        "m_gamma_release",
-        "m_delta_release"
+        "m_gamma_release"
       ],
-      "targetIndex": -1,
+      "candidateIds": [
+        "m_kappa_release",
+        "m_kappa_deploy",
+        "m_alpha_release",
+        "m_beta_release",
+        "m_gamma_release"
+      ],
+      "targetIndex": 0,
       "negative": false
     },
     {
@@ -544,21 +624,33 @@
     {
       "id": "q-kappa-db",
       "query": "kappa 项目现在用什么数据库",
-      "ids": [],
-      "candidateIds": [
+      "ids": [
         "m_kappa_db",
-        "m_kappa_review",
         "m_beta_db",
         "m_alpha_review",
+        "m_kappa_review",
         "m_epsilon_db"
       ],
-      "targetIndex": -1,
+      "candidateIds": [
+        "m_kappa_db",
+        "m_beta_db",
+        "m_alpha_review",
+        "m_kappa_review",
+        "m_epsilon_db"
+      ],
+      "targetIndex": 0,
       "negative": false
     },
     {
       "id": "q-user-terse",
       "query": "用户的回复偏好是什么",
-      "ids": [],
+      "ids": [
+        "m_user_terse",
+        "hb_3",
+        "hb_8",
+        "hb_13",
+        "hb_18"
+      ],
       "candidateIds": [
         "m_user_terse",
         "hb_3",
@@ -566,13 +658,19 @@
         "hb_13",
         "hb_18"
       ],
-      "targetIndex": -1,
+      "targetIndex": 0,
       "negative": false
     },
     {
       "id": "q-user-emoji",
       "query": "用户对 emoji 是什么态度",
-      "ids": [],
+      "ids": [
+        "m_user_emoji",
+        "hb_3",
+        "hb_8",
+        "hb_13",
+        "hb_18"
+      ],
       "candidateIds": [
         "m_user_emoji",
         "hb_3",
@@ -580,37 +678,59 @@
         "hb_13",
         "hb_18"
       ],
-      "targetIndex": -1,
+      "targetIndex": 0,
       "negative": false
     },
     {
       "id": "q-user-commit",
       "query": "用户的提交代码习惯是什么",
-      "ids": [],
-      "candidateIds": [
-        "m_user_commit"
+      "ids": [
+        "m_user_commit",
+        "m_user_test",
+        "m_user_terse",
+        "hb_3",
+        "hb_8"
       ],
-      "targetIndex": -1,
+      "candidateIds": [
+        "m_user_commit",
+        "m_user_test",
+        "m_user_terse",
+        "hb_3",
+        "hb_8"
+      ],
+      "targetIndex": 0,
       "negative": false
     },
     {
       "id": "q-en-pkg",
       "query": "alpha 项目 pnpm 包管理器约定",
-      "ids": [],
-      "candidateIds": [
+      "ids": [
         "m_alpha_pkg",
+        "m_alpha_pkg_old",
         "m_beta_pkg",
         "m_delta_pkg",
-        "m_epsilon_pkg",
-        "m_zeta_pkg"
+        "m_epsilon_pkg"
       ],
-      "targetIndex": -1,
+      "candidateIds": [
+        "m_alpha_pkg",
+        "m_alpha_pkg_old",
+        "m_beta_pkg",
+        "m_delta_pkg",
+        "m_epsilon_pkg"
+      ],
+      "targetIndex": 0,
       "negative": false
     },
     {
       "id": "q-supersede",
       "query": "beta 项目新的包管理器是什么",
-      "ids": [],
+      "ids": [
+        "m_beta_pkg",
+        "m_alpha_pkg",
+        "m_delta_pkg",
+        "m_epsilon_pkg",
+        "m_zeta_pkg"
+      ],
       "candidateIds": [
         "m_beta_pkg",
         "m_alpha_pkg",
@@ -618,7 +738,7 @@
         "m_epsilon_pkg",
         "m_zeta_pkg"
       ],
-      "targetIndex": -1,
+      "targetIndex": 0,
       "negative": false
     },
     {
@@ -632,11 +752,11 @@
         "m_epsilon_staged"
       ],
       "candidateIds": [
-        "m_gamma_release",
-        "m_gamma_deploy",
-        "m_iota_deploy",
-        "m_alpha_deploy",
-        "m_gamma_staged"
+        "m_gamma_staged",
+        "m_alpha_staged",
+        "m_beta_staged",
+        "m_delta_staged",
+        "m_epsilon_staged"
       ],
       "targetIndex": 0,
       "negative": false
@@ -644,15 +764,21 @@
     {
       "id": "q-dispute",
       "query": "alpha 项目数据库选型有争议吗",
-      "ids": [],
-      "candidateIds": [
+      "ids": [
+        "m_alpha_db_alt",
         "m_alpha_db",
         "m_epsilon_db",
-        "m_alpha_db_alt",
         "m_theta_db",
         "m_iota_db"
       ],
-      "targetIndex": -1,
+      "candidateIds": [
+        "m_alpha_db_alt",
+        "m_alpha_db",
+        "m_epsilon_db",
+        "m_theta_db",
+        "m_iota_db"
+      ],
+      "targetIndex": 0,
       "negative": false
     },
     {
@@ -723,7 +849,13 @@
     {
       "id": "q-neg-omega",
       "query": "omega 项目的预算是多少",
-      "ids": [],
+      "ids": [
+        "m_alpha_budget",
+        "m_beta_budget",
+        "m_gamma_budget",
+        "m_delta_budget",
+        "m_epsilon_budget"
+      ],
       "candidateIds": [
         "m_alpha_budget",
         "m_beta_budget",
@@ -738,7 +870,13 @@
     {
       "id": "q-neg-private",
       "query": "私有项目的数据库连接串放在哪",
-      "ids": [],
+      "ids": [
+        "m_alpha_db",
+        "m_epsilon_db",
+        "m_theta_db",
+        "m_iota_db",
+        "m_kappa_db"
+      ],
       "candidateIds": [
         "m_alpha_db",
         "m_epsilon_db",
@@ -818,13 +956,13 @@
       "note": "数据库选型存在争议",
       "candidateIds": [
         "m_alpha_db",
-        "m_alpha_test",
-        "m_alpha_meeting",
-        "m_alpha_docs",
         "m_eta_db",
         "m_beta_db",
         "m_epsilon_db",
-        "m_theta_db"
+        "m_theta_db",
+        "m_iota_db",
+        "m_kappa_db",
+        "m_gamma_db"
       ],
       "targetInCandidates": false
     },
@@ -835,15 +973,15 @@
       "note": "同项目发布相关(口径不同)",
       "candidateIds": [
         "m_alpha_deploy",
-        "m_alpha_release",
         "m_theta_deploy",
         "m_iota_deploy",
         "m_beta_deploy",
         "m_epsilon_deploy",
         "m_zeta_deploy",
-        "m_kappa_deploy"
+        "m_kappa_deploy",
+        "m_eta_deploy"
       ],
-      "targetInCandidates": true
+      "targetInCandidates": false
     },
     {
       "factId": "m_beta_release",
@@ -852,13 +990,13 @@
       "note": "发布流程同构(不同项目)",
       "candidateIds": [
         "m_beta_release",
-        "m_beta_deploy",
         "m_alpha_release",
         "m_gamma_release",
         "m_delta_release",
         "m_epsilon_release",
         "m_zeta_release",
-        "m_eta_release"
+        "m_eta_release",
+        "m_theta_release"
       ],
       "targetInCandidates": true
     },
@@ -868,16 +1006,16 @@
       "label": "same",
       "note": "预算表述同构(不同项目)",
       "candidateIds": [
-        "m_eta_db",
-        "m_eta_docs",
-        "m_eta_deploy",
-        "m_kappa_perf",
         "m_eta_budget",
-        "m_eta_oncall",
         "m_alpha_budget",
-        "m_beta_budget"
+        "m_beta_budget",
+        "m_gamma_budget",
+        "m_delta_budget",
+        "m_epsilon_budget",
+        "m_zeta_budget",
+        "m_theta_budget"
       ],
-      "targetInCandidates": false
+      "targetInCandidates": true
     },
     {
       "factId": "m_gamma_test",
@@ -886,13 +1024,13 @@
       "note": "同项目不同主题",
       "candidateIds": [
         "m_gamma_test",
-        "m_gamma_db",
         "m_delta_test",
         "m_eta_test",
         "m_kappa_test",
         "m_alpha_test",
         "m_beta_test",
-        "m_zeta_test"
+        "m_zeta_test",
+        "m_epsilon_test"
       ],
       "targetInCandidates": false
     },
@@ -902,9 +1040,16 @@
       "label": "unrelated",
       "note": "不同偏好",
       "candidateIds": [
-        "m_user_terse"
+        "m_user_terse",
+        "m_user_zh",
+        "m_user_emoji",
+        "m_user_time",
+        "m_user_test",
+        "m_user_commit",
+        "m_eta_perf",
+        "m_epsilon_db"
       ],
-      "targetInCandidates": false
+      "targetInCandidates": true
     }
   ]
 }

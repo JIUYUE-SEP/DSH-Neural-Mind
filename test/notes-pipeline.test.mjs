@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { testConfig, lexicalVector, fakeSession, turnEvents, waitFor } from './helpers.mjs'
+import { createTestSearch as createSearch, testConfig, lexicalVector, fakeSession, turnEvents, waitFor } from './helpers.mjs'
 import { bootPlugin } from './pipeline-helpers.mjs'
 import { openStore } from '../lib/store.js'
 import { createOutbox } from '../lib/outbox.js'
 import { createNoteCapture } from '../lib/notes-capture.js'
 import { createNoteCurator } from '../lib/notes-curate.js'
 import { renderNoteHit } from '../lib/notes-render.js'
-import { createSearch } from '../lib/search.js'
 import { createMemoryOps } from '../lib/ops.js'
 import { stageRuleCandidates } from '../lib/curate-rule.js'
 
@@ -47,7 +46,7 @@ function ctxOf(llm) {
 
 test('纪要采集:空闲/触发后写 capture,空内容不写;模型非法输出不生成纪要', async () => {
   const store = await openStore({ get: () => undefined }, logger)
-  const cfg = testConfig({ llm: { extract: 'fake/model', overview: 'fake/model' }, memoryPipeline: 'notes' })
+  const cfg = testConfig({ llm: { extract: 'fake/model', overview: 'fake/model' } })
   const outbox = createOutbox({ store, cfg, audit, logger })
   await store.hotbuffer.put('hb_1', { id: 'hb_1', sessionId: 's1', turn: 1, startSeq: 1, endSeq: 2, content: '用户: 我们房贷预批是35万，银行经理叫张明。', digested: false })
   const hotbuffer = {
@@ -86,7 +85,7 @@ test('纪要采集:空闲/触发后写 capture,空内容不写;模型非法输�
 
 test('整理层:新纪要新建主题笔记,后续更新同一篇为完整新版并保留历史', async () => {
   const store = await openStore({ get: () => undefined }, logger)
-  const cfg = testConfig({ llm: { extract: 'fake/model', overview: 'fake/model' }, memoryPipeline: 'notes' })
+  const cfg = testConfig({ llm: { extract: 'fake/model', overview: 'fake/model' } })
   const ws = 'A:/demo'
   const base = { workspaceId: ws, workspaceLabel: 'demo', sessionId: 's1', turnStart: 1, turnEnd: 2, startSeq: 1, endSeq: 2, status: 'pending', attempts: 0, createdAt: '2026-12-19T01:00:00.000Z', updatedAt: '2026-12-19T01:00:00.000Z' }
   let reply = null
@@ -156,7 +155,7 @@ test('整理层:新纪要新建主题笔记,后续更新同一篇为完整新版
 
 test('整理层:非法来源/隐私工作区写全局被拒,不落笔记且保留纪要待重试', async () => {
   const store = await openStore({ get: () => undefined }, logger)
-  const cfg = testConfig({ llm: { extract: 'fake/model', overview: 'fake/model' }, privateWorkspaces: ['A:/secret'], memoryPipeline: 'notes' })
+  const cfg = testConfig({ llm: { extract: 'fake/model', overview: 'fake/model' }, privateWorkspaces: ['A:/secret'] })
   const ws = 'A:/secret'
   const cap = { id: 'c_1', workspaceId: ws, workspaceLabel: 'secret', sessionId: 's1', partIndex: 0, turnStart: 1, turnEnd: 2, startSeq: 1, endSeq: 2, content: '用户的个人偏好', status: 'pending', attempts: 0, createdAt: '2026-12-19T01:00:00.000Z', updatedAt: '2026-12-19T01:00:00.000Z' }
   await store.captures.put('c_1', cap)
@@ -173,6 +172,149 @@ test('整理层:非法来源/隐私工作区写全局被拒,不落笔记且保�
     assert.equal(after.status, 'pending')
     assert.equal(after.attempts, 1)
     assert.match(after.error, /隐私/)
+  } finally {
+    curator.dispose()
+    await store.close()
+  }
+})
+
+test('整理退避:模型配置类错误不涨重试、不进 dead,修好后照常落笔记', async () => {
+  const store = await openStore({ get: () => undefined }, logger)
+  const cfg = testConfig({ llm: { extract: 'fake/model', overview: 'fake/model' } })
+  const ws = 'A:/demo'
+  await store.captures.put('c_cfg', {
+    id: 'c_cfg', workspaceId: ws, workspaceLabel: 'demo', sessionId: 's1', partIndex: 0, turnStart: 1, turnEnd: 2, startSeq: 1, endSeq: 2,
+    content: '用户: 项目统一用 pnpm 管理依赖。', status: 'pending', attempts: 0,
+    createdAt: '2026-12-19T01:00:00.000Z', updatedAt: '2026-12-19T01:00:00.000Z',
+  })
+  let mode = 'config'
+  const calls = []
+  const llm = {
+    calls,
+    listProviders: () => [{ id: 'fake' }],
+    stream: (options) => {
+      calls.push(options)
+      return (async function* () {
+        if (mode === 'config') {
+          yield { type: 'finish', reason: { kind: 'error', failure: { code: 'UNKNOWN_MODEL', message: '模型不存在' } } }
+          return
+        }
+        yield {
+          type: 'text-delta', index: 0,
+          text: JSON.stringify({
+            notes: [{
+              scope: 'workspace', title: '依赖管理', scopeNote: '只记这个项目的包管理器',
+              blocks: [{ id: 'b1', role: 'summary', text: '项目统一使用 pnpm。' }],
+              sourceCaptureIds: ['c_cfg'],
+            }],
+            archiveNoteIds: [],
+          }),
+        }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      })()
+    },
+  }
+  const curator = createNoteCurator({ ctx: ctxOf(llm), store, cfg, embedder: fakeEmbedder(), search: null, audit, logger })
+  const makeDue = () => store.captures.update('c_cfg', (c) => ({ ...c, nextRetryAt: '2000-01-01T00:00:00.000Z' }))
+  try {
+    for (let i = 0; i < 4; i += 1) {
+      await makeDue()
+      const result = await curator.runNow()
+      assert.equal(result.ok, false)
+      assert.equal(result.status, 'model-unavailable')
+      const cap = store.captures.get('c_cfg')
+      assert.equal(cap.status, 'pending', `第 ${i + 1} 次配置错误后仍保留待整理`)
+      assert.equal(cap.attempts, 0, '配置类错误不涨普通重试')
+    }
+    mode = 'ok'
+    await makeDue()
+    const result = await curator.runNow()
+    assert.equal(result.ok, true)
+    assert.equal(store.captures.get('c_cfg').status, 'done')
+    assert.equal(store.notes.size, 1)
+  } finally {
+    curator.dispose()
+    await store.close()
+  }
+})
+
+test('整理退避:模型临时失败持续退避不转 dead,服务恢复后补成笔记', async () => {
+  const store = await openStore({ get: () => undefined }, logger)
+  const cfg = testConfig({ llm: { extract: 'fake/model', overview: 'fake/model' } })
+  const ws = 'A:/demo'
+  await store.captures.put('c_tmp', {
+    id: 'c_tmp', workspaceId: ws, workspaceLabel: 'demo', sessionId: 's1', partIndex: 0, turnStart: 1, turnEnd: 2, startSeq: 1, endSeq: 2,
+    content: '用户: 项目统一用 pnpm 管理依赖。', status: 'pending', attempts: 0,
+    createdAt: '2026-12-19T01:00:00.000Z', updatedAt: '2026-12-19T01:00:00.000Z',
+  })
+  let healed = false
+  const llm = {
+    listProviders: () => [{ id: 'fake' }],
+    stream: () => (async function* () {
+      if (!healed) {
+        yield { type: 'finish', reason: { kind: 'error', failure: { code: 'UPSTREAM_UNAVAILABLE', message: '服务暂时不可用' } } }
+        return
+      }
+      yield {
+        type: 'text-delta', index: 0,
+        text: JSON.stringify({
+          notes: [{
+            scope: 'workspace', title: '依赖管理', scopeNote: '只记这个项目的包管理器',
+            blocks: [{ id: 'b1', role: 'summary', text: '项目统一使用 pnpm。' }],
+            sourceCaptureIds: ['c_tmp'],
+          }],
+          archiveNoteIds: [],
+        }),
+      }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    })(),
+  }
+  const curator = createNoteCurator({ ctx: ctxOf(llm), store, cfg, embedder: fakeEmbedder(), search: null, audit, logger })
+  const makeDue = () => store.captures.update('c_tmp', (c) => ({ ...c, nextRetryAt: '2000-01-01T00:00:00.000Z' }))
+  try {
+    for (let i = 1; i <= 5; i += 1) {
+      await makeDue()
+      const result = await curator.runNow()
+      assert.equal(result.ok, false)
+      assert.equal(result.status, 'failed')
+      const cap = store.captures.get('c_tmp')
+      assert.equal(cap.status, 'pending', `第 ${i} 次临时失败不应转 dead`)
+      assert.equal(cap.attempts, i)
+      const backoffMs = Date.parse(cap.nextRetryAt) - Date.now()
+      assert.ok(backoffMs > 30_000, `仍会退避后再试(实际 ${backoffMs}ms)`)
+      if (i >= 4) assert.ok(backoffMs > 3_000_000, `连续失败退避应拉长到约 1 小时(实际 ${backoffMs}ms)`)
+    }
+    healed = true
+    await makeDue()
+    const result = await curator.runNow()
+    assert.equal(result.ok, true)
+    assert.equal(store.captures.get('c_tmp').status, 'done')
+    assert.equal(store.notes.size, 1)
+  } finally {
+    curator.dispose()
+    await store.close()
+  }
+})
+
+test('整理退避:模型非法输出仍有限重试后转 dead,不会永久反复调用', async () => {
+  const store = await openStore({ get: () => undefined }, logger)
+  const cfg = testConfig({ llm: { extract: 'fake/model', overview: 'fake/model' } })
+  await store.captures.put('c_bad', {
+    id: 'c_bad', workspaceId: 'A:/demo', workspaceLabel: 'demo', sessionId: 's1', partIndex: 0, turnStart: 1, turnEnd: 2, startSeq: 1, endSeq: 2,
+    content: '用户: 项目统一用 pnpm 管理依赖。', status: 'pending', attempts: 0,
+    createdAt: '2026-12-19T01:00:00.000Z', updatedAt: '2026-12-19T01:00:00.000Z',
+  })
+  const curator = createNoteCurator({ ctx: ctxOf(responderLlm(() => '不是 JSON')), store, cfg, embedder: fakeEmbedder(), search: null, audit, logger })
+  const makeDue = () => store.captures.update('c_bad', (c) => ({ ...c, nextRetryAt: '2000-01-01T00:00:00.000Z' }))
+  try {
+    for (let i = 1; i <= 3; i += 1) {
+      await makeDue()
+      const result = await curator.runNow()
+      assert.equal(result.ok, false)
+      assert.equal(result.status, 'failed')
+      assert.equal(store.captures.get('c_bad').attempts, i)
+    }
+    assert.equal(store.captures.get('c_bad').status, 'dead', '非法计划三次后转 dead')
   } finally {
     curator.dispose()
     await store.close()
@@ -197,7 +339,7 @@ test('默认 notes 管线接线:回合→会话纪要→自动整理成主题笔
   })
   const booted = bootPlugin({
     services: { llm, timer: {} },
-    config: { memoryPipeline: 'notes', llm: { extract: 'fake/model', overview: 'fake/model' }, extractBatchTurns: 1, extractMaxInputChars: 256, curation: { enabled: true } },
+    config: { llm: { extract: 'fake/model', overview: 'fake/model' }, extractBatchTurns: 1, extractMaxInputChars: 256, curation: { enabled: true } },
   })
   try {
     const session = fakeSession('s-notes-e2e', { cwd: '/notes-demo' })
@@ -215,7 +357,7 @@ test('默认 notes 管线接线:回合→会话纪要→自动整理成主题笔
 
 test('主题笔记检索:按块命中并归并到父笔记;版本戳不匹配的旧向量不召回', async () => {
   const store = await openStore({ get: () => undefined }, logger)
-  const cfg = testConfig({ memoryPipeline: 'notes', llm: { extract: 'fake/model', overview: 'fake/model' } })
+  const cfg = testConfig({ llm: { extract: 'fake/model', overview: 'fake/model' } })
   const embedder = fakeEmbedder()
   const search = createSearch({ cfg, rankCfg: { ...cfg.decay, ...cfg.scoring }, embedder, logger })
   const ws = 'A:/demo'
@@ -257,7 +399,7 @@ test('主题笔记检索:按块命中并归并到父笔记;版本戳不匹配的
 
 test('硬遗忘主题笔记:先下架受影响笔记并清空来源纪要,不牵连无来源关系的其他笔记', async () => {
   const store = await openStore({ get: () => undefined }, logger)
-  const cfg = testConfig({ memoryPipeline: 'notes', privateWorkspaces: [], disabledWorkspaces: [] })
+  const cfg = testConfig({ privateWorkspaces: [], disabledWorkspaces: [] })
   const baseCapture = { workspaceId: 'A:/demo', workspaceLabel: 'demo', sessionId: 's1', turnStart: 1, turnEnd: 2, startSeq: 1, endSeq: 2, status: 'pending', attempts: 0, createdAt: '2026-12-19T01:00:00.000Z', updatedAt: '2026-12-19T01:00:00.000Z' }
   await store.captures.put('c_1', { ...baseCapture, id: 'c_1', partIndex: 0, content: '来源一秘密' })
   await store.captures.put('c_2', { ...baseCapture, id: 'c_2', partIndex: 1, turnStart: 3, turnEnd: 4, startSeq: 3, endSeq: 4, content: '来源二普通事实' })
@@ -290,7 +432,7 @@ test('硬遗忘主题笔记:先下架受影响笔记并清空来源纪要,不牵
 test('全局笔记:非隐私工作区整理生成;其他/隐私工作区可检索,停用工作区不可见', async () => {
   const store = await openStore({ get: () => undefined }, logger)
   const cfg = testConfig({
-    memoryPipeline: 'notes', privateWorkspaces: ['A:/priv'], disabledWorkspaces: ['A:/off'],
+    privateWorkspaces: ['A:/priv'], disabledWorkspaces: ['A:/off'],
     llm: { extract: 'fake/model', overview: 'fake/model' },
   })
   await store.captures.put('c_1', {
@@ -328,7 +470,7 @@ test('全局笔记:非隐私工作区整理生成;其他/隐私工作区可检�
 
 test('缺向量补嵌:只按当前 revision 回写;旧 revision 迟到的向量不得覆盖新正文', async () => {
   const store = await openStore({ get: () => undefined }, logger)
-  const cfg = testConfig({ memoryPipeline: 'notes', llm: { extract: 'fake/model', overview: 'fake/model' } })
+  const cfg = testConfig({ llm: { extract: 'fake/model', overview: 'fake/model' } })
   const embedder = fakeEmbedder()
   const baseNote = {
     id: 'n_1', kind: 'note', scope: 'workspace', scopeId: 'A:/demo', workspaceId: 'A:/demo', workspaceLabel: 'demo',
@@ -367,7 +509,7 @@ test('缺向量补嵌:只按当前 revision 回写;旧 revision 迟到的向量�
 
 test('行为律法候选:新流程的 ruleHints 从会话纪要汇总,重复出现两次才进入暂存', async () => {
   const store = await openStore({ get: () => undefined }, logger)
-  const cfg = testConfig({ memoryPipeline: 'notes', disabledWorkspaces: [] })
+  const cfg = testConfig({ disabledWorkspaces: [] })
   const base = { workspaceId: 'A:/demo', workspaceLabel: 'demo', sessionId: 's1', turnStart: 1, turnEnd: 2, startSeq: 1, endSeq: 2, status: 'pending', attempts: 0, createdAt: '2026-12-19T01:00:00.000Z', updatedAt: '2026-12-19T01:00:00.000Z' }
   await store.captures.put('c_1', { ...base, id: 'c_1', partIndex: 0, content: '用户说回答先给结论再展开。', ruleHints: ['回答先给结论再展开'] })
   let result = await stageRuleCandidates({ store, cfg, audit, logger, nowMs: Date.now() })
@@ -384,7 +526,7 @@ test('行为律法候选:新流程的 ruleHints 从会话纪要汇总,重复出�
 
 test('遗忘与在飞整理竞态:模型调用期间硬遗忘来源纪要,返回的旧计划不得写成 active 笔记', async () => {
   const store = await openStore({ get: () => undefined }, logger)
-  const cfg = testConfig({ memoryPipeline: 'notes', llm: { extract: 'fake/model', overview: 'fake/model' } })
+  const cfg = testConfig({ llm: { extract: 'fake/model', overview: 'fake/model' } })
   await store.captures.put('c_1', {
     id: 'c_1', workspaceId: 'A:/demo', workspaceLabel: 'demo', sessionId: 's1', partIndex: 0, turnStart: 1, turnEnd: 2, startSeq: 1, endSeq: 2,
     content: '已遗忘的原文秘密', status: 'pending', attempts: 0,
@@ -432,7 +574,7 @@ test('遗忘与在飞整理竞态:模型调用期间硬遗忘来源纪要,返回
 
 test('硬遗忘纪要:由它派生的暂存律法候选、SOUL 信号与暂存提议一并撤销', async () => {
   const store = await openStore({ get: () => undefined }, logger)
-  const cfg = testConfig({ memoryPipeline: 'notes', disabledWorkspaces: [] })
+  const cfg = testConfig({ disabledWorkspaces: [] })
   const base = { workspaceId: 'A:/demo', workspaceLabel: 'demo', sessionId: 's1', turnStart: 1, turnEnd: 2, startSeq: 1, endSeq: 2, status: 'pending', attempts: 0, createdAt: '2026-12-19T01:00:00.000Z', updatedAt: '2026-12-19T01:00:00.000Z' }
   await store.captures.put('c_1', { ...base, id: 'c_1', partIndex: 0, content: '用户说以后回答先给结论。', ruleHints: ['以后都用一句话回答'] })
   await store.captures.put('c_2', { ...base, id: 'c_2', partIndex: 1, turnStart: 3, turnEnd: 4, startSeq: 3, endSeq: 4, content: '用户又说以后都用一句话回答。', ruleHints: ['以后都用一句话回答'] })
@@ -463,7 +605,7 @@ test('硬遗忘纪要:由它派生的暂存律法候选、SOUL 信号与暂存�
 
 test('整理与用户归档竞态:嵌入等待期间归档的笔记不得被旧计划覆盖回 active', async () => {
   const store = await openStore({ get: () => undefined }, logger)
-  const cfg = testConfig({ memoryPipeline: 'notes', llm: { extract: 'fake/model', overview: 'fake/model' } })
+  const cfg = testConfig({ llm: { extract: 'fake/model', overview: 'fake/model' } })
   const baseCapture = { workspaceId: 'A:/demo', workspaceLabel: 'demo', sessionId: 's1', turnStart: 1, turnEnd: 2, startSeq: 1, endSeq: 2, status: 'pending', attempts: 0, createdAt: '2026-12-19T01:00:00.000Z', updatedAt: '2026-12-19T01:00:00.000Z' }
   await store.captures.put('c_1', { ...baseCapture, id: 'c_1', partIndex: 0, content: '用户更新了结论。' })
   const baseNote = { id: 'n_1', kind: 'note', scope: 'workspace', scopeId: 'A:/demo', workspaceId: 'A:/demo', workspaceLabel: 'demo', title: '旧主题', scopeNote: '范围', blocks: [{ id: 'b1', role: 'summary', text: '旧结论' }], content: '【旧主题】\n范围：范围\n旧结论', topic: '旧主题', sourceCaptureIds: ['c_0'], revision: 1, status: 'active', source: 'unknown', importance: 6, confidence: 0.8, eventTime: '2026-12-19T01:00:00.000Z', createdAt: '2026-12-19T01:00:00.000Z', updatedAt: '2026-12-19T01:00:00.000Z', evidence: [], sessionId: '' }
@@ -501,7 +643,7 @@ test('整理与用户归档竞态:嵌入等待期间归档的笔记不得被旧�
 
 test('崩溃重放:prepared 批次部分成员已 done 时按旧成员补齐,不重新调用模型', async () => {
   const store = await openStore({ get: () => undefined }, logger)
-  const cfg = testConfig({ memoryPipeline: 'notes', llm: { extract: 'fake/model', overview: 'fake/model' } })
+  const cfg = testConfig({ llm: { extract: 'fake/model', overview: 'fake/model' } })
   const baseCapture = { workspaceId: 'A:/demo', workspaceLabel: 'demo', sessionId: 's1', turnStart: 1, turnEnd: 2, startSeq: 1, endSeq: 2, attempts: 0, createdAt: '2026-12-19T01:00:00.000Z', updatedAt: '2026-12-19T01:00:00.000Z' }
   await store.captures.put('c_1', { ...baseCapture, id: 'c_1', partIndex: 0, content: '源一', status: 'done' })
   await store.captures.put('c_2', { ...baseCapture, id: 'c_2', partIndex: 1, content: '源二', status: 'pending' })
@@ -527,7 +669,7 @@ test('崩溃重放:prepared 批次部分成员已 done 时按旧成员补齐,不
 
 test('律法候选与硬遗忘交错:写锁内复查来源,被遗忘的第二组规则不会留下可见暂存或候选审计', async () => {
   const store = await openStore({ get: () => undefined }, logger)
-  const cfg = testConfig({ memoryPipeline: 'notes', disabledWorkspaces: [] })
+  const cfg = testConfig({ disabledWorkspaces: [] })
   const base = { workspaceId: 'A:/demo', workspaceLabel: 'demo', sessionId: 's1', turnStart: 1, turnEnd: 2, startSeq: 1, endSeq: 2, status: 'pending', attempts: 0, createdAt: '2026-12-19T01:00:00.000Z', updatedAt: '2026-12-19T01:00:00.000Z' }
   for (const [i, hint] of [[1, '第一条规则'], [2, '第一条规则'], [3, '第二条规则'], [4, '第二条规则']]) {
     await store.captures.put(`c_${i}`, { ...base, id: `c_${i}`, partIndex: i - 1, startSeq: i, endSeq: i, content: `来源${i}:${hint}`, ruleHints: [hint] })
@@ -567,7 +709,7 @@ test('律法候选与硬遗忘交错:写锁内复查来源,被遗忘的第二组
 
 test('停用工作区:prepared 批次重启不重放、不嵌入、不写笔记且保留批次', async () => {
   const store = await openStore({ get: () => undefined }, logger)
-  const cfg = testConfig({ memoryPipeline: 'notes', disabledWorkspaces: ['A:/off'], llm: { extract: 'fake/model', overview: 'fake/model' } })
+  const cfg = testConfig({ disabledWorkspaces: ['A:/off'], llm: { extract: 'fake/model', overview: 'fake/model' } })
   await store.captures.put('c_off', {
     id: 'c_off', workspaceId: 'A:/off', workspaceLabel: 'off', sessionId: 's-off', partIndex: 0, turnStart: 1, turnEnd: 2, startSeq: 1, endSeq: 2,
     content: '停用区来源', status: 'pending', attempts: 0, createdAt: '2026-12-19T01:00:00.000Z', updatedAt: '2026-12-19T01:00:00.000Z',
@@ -598,7 +740,7 @@ test('停用工作区:prepared 批次重启不重放、不嵌入、不写笔记�
 
 test('工作区主题笔记只在所属工作区可检索与访问:其他公开/隐私工作区不召回也不可按 id 读到', async () => {
   const store = await openStore({ get: () => undefined }, logger)
-  const cfg = testConfig({ memoryPipeline: 'notes', privateWorkspaces: ['A:/priv'], llm: { extract: 'fake/model', overview: 'fake/model' } })
+  const cfg = testConfig({ privateWorkspaces: ['A:/priv'], llm: { extract: 'fake/model', overview: 'fake/model' } })
   await store.captures.put('c_scope', {
     id: 'c_scope', workspaceId: 'A:/alpha', workspaceLabel: 'alpha', sessionId: 's1', partIndex: 0, turnStart: 1, turnEnd: 2, startSeq: 1, endSeq: 2,
     content: '用户在 alpha 项目决定统一使用 pnpm 管理依赖。', status: 'pending', attempts: 0,
@@ -635,7 +777,7 @@ test('工作区主题笔记只在所属工作区可检索与访问:其他公开/
 
 test('分块嵌入部分失败不冒充完整版本:缺失块在 reembedMissing 中补回后才挂 vectorsRevision', async () => {
   const store = await openStore({ get: () => undefined }, logger)
-  const cfg = testConfig({ memoryPipeline: 'notes', llm: { extract: 'fake/model', overview: 'fake/model' } })
+  const cfg = testConfig({ llm: { extract: 'fake/model', overview: 'fake/model' } })
   await store.captures.put('c_vec', {
     id: 'c_vec', workspaceId: 'A:/demo', workspaceLabel: 'demo', sessionId: 's1', partIndex: 0, turnStart: 1, turnEnd: 2, startSeq: 1, endSeq: 2,
     content: '项目用 pnpm，构建执行 pnpm build。', status: 'pending', attempts: 0,
@@ -678,7 +820,7 @@ test('分块嵌入部分失败不冒充完整版本:缺失块在 reembedMissing 
 
 test('纪要正文为空但带 SOUL 信号/ruleHints:保留已消化的空正文来源并写出派生信号,不送整理模型', async () => {
   const store = await openStore({ get: () => undefined }, logger)
-  const cfg = testConfig({ llm: { extract: 'fake/model', overview: 'fake/model' }, memoryPipeline: 'notes' })
+  const cfg = testConfig({ llm: { extract: 'fake/model', overview: 'fake/model' } })
   const outbox = createOutbox({ store, cfg, audit, logger })
   await store.hotbuffer.put('hb_empty', { id: 'hb_empty', sessionId: 's1', turn: 1, startSeq: 1, endSeq: 2, content: '用户: 以后回答都先给结论再解释。', digested: false })
   const hotbuffer = {

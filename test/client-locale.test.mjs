@@ -122,11 +122,12 @@ test('英文界面:渲染出的可见文本不含 CJK(工具函数里写死的�
     return text
   }
   const data = {
-    stats: {
-      active: 12_000, staged: 0, archived: 0,
-      hotTotal: 3, hotUndigested: 0, outboxPending: 0, outboxDead: 0, persisted: true,
+    stats: { hotTotal: 3, hotUndigested: 0, outboxPending: 0, outboxDead: 0, persisted: true },
+    notes: {
+      total: 12_000, active: 11_000, archived: 1_000, hidden: 0,
+      global: { total: 100, active: 100, archived: 0 },
+      workspace: { total: 11_900, active: 10_900, archived: 1_000 },
     },
-    kinds: { event: 12_000, pending: 0, rule: 0, soul: 0 },
     embedded: { records: 0, total: 0, model: '', dimension: null },
     workspaces: { total: 2, enabled: 2, disabled: 0 },
     embedding: { enabled: false, configured: false, available: false },
@@ -139,6 +140,8 @@ test('英文界面:渲染出的可见文本不含 CJK(工具函数里写死的�
     },
     soul: { enabled: true, chars: 0, versions: 0 },
     profile: { configured: false },
+    recentNotes: [],
+    decisions: { rules: { count: 0, items: [] }, soul: { count: 0, items: [] } },
     audit: { recent: [] },
   }
   const harness = createHarness()

@@ -1,17 +1,14 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  applyReinforce,
   computeFinalScore,
   evidenceCoefficient,
   evidenceNetScore,
   hasRecencyIntent,
-  negativeSinceUpdate,
+  lastTouchMs,
   rankTimeFactor,
-  reconcileArchiveState,
   rrfFuse,
   selectDiverseHits,
-  shouldArchive,
   sourceKeyOf,
   statusFactors,
   timeDecayFactor,
@@ -45,68 +42,51 @@ const rankCfg = {
 const NOW = Date.parse('2026-09-15T12:00:00Z')
 const isoDaysAgo = (days) => new Date(NOW - days * DAY_MS).toISOString()
 
-// ── §5.5 算例:排序回归测试(§5.6 纪律:新增/调整系数必须扩充算例)──────────────
-
-test('§5.5 算例:本地高证据事件以约 2.35 倍胜出异地无证据事件', () => {
-  // 2026-11-24 裁决:纯向量单路。名次衰减仍是 RRF(k=60),但只有一条路:
-  //   X 向量第 1 → 1/(60+1) = 1/61;Y 向量第 4 → 1/64。
-  // 别把 relevance 写成"两路都命中"(1/61+1/62)——单路下那种名次组合不存在。
-  const relevanceX = 1 / 61 // 单路名次衰减:向量第 1
-  const relevanceY = 1 / 64 // 单路名次衰减:向量第 4
-  const X = {
-    content: '项目统一用 pnpm',
-    kind: 'event',
-    importance: 5,
-    evidence: [{ ts: isoDaysAgo(3), weight: 1, kind: 'reinforce' }], // 3 天前用户显式确认
-    createdAt: isoDaysAgo(30),
-    eventTime: isoDaysAgo(30),
-    workspaceId: '/repo/A',
-    status: 'active',
-  }
-  const Y = {
-    content: '上次用 npm 装包报了个警告',
-    kind: 'event',
+/** 现行主题笔记(检索语料只剩 note 与热缓冲);evidence 默认空,不靠印证计分。 */
+function note(over = {}) {
+  const at = over.updatedAt ?? over.createdAt ?? isoDaysAgo(1)
+  return {
+    content: 'x',
+    kind: 'note',
+    scope: 'workspace',
     importance: 5,
     evidence: [],
-    createdAt: isoDaysAgo(20),
-    eventTime: isoDaysAgo(20),
-    workspaceId: '/repo/B',
     status: 'active',
+    workspaceId: '/A',
+    createdAt: at,
+    eventTime: at,
+    updatedAt: at,
+    ...over,
   }
-  const fx = computeFinalScore({ relevance: relevanceX, record: X, nowMs: NOW, cfg: rankCfg, currentWorkspaceId: '/repo/A' })
-  const fy = computeFinalScore({ relevance: relevanceY, record: Y, nowMs: NOW, cfg: rankCfg, currentWorkspaceId: '/repo/A' })
+}
 
-  // 事件没有 pattern 豁免:基准是最近 reinforce(3 天前)→ 仍落在 7 天内的 1.0 档。
-  assert.ok(Math.abs(fx.parts.time - 1) < 1e-9, '3 天前印证 → 1.0 档')
-  // E = 0.5^(3/30) ≈ 0.933 → 系数 ≈ 1.435
-  assert.ok(Math.abs(fx.parts.E - 0.933) < 0.01, `E≈0.93,实际 ${fx.parts.E}`)
-  assert.ok(Math.abs(fx.parts.evidence - 1.435) < 0.01, `证据系数≈1.43,实际 ${fx.parts.evidence}`)
-  // 1/61 × 1.0 × 1.435 × 1.0(本地)= 0.02352
-  assert.ok(Math.abs(fx.score - 0.0235) < 0.0005, `X≈0.0235,实际 ${fx.score}`)
-  assert.ok(Math.abs(fy.parts.time - 0.8) < 1e-9, '20 天 → 0.8 档')
-  assert.ok(Math.abs(fy.parts.workspace - 0.8) < 1e-9, '异地 ×0.8')
-  assert.ok(Math.abs(fy.score - 0.01) < 0.0005, `Y≈0.0100,实际 ${fy.score}`)
-  const ratio = fx.score / fy.score
-  assert.ok(ratio > 2.2 && ratio < 2.6, `X 以约 2.35 倍胜出(单路名次衰减),实际 ${ratio}`)
+// ── §5.5 算例:排序回归测试(§5.6 纪律:新增/调整系数必须扩充算例)──────────────
+
+test('§5.5 算例:本地较新主题笔记 vs 异地较旧笔记,最终分=相关度×时间×籍贯', () => {
+  const X = note({ content: '项目统一用 pnpm', workspaceId: '/repo/A', updatedAt: isoDaysAgo(3), createdAt: isoDaysAgo(3) })
+  const Y = note({ content: '上次用 npm 装包报了个警告', workspaceId: '/repo/B', updatedAt: isoDaysAgo(20), createdAt: isoDaysAgo(20) })
+  const fx = computeFinalScore({ relevance: 0.9, record: X, nowMs: NOW, cfg: rankCfg, currentWorkspaceId: '/repo/A' })
+  const fy = computeFinalScore({ relevance: 0.8, record: Y, nowMs: NOW, cfg: rankCfg, currentWorkspaceId: '/repo/A' })
+
+  // 笔记的新鲜度只看 updatedAt(3 天前 → 1.0 档);evidence 为空 → 系数恒 1。
+  assert.ok(Math.abs(fx.parts.time - 1) < 1e-9, '3 天前更新 → 1.0 档')
+  assert.equal(fx.parts.evidence, 1, '笔记空证据账 → 证据系数 1')
+  assert.equal(fx.parts.workspace, 1, '本地 ×1.0')
+  assert.ok(Math.abs(fx.score - 0.9) < 1e-9, `X=0.9,实际 ${fx.score}`)
+
+  assert.ok(Math.abs(fy.parts.time - 0.8) < 1e-9, '20 天前更新 → 0.8 档')
+  assert.equal(fy.parts.workspace, 0.8, '异地 ×0.8')
+  assert.ok(Math.abs(fy.score - 0.512) < 1e-9, `Y=0.8×0.8×0.8=0.512,实际 ${fy.score}`)
 })
 
-// ── 边界算例组(§5.6:至少覆盖"本地弱相关 vs 异地高相关""高证据老 vs 无证据新")──
+// ── 边界算例组(§5.6:至少覆盖"本地弱相关 vs 异地高相关")────────────────────────
 
 test('边界算例:异地高相关被籍贯系数拉回,不倒挂', () => {
-  const local = { content: 'x', kind: 'event', importance: 5, evidence: [], createdAt: isoDaysAgo(2), eventTime: isoDaysAgo(2), workspaceId: '/A', status: 'active' }
-  const remote = { ...local, workspaceId: '/B' }
+  const local = note({ workspaceId: '/A', updatedAt: isoDaysAgo(2), createdAt: isoDaysAgo(2) })
+  const remote = note({ workspaceId: '/B', updatedAt: isoDaysAgo(2), createdAt: isoDaysAgo(2) })
   const a = computeFinalScore({ relevance: 1 / 63, record: local, nowMs: NOW, cfg: rankCfg, currentWorkspaceId: '/A' })
   const b = computeFinalScore({ relevance: 1 / 61, record: remote, nowMs: NOW, cfg: rankCfg, currentWorkspaceId: '/A' })
   assert.ok(a.score > b.score, `本地弱相关(${a.score})应胜异地高相关(${b.score})`)
-})
-
-test('边界算例:高证据老记忆 vs 无证据新记忆', () => {
-  const old = { content: 'x', kind: 'event', importance: 5, createdAt: isoDaysAgo(40), eventTime: isoDaysAgo(40), workspaceId: '/A', status: 'active', evidence: [{ ts: isoDaysAgo(5), weight: 1, kind: 'reinforce' }] }
-  const fresh = { ...old, createdAt: isoDaysAgo(1), eventTime: isoDaysAgo(1), evidence: [] }
-  const a = computeFinalScore({ relevance: 1 / 61, record: old, nowMs: NOW, cfg: rankCfg, currentWorkspaceId: '/A' })
-  const b = computeFinalScore({ relevance: 1 / 61, record: fresh, nowMs: NOW, cfg: rankCfg, currentWorkspaceId: '/A' })
-  // 老记忆:最近 reinforce 5 天前 → 1.0 档;证据 ≈1.51;新记忆 1.0 × 1.0
-  assert.ok(a.score > b.score, `高证据老记忆(${a.score})应胜无证据新记忆(${b.score})`)
 })
 
 // ── 单项机制 ────────────────────────────────────────────────────────────────
@@ -126,8 +106,8 @@ test('RRF:k=60 的单路退化——只按名次衰减,未进榜不贡献,空路
   assert.equal(rrfFuse([], 60).size, 0, '没有路 → 空融合')
 })
 
-test('时间衰减:只有年龄阶梯,没有 pattern / importance / noExemption 豁免(§16.3.1 B2/B4)', () => {
-  const base = { evidence: [], importance: 5, kind: 'event', createdAt: isoDaysAgo(10), eventTime: isoDaysAgo(10) }
+test('时间衰减:主题笔记按 updatedAt 走年龄阶梯,没有 pattern / importance / evidence 豁免(§16.3.1 B2/B4)', () => {
+  const base = note({ content: 'x', updatedAt: isoDaysAgo(10), createdAt: isoDaysAgo(10), eventTime: isoDaysAgo(10) })
   assert.equal(timeDecayFactor(base, NOW, rankCfg), 0.8)
 
   // §16 删除的三种豁免:高重要性、pattern 时间语义、配额降级标记。
@@ -137,19 +117,20 @@ test('时间衰减:只有年龄阶梯,没有 pattern / importance / noExemption 
   assert.equal(timeDecayFactor({ ...base, noExemption: true }, NOW, rankCfg), 0.8, 'noExemption 字段已删除')
   assert.equal(timeDecayFactor({ ...base, importance: 10 }, NOW, rankCfg), timeDecayFactor({ ...base, importance: 1 }, NOW, rankCfg), 'importance 完全不参与衰减')
 
-  // 基准是最近 reinforce 而非创建
+  // 现行主题笔记的新鲜度基准只是 updatedAt;旧证据账不再刷新笔记的新鲜度。
   const reinforced = { ...base, evidence: [{ ts: isoDaysAgo(2), weight: 0.5, kind: 'reinforce' }] }
-  assert.equal(timeDecayFactor(reinforced, NOW, rankCfg), 1)
-  // challenge 不刷新新鲜度(§16.7 保留的证据语义)
+  assert.equal(timeDecayFactor(reinforced, NOW, rankCfg), 0.8, '笔记不靠 reinforce 刷新 updatedAt')
   const challenged = { ...base, evidence: [{ ts: isoDaysAgo(2), weight: 0.5, kind: 'challenge' }] }
   assert.equal(timeDecayFactor(challenged, NOW, rankCfg), 0.8)
   // 阶梯末档是保底(3650 天 ≈ 永久),不会掉到 0
-  assert.equal(timeDecayFactor({ ...base, createdAt: isoDaysAgo(4000), eventTime: isoDaysAgo(4000) }, NOW, rankCfg), 0.3)
-  // 创建时间缺 eventTime 时用 createdAt 兜底
-  assert.equal(timeDecayFactor({ ...base, createdAt: isoDaysAgo(60), eventTime: undefined }, NOW, rankCfg), 0.5)
+  assert.equal(timeDecayFactor({ ...base, updatedAt: isoDaysAgo(4000), createdAt: isoDaysAgo(4000), eventTime: isoDaysAgo(4000) }, NOW, rankCfg), 0.3)
+  // 笔记缺 updatedAt 时依次用 eventTime / createdAt 兜底
+  assert.equal(lastTouchMs({ kind: 'note', updatedAt: isoDaysAgo(10) }), NOW - 10 * DAY_MS)
+  assert.equal(timeDecayFactor({ kind: 'note', eventTime: isoDaysAgo(60) }, NOW, rankCfg), 0.5)
+  assert.equal(timeDecayFactor({ kind: 'note', createdAt: isoDaysAgo(60) }, NOW, rankCfg), 0.5)
 })
 
-test('证据系数:logistic 映射与半衰期(§5.3)', () => {
+test('证据系数:logistic 映射与半衰期(§5.3,纯评分函数保留;笔记默认空证据账恒 1)', () => {
   const neutral = { evidence: [] }
   assert.equal(evidenceCoefficient(neutral, NOW, rankCfg), 1, 'E=0 恰 1.0')
   const hit = { evidence: [{ ts: isoDaysAgo(0), weight: 1, kind: 'reinforce' }] }
@@ -160,7 +141,7 @@ test('证据系数:logistic 映射与半衰期(§5.3)', () => {
 })
 
 test('降权因子只剩 staged;importance 不进公式(§5.4/§16.3.1 B2)', () => {
-  const base = { content: 'x', evidence: [], importance: 5, kind: 'event', createdAt: isoDaysAgo(1), eventTime: isoDaysAgo(1), workspaceId: '/A', status: 'active' }
+  const base = note({ content: 'x', updatedAt: isoDaysAgo(1), createdAt: isoDaysAgo(1), eventTime: isoDaysAgo(1), workspaceId: '/A' })
   const score = (r) => computeFinalScore({ relevance: 0.01, record: r, nowMs: NOW, cfg: rankCfg, currentWorkspaceId: '/A' }).score
   const ref = score(base)
   assert.equal(ref, computeFinalScore({ relevance: 0.01, record: base, nowMs: NOW, cfg: rankCfg, currentWorkspaceId: '/A' }).score)
@@ -180,145 +161,36 @@ test('降权因子只剩 staged;importance 不进公式(§5.4/§16.3.1 B2)', () 
   assert.equal(statusFactors({ status: 'archived' }, NOW, rankCfg, 0), 1)
 })
 
-test('negativeSince 与归档硬规则(§6/§16.9)', () => {
-  // §16.9:negativeSince 机制整条保留(行为律法 / SOUL 提议仍消费),只是事件不再写它。
-  const base = { evidence: [], importance: 5, kind: 'rule', createdAt: isoDaysAgo(1), status: 'active' }
-  const down = negativeSinceUpdate(base, -2.5, '2026-09-15T00:00:00Z', -2)
-  assert.ok(down.changed && down.negativeSince === '2026-09-15T00:00:00Z')
-  const stays = negativeSinceUpdate({ ...base, negativeSince: '2026-09-01T00:00:00Z' }, -3, '2026-09-15T00:00:00Z', -2)
-  assert.ok(!stays.changed, '已是负值保持原时间')
-  const cleared = negativeSinceUpdate({ ...base, negativeSince: '2026-09-01T00:00:00Z' }, -1, '2026-09-15T00:00:00Z', -2)
-  assert.ok(cleared.changed && cleared.negativeSince === undefined, '升回 >−2 清零')
-
-  const long14 = { ...base, negativeSince: isoDaysAgo(15), evidence: [{ ts: isoDaysAgo(15), weight: 1, kind: 'challenge' }, { ts: isoDaysAgo(15), weight: 1, kind: 'challenge' }, { ts: isoDaysAgo(15), weight: 1, kind: 'challenge' }, { ts: isoDaysAgo(15), weight: 1, kind: 'challenge' }] }
-  assert.equal(shouldArchive(long14, NOW, rankCfg), 'negative-since')
-  assert.equal(shouldArchive({ ...long14, negativeSince: isoDaysAgo(13) }, NOW, rankCfg), null, '未满 14 天不归档')
-  const stale = { ...base, status: 'staged', stagedBy: 'model', createdAt: isoDaysAgo(31) }
-  assert.equal(shouldArchive(stale, NOW, rankCfg), 'staged-unverified')
-  const staleUser = { ...stale, stagedBy: 'user' }
-  assert.equal(shouldArchive(staleUser, NOW, rankCfg), null, 'user-explicit 豁免自动归档')
-  const staleReinforced = { ...stale, evidence: [{ ts: isoDaysAgo(20), weight: 0.5, kind: 'reinforce' }] }
-  assert.equal(shouldArchive(staleReinforced, NOW, rankCfg), null, '有印证就不按"暂存未核"归档')
-  assert.equal(shouldArchive({ ...base, status: 'archived', negativeSince: isoDaysAgo(99) }, NOW, rankCfg), null, '已归档不再重复判')
-})
-
-test('升级对账:被质疑过的条目后来被印证,E 升回阈值以上必须清零 negativeSince(§6)', () => {
-  // 5 次系统 challenge(weight 0.5,半衰期 180 天)→ E ≈ −2.3 ≤ −2,记上 negativeSince
-  const challenges = [20, 19, 18, 17, 16].map((d) => ({ ts: isoDaysAgo(d), weight: 0.5, kind: 'challenge' }))
-  const record = {
-    content: '项目统一用 pnpm',
-    evidence: challenges,
-    importance: 5,
-    kind: 'rule',
-    createdAt: isoDaysAgo(20),
-    eventTime: isoDaysAgo(20),
-    negativeSince: isoDaysAgo(15),
-    status: 'active',
-  }
-  const { E } = evidenceNetScore(record, NOW, rankCfg)
-  assert.ok(E <= -2, `前置不成立:E=${E} 应 ≤ −2`)
-  assert.equal(shouldArchive(record, NOW, rankCfg), 'negative-since')
-
-  // 回归:旧实现只在 challenge() 之后调 negativeSinceUpdate,于是这条"已被印证"的记忆
-  // 仍带着 15 天前的 negativeSince,下一次清扫就会把它归档。
-  const reinforced = { ...record, evidence: [...record.evidence, { ts: isoDaysAgo(0), weight: 1, kind: 'reinforce' }] }
-  const patch = reconcileArchiveState(reinforced, NOW, rankCfg)
-  assert.ok(patch !== null, 'E 升回 > −2 必须报出清零')
-  assert.equal(patch.negativeSince, undefined)
-  const live = { ...reinforced, ...patch }
-  assert.ok(evidenceNetScore(live, NOW, rankCfg).E > -2)
-  assert.equal(shouldArchive(live, NOW, rankCfg), null, '清零后不得再按 negative-since 归档')
-
-  // 另一半不能反掉:E 仍在阈值以下时不许清
-  assert.equal(reconcileArchiveState(record, NOW, rankCfg), null, 'E ≤ −2 时无变化')
-})
-
-test('staged 不适用 negative-since 归档;confirm 转正后 challenge 归档路径保留(§3.3/§6)', () => {
-  // 修复前 shouldArchive 的 negative-since 判定排在 staged 提前返回之前:
-  // 暂存区条目被反复 challenge 到 E ≤ −2、negativeSince 超 14 天也会被通用硬规则归档,
-  // user-explicit 的"豁免自动归档"承诺被架空。
-  const challenges = [20, 19, 18, 17, 16].map((d) => ({ ts: isoDaysAgo(d), weight: 0.5, kind: 'challenge' }))
-  const stagedUser = {
-    content: '帮我记住:过敏原是花生',
-    evidence: challenges,
-    negativeSince: isoDaysAgo(15),
-    importance: 5,
-    kind: 'rule',
-    createdAt: isoDaysAgo(20),
-    status: 'staged',
-    stagedBy: 'user',
-  }
-  assert.ok(evidenceNetScore(stagedUser, NOW, rankCfg).E <= -2, '前置不成立:E 应 ≤ −2')
-  assert.equal(shouldArchive(stagedUser, NOW, rankCfg), null, 'user-explicit 豁免一切自动归档(§3.3)')
-  const stagedModel = { ...stagedUser, stagedBy: 'model' }
-  assert.equal(shouldArchive(stagedModel, NOW, rankCfg), null, 'model-auto 只走 30 天未印证路径,不适用 negative-since')
-  // 另一半不能反掉:confirm 转正(active)后,challenge 归档路径按设计保留(§3.3)
-  const promoted = { ...stagedUser, status: 'active' }
-  assert.equal(shouldArchive(promoted, NOW, rankCfg), 'negative-since', 'confirm 转正后 challenge 归档路径保留')
-})
-
-test('applyReinforce:active + 未 hidden 才记;同 ts 同系统权重幂等;staged 不动(§5.3/§16.7)', () => {
-  const record = {
-    content: 'x', kind: 'event', importance: 5, status: 'active',
-    createdAt: isoDaysAgo(10), eventTime: isoDaysAgo(10),
-    evidence: [{ ts: isoDaysAgo(1), weight: 1, kind: 'reinforce' }],
-  }
-  const ts = '2026-09-15T00:00:00.000Z'
-  const next = applyReinforce(record, ts, NOW, rankCfg)
-  assert.equal(next.evidence.length, 2, '新增一条系统权重印证')
-  assert.equal(next.evidence[1].weight, 0.5, '系统权重 0.5')
-  assert.equal(next.evidence[1].kind, 'reinforce')
-  assert.equal(applyReinforce(next, ts, NOW, rankCfg), next, '同 ts 同系统权重视为重放,返回原对象')
-  // 用户权重的印証与系统权重同毫秒不能互相吞掉(idempotency key 含权重):同一 ts 若已
-  // 有 weight=1 的 reinforce,系统权重这一条仍要补进去,而不是被误判成"已记过"。
-  const userPinned = { ...record, evidence: [...record.evidence, { ts, weight: 1, kind: 'reinforce' }] }
-  const afterUserPinned = applyReinforce(userPinned, ts, NOW, rankCfg)
-  assert.equal(afterUserPinned.evidence.length, 3, '同 ts 不同权重不视为重放')
-  assert.equal(afterUserPinned.evidence.at(-1).weight, 0.5)
-  const staged = { ...record, status: 'staged' }
-  assert.equal(applyReinforce(staged, ts, NOW, rankCfg), staged, 'staged 不写印证')
-  const hidden = { ...record, hidden: true }
-  assert.equal(applyReinforce(hidden, ts, NOW, rankCfg), hidden, 'hidden 不写印证')
-  // 用户质疑过的条目:系统印证不能替用户翻案清零 negativeSince
-  const challenged = {
-    ...record,
-    negativeSince: isoDaysAgo(15),
-    evidence: [{ ts: isoDaysAgo(1), weight: 1, kind: 'challenge' }],
-  }
-  const after = applyReinforce(challenged, ts, NOW, rankCfg)
-  assert.equal(after.negativeSince, challenged.negativeSince, '有用户权重 challenge 时不清 negativeSince')
-})
-
 test('entity 加权:命中 ×entityBoost、未命中 ×1(§5.4,V1.1 接线;§5.6 算例纪律)', () => {
-  const base = { content: 'x', evidence: [], importance: 5, kind: 'event', createdAt: isoDaysAgo(1), eventTime: isoDaysAgo(1), workspaceId: '/A', status: 'active' }
+  const base = note({ content: 'x', updatedAt: isoDaysAgo(1), createdAt: isoDaysAgo(1), eventTime: isoDaysAgo(1), workspaceId: '/A' })
   const score = (entityHit) => computeFinalScore({ relevance: 0.01, record: base, nowMs: NOW, cfg: rankCfg, currentWorkspaceId: '/A', entityHit }).score
   assert.ok(Math.abs(score(true) - score(false) * 1.1) < 1e-12, `命中 ×1.1,实际 ${score(true)} vs ${score(false)}`)
   assert.equal(computeFinalScore({ relevance: 0.01, record: base, nowMs: NOW, cfg: rankCfg, currentWorkspaceId: '/A', entityHit: true }).parts.entity, 1.1)
   assert.equal(computeFinalScore({ relevance: 0.01, record: base, nowMs: NOW, cfg: rankCfg, currentWorkspaceId: '/A', entityHit: false }).parts.entity, 1)
 })
 
-test('保真时效：只在显式现在/最新意图时按原阶梯衰减，普通历史问题保留余弦强弱', () => {
+test('保真时效：只在显式现在/最新意图时按原阶梯衰减，普通历史问题保留相关度强弱', () => {
   for (const query of ['What is my current favorite tea?', 'Where do I live now?', 'What was the latest update?', '我现在用什么编辑器？', '最近一次体检是什么时候？']) {
     assert.equal(hasRecencyIntent(query), true, `应识别时效意图: ${query}`)
   }
   for (const query of ['What did I do last week?', 'When did I visit Kyoto?', 'What was my previous address?', '我以前住在哪里？', '红烧肉怎么做']) {
     assert.equal(hasRecencyIntent(query), false, `普通问题不应被当成就时效意图: ${query}`)
   }
-  const old = { evidence: [], createdAt: isoDaysAgo(60), eventTime: isoDaysAgo(60), workspaceId: '/repo/A', status: 'active' }
-  const fresh = { ...old, createdAt: isoDaysAgo(1), eventTime: isoDaysAgo(1) }
+  const old = note({ updatedAt: isoDaysAgo(60), createdAt: isoDaysAgo(60), eventTime: isoDaysAgo(60), workspaceId: '/repo/A' })
+  const fresh = note({ updatedAt: isoDaysAgo(1), createdAt: isoDaysAgo(1), eventTime: isoDaysAgo(1), workspaceId: '/repo/A' })
   assert.equal(rankTimeFactor(old, NOW, rankCfg, { timeMode: 'full' }), 0.5)
   assert.equal(rankTimeFactor(old, NOW, rankCfg, { timeMode: 'none' }), 1)
   assert.equal(rankTimeFactor(old, NOW, rankCfg, { timeMode: 'intent', recencyIntent: false }), 1)
   assert.equal(rankTimeFactor(old, NOW, rankCfg, { timeMode: 'intent', recencyIntent: true }), 0.5)
   const history = computeFinalScore({ relevance: 0.9, record: old, nowMs: NOW, cfg: rankCfg, currentWorkspaceId: '/repo/A', timeMode: 'intent', recencyIntent: false })
   const freshHistory = computeFinalScore({ relevance: 0.7, record: fresh, nowMs: NOW, cfg: rankCfg, currentWorkspaceId: '/repo/A', timeMode: 'intent', recencyIntent: false })
-  assert.ok(history.score > freshHistory.score, '普通历史问题里 0.9 的旧证据不应被 0.7 的新记录压下去')
+  assert.ok(history.score > freshHistory.score, '普通历史问题里 0.9 的旧笔记不应被 0.7 的新记录压下去')
   const latest = computeFinalScore({ relevance: 0.9, record: old, nowMs: NOW, cfg: rankCfg, currentWorkspaceId: '/repo/A', timeMode: 'intent', recencyIntent: true })
   const freshLatest = computeFinalScore({ relevance: 0.7, record: fresh, nowMs: NOW, cfg: rankCfg, currentWorkspaceId: '/repo/A', timeMode: 'intent', recencyIntent: true })
   assert.ok(latest.score < freshLatest.score, '明确问最新时时间衰减仍要能把更强的新记录排前')
 })
 
-test('来源分散：同会话重复命中递减但不硬禁，缺失会话各自独立', () => {
+test('来源分散：同会话重复命中递减但不硬禁，缺失会话各自独立；主题笔记每条自成来源', () => {
   const hit = (id, score, sessionId) => ({ id, score, record: sessionId === undefined ? {} : { sessionId } })
   const ordered = [hit('a', 1, 's1'), hit('b', 0.85, 's1'), hit('c', 0.8, 's2'), hit('d', 0.75, 's3'), hit('e', 0.7, 's1')]
   assert.deepEqual(selectDiverseHits(ordered, 4, { penalty: 1 }).map((x) => x.id), ['a', 'b', 'c', 'd'])
@@ -326,5 +198,10 @@ test('来源分散：同会话重复命中递减但不硬禁，缺失会话各�
   assert.deepEqual(selectDiverseHits([hit('a', 1, 's1'), hit('b', 0.95, 's1'), hit('c', 0.6, 's2')], 3, { penalty: 0.8 }).map((x) => x.id), ['a', 'b', 'c'], '同来源强出很多时仍可占多个名额')
   assert.deepEqual(selectDiverseHits([hit('x', 1), hit('y', 0.9)], 2, { penalty: 0.5 }).map((x) => x.id), ['x', 'y'], '无 sessionId 不相互惩罚')
   assert.equal(sourceKeyOf(hit('x', 1)), 'record:x')
+  assert.equal(sourceKeyOf({ id: 'hb_x', score: 1, record: { sessionId: 's1' } }), 'session:s1')
+  // 现行主题笔记每条是一篇独立来源:同一 sessionId 的多篇笔记不按会话互相扣减。
+  const noteHit = (id, score) => ({ id, score, record: { kind: 'note', sessionId: 's1' } })
+  assert.equal(sourceKeyOf(noteHit('n1', 1)), 'note:n1')
+  assert.deepEqual(selectDiverseHits([noteHit('n1', 1), noteHit('n2', 0.9)], 2, { penalty: 0.5 }).map((x) => x.id), ['n1', 'n2'], '笔记各自独立来源')
   assert.throws(() => selectDiverseHits(ordered, 4, { penalty: 0 }), /来源分散系数/)
 })

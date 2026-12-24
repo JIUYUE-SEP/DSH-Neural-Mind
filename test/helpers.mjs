@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { Config } from '../lib/config.js'
 import { resolveConfig } from '../lib/compat.js'
 import { tokenize } from '../lib/text.js'
+import { createSearch as rawCreateSearch } from '../lib/search.js'
 
 /**
  * 本机能不能建符号链接?**探测,不猜平台**。
@@ -56,8 +57,12 @@ export const modeBitsMeaningful = process.platform !== 'win32'
  * @returns 解包后的纯值配置。
  */
 export function testConfig(patch) {
-  // 旧测试夹具默认锁到 legacy 管线;新“纪要→主题笔记”测试显式传 memoryPipeline:'notes'。
-  return resolveConfig(Config['~standard'].validate({ memoryPipeline: 'legacy', ...patch }).value)
+  const supplied = patch ?? {}
+  return resolveConfig(Config['~standard'].validate({
+    ...supplied,
+    // 语义检索必须 embedding + 重排:夹具默认给就绪词面替身与路径;缺重排的用例显式覆盖为空/关闭。
+    rerank: { enabled: true, modelPath: '/fake/lex-reranker.gguf', ...(supplied.rerank ?? {}) },
+  }).value)
 }
 
 // ── 词袋向量(2026-11-24:向量路是唯一召回入口,测试必须能"真有向量")──────────────
@@ -118,6 +123,35 @@ export function lexicalEmbedder() {
     /** 写入路形状与 lib/embed.js 一致:`[{ text, embedding }]`。 */
     embedChunks: async (text) => lexicalChunks(text),
   }
+}
+
+/**
+ * 测试用词面重排替身:分数等于查询与候选的词袋余弦，用来让既有词面夹具在单一路径下
+ * (embedding 粗召回 → 重排打分)继续有可解释的排序。真实插件由模型面板配置的本地重排加载。
+ */
+export function lexicalReranker() {
+  return {
+    isReady: () => true,
+    describe: () => ({ status: 'ready', failure: '', modelPath: '/fake/lex-reranker.gguf' }),
+    load: async () => true,
+    lastFailure: () => '',
+    dispose: async () => {},
+    rank: async (query, docs) => {
+      const q = lexicalVector(String(query ?? ''))
+      const scores = docs.map((doc) => {
+        const v = lexicalVector(String(doc ?? ''))
+        let sum = 0
+        for (let i = 0; i < q.length; i += 1) sum += q[i] * v[i]
+        return sum
+      })
+      return { scores, elapsedMs: 1 }
+    },
+  }
+}
+
+/** 单元检索夹具:默认注入就绪词面重排;显式传 reranker(含 null)时原样使用。 */
+export function createTestSearch(deps) {
+  return rawCreateSearch({ ...deps, reranker: deps.reranker === undefined ? lexicalReranker() : deps.reranker })
 }
 
 /** 夹具向量组的固定时间戳:向量是"某时刻"的快照,测试不读时钟。 */
@@ -248,6 +282,8 @@ export function memoryTable() {
  *   source:'user' 都会被重算)。专门测回填的用例传 `{ version: 1 }` 让迁移真的执行。
  */
 export function createFakeCtx({ services = {}, config, globalInitial } = {}) {
+  // 重排是必需组件:测试默认给就绪的词面替身;模拟未配置/未就绪的用例显式传 null 或坏替身。
+  services = { neuralMindTestReranker: lexicalReranker(), ...services }
   const listeners = new Map()
   const disposers = []
   const logs = []
@@ -317,6 +353,17 @@ export function createFakeCtx({ services = {}, config, globalInitial } = {}) {
     },
   }
 
+  let rawGet = (name) => {
+    if (name === 'storageDomain' && services.storageDomain !== undefined) return services.storageDomain
+    return services[name]
+  }
+  // 测试常直接重写 ctx.get(只回自己的几个服务)。重排替身作为兜底服务随 get 包装保留,
+  // 避免每处重写都漏掉必需组件;需要测未就绪/缺失的用例用配置或显式 null 关闭。
+  const effectiveGet = (name) => {
+    const value = rawGet(name)
+    if (value !== undefined) return value
+    return name === 'neuralMindTestReranker' ? services.neuralMindTestReranker : undefined
+  }
   const ctxBase = {
     logger: () => logger,
     /**
@@ -327,10 +374,6 @@ export function createFakeCtx({ services = {}, config, globalInitial } = {}) {
      * 这里给一个可Identity比对的替身,配合 settings.test.mjs 断言 owner 真的是插件自己的 fiber。
      */
     fiber: { name: 'neural-mind', uid: 7, state: 2, runtime: null },
-    get: (name) => {
-      if (name === 'storageDomain' && services.storageDomain !== undefined) return services.storageDomain
-      return services[name]
-    },
     /** 镜像 cordis ctx.inject:依赖齐全即同步执行子插件,否则跳过(主插件不阻塞)。 */
     inject: (deps, fn) => {
       if (deps.every((d) => ctx.get(d) !== undefined)) fn(ctx)
@@ -357,6 +400,12 @@ export function createFakeCtx({ services = {}, config, globalInitial } = {}) {
     timeout: (cb, ms) => { const h = setTimeout(cb, ms); return () => clearTimeout(h) },
     interval: (cb, ms) => { const h = setInterval(cb, ms); h.unref?.(); return () => clearInterval(h) },
   }
+  Object.defineProperty(ctxBase, 'get', {
+    enumerable: true,
+    configurable: true,
+    get: () => effectiveGet,
+    set: (fn) => { rawGet = typeof fn === 'function' ? fn : () => undefined },
+  })
   // 镜像 cordis 的 ctx.<service> 属性解析(经当前 get,测试覆盖 get 后一致生效)
   const ctx = new Proxy(ctxBase, {
     get(target, prop, receiver) {

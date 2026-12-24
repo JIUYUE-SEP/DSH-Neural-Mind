@@ -468,3 +468,37 @@ test('跨页签彻底隐藏反向:先在【关于用户】加载全局笔记,再
     mounted.restore()
   }
 })
+
+test('关于用户:全局主题笔记来源区显示来源分支并集，旧笔记不显示空标签', async () => {
+  const rows = [
+    {
+      id: 'n_global_branch', title: '跨项目偏好', scopeNote: '长期沟通风格', content: '用户偏好简短回复。',
+      blocks: [{ id: 'b1', role: 'summary', text: '用户偏好简短回复。' }], status: 'active', revision: 1,
+      updatedAt: '2026-12-23T08:00:00.000Z', createdAt: '2026-12-23T08:00:00.000Z', archiveReason: '',
+      sourceCaptureIds: ['c_1'], sourceWorkspaces: [{ id: 'A:/repo/a', label: 'repo-a' }], branchNames: ['main', 'fix/global'],
+    },
+    {
+      id: 'n_global_legacy', title: '旧全局笔记', scopeNote: '旧记录', content: '旧正文。',
+      blocks: [{ id: 'b1', role: 'summary', text: '旧正文。' }], status: 'active', revision: 1,
+      updatedAt: '2026-12-22T08:00:00.000Z', createdAt: '2026-12-22T08:00:00.000Z', archiveReason: '',
+      sourceCaptureIds: [], sourceWorkspaces: [],
+    },
+  ]
+  const mounted = await mountMemoryPage({
+    t: zhT,
+    payloads: { overview: healthyOverview(), noteList: { ok: true, total: rows.length, rows } },
+  })
+  try {
+    await clickTab(mounted.harness, mounted.harness.rerender(), 'about')
+    const tree = mounted.harness.rerender()
+    const tagged = collectText(rowNode(tree, 'n_global_branch')).join(' ')
+    const legacy = collectText(rowNode(tree, 'n_global_legacy')).join(' ')
+    assert.ok(tagged.includes('来源分支：main、fix/global'), `关于用户页展示来源分支并集：${tagged}`)
+    assert.ok(tagged.includes('来源工作区：repo-a') && tagged.includes('来源纪要：c_1'), '原有来源工作区/纪要展示保留')
+    assert.equal(legacy.includes('来源分支'), false, '旧全局笔记无分支不显示标签')
+    assert.equal(enAbout.aboutSourceBranches, 'Source branches: {names}', '英文文案齐全')
+  } finally {
+    mounted.harness.unmount()
+    mounted.restore()
+  }
+})

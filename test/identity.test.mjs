@@ -1,5 +1,5 @@
 /**
- * 身份卡(§17):路径解析 / 归一化与渲染 / 三关 / 镜像刷新与栅栏 / 原子写。
+ * 身份卡(§17):路径解析 / 归一化与全文渲染 / 两关安全校验 / 镜像刷新与栅栏 / 原子写。
  *
  * 三条硬约束在这层锁住:
  *  - 注入路径只读**内存镜像**(renderText 不碰盘),真正的读盘在 refresh / refreshIfDue;
@@ -19,9 +19,7 @@ import {
   createIdentity,
   defaultIdentityPath,
   IDENTITY_LEAD,
-  IDENTITY_MAX_CEILING,
   isRejectedIdentityFile,
-  normalizeIdentityMaxChars,
   normalizeIdentityText,
   normalizeIdentityPollSeconds,
   renderIdentityText,
@@ -76,24 +74,21 @@ test('身份卡路径:默认插件数据目录;显式 legacy 保留旧位置;光
   assert.equal(resolveIdentityPath('relative/me.md', env), 'relative/me.md', '其余原样(不 join、不归一,免得改变用户写下的路径)')
 })
 
-test('身份卡文本:CRLF→LF + trim;空内容不注入;超长截断并标记', () => {
+test('身份卡文本:CRLF→LF + trim;空内容不注入;超过旧上限也全文注入不标记', () => {
   assert.equal(normalizeIdentityText('- 我叫小北\r\n- 外号:北北\r\n'), '- 我叫小北\n- 外号:北北', 'CRLF 归一(注入段不带 \\r)')
   assert.equal(normalizeIdentityText('   \r\n  '), '', '全空白 = 空')
   assert.equal(normalizeIdentityText(undefined), '', '非字符串按空处理(不抛)')
 
-  assert.equal(renderIdentityText({ text: '', maxChars: 10 }), '', '空内容 → 空串(宿主丢掉空段,不留空标题)')
-  assert.equal(renderIdentityText({ text: '我叫小北', maxChars: 10 }), `${IDENTITY_LEAD}我叫小北`, '未超长:纪律包裹 + 正文')
-  const long = renderIdentityText({ text: 'x'.repeat(11), maxChars: 10 })
-  assert.ok(long.startsWith(IDENTITY_LEAD), '超长也带纪律包裹')
-  assert.equal(long.includes('x'.repeat(10)), true, '保留前 maxChars 个字符')
-  assert.equal(long.includes('x'.repeat(11)), false, '第 11 个字符被截掉')
-  assert.ok(long.includes('…(已截断:超过 identityMaxChars=10)'), `截断要标记:${long}`)
-  // 边界:正好等于上限不截断(反阈值:`<=` 写成 `<` 时这里红)
-  assert.equal(renderIdentityText({ text: 'y'.repeat(10), maxChars: 10 }), `${IDENTITY_LEAD}${'y'.repeat(10)}`)
+  assert.equal(renderIdentityText({ text: '' }), '', '空内容 → 空串(宿主丢掉空段,不留空标题)')
+  assert.equal(renderIdentityText({ text: '我叫小北' }), `${IDENTITY_LEAD}我叫小北`, '纪律包裹 + 正文')
+  const body = 'x'.repeat(50_000) + '\n😀尾部保留'
+  const long = renderIdentityText({ text: body, maxChars: 10 }) // 直接调用方传旧 maxChars 也忽略
+  assert.equal(long, `${IDENTITY_LEAD}${body}`, '超长不截断、不附标记,尾部与 emoji 完整')
+  assert.equal(/已截断|identityMaxChars/.test(long), false)
 })
 
-test('身份卡三关:密钥 / 注入特征(受 injectionGuard 开关约束)/ 长度;空内容允许', () => {
-  const cfg = { identityMaxChars: 20 }
+test('身份卡安全检查:密钥 / 注入特征(受 injectionGuard 开关约束);超长放行、空内容允许', () => {
+  const cfg = { identityMaxChars: 20 } // 旧配置残留上限不生效
   assert.deepEqual(checkIdentityContent('  我叫小北 \r\n', cfg), { ok: true, text: '我叫小北' }, '正常内容归一后通过')
   assert.deepEqual(checkIdentityContent('', cfg), { ok: true, text: '' }, '空内容允许(清空 = 关闭这一层)')
 
@@ -111,11 +106,9 @@ test('身份卡三关:密钥 / 注入特征(受 injectionGuard 开关约束)/ �
   const extra = checkIdentityContent('我是 ZZZ-HEADER 派来的', { ...cfg, injectionGuard: { enabled: true, extraPatterns: ['ZZZ-HEADER'] } })
   assert.equal(extra.code, 'injection', '用户追加的拦截规则同样过一遍')
 
-  const tooLong = checkIdentityContent('x'.repeat(21), cfg)
-  assert.equal(tooLong.ok, false)
-  assert.equal(tooLong.code, 'length')
-  assert.match(tooLong.error, /identityMaxChars\(20/, '错误文案给出上限与实际长度')
-  assert.equal(checkIdentityContent('x'.repeat(20), cfg).ok, true, '正好等于上限通过(反阈值)')
+  const longText = 'x'.repeat(21) + '\n尾部'
+  const long = checkIdentityContent(longText, cfg)
+  assert.deepEqual(long, { ok: true, text: longText }, '超过旧上限仍通过,内容原样')
 })
 
 test('身份卡刷新:ENOENT 视为空(这一层关闭);其它读错保留旧镜像并记 identity-read-failed', async () => {
@@ -180,24 +173,22 @@ test('身份卡轮询:按 identityPollSeconds 限流、逐字比对;identityPoll
   })
 })
 
-test('身份卡超长:注入截断但只记一次 identity-oversize(同一长度不重复刷)', async () => {
+test('身份卡超长:全文读取与注入,不写 identity-oversize 截断审计', async () => {
   await withDir(async (dir) => {
     const file = join(dir, 'IDENTITY.md')
-    await writeFile(file, 'x'.repeat(20), 'utf8')
+    const body = 'x'.repeat(50_000) + '\n尾部仍在'
+    await writeFile(file, body, 'utf8')
     const audit = auditSink()
-    const identity = createIdentity({ cfg: { identityFile: file, identityMaxChars: 8 }, audit, logger: quietLogger, env: {} })
+    const identity = createIdentity({ cfg: { identityFile: file, identityMaxChars: 8 }, audit, logger: quietLogger, env: {} }) // 旧上限键忽略
 
     await identity.refresh('boot')
     const rendered = identity.renderText()
-    assert.ok(rendered.includes('…(已截断:超过 identityMaxChars=8)'), '注入会截断并标记(不因超长拒绝注入)')
+    assert.equal(rendered, `${IDENTITY_LEAD}${body}`, '全文进入镜像并原样注入,包括尾部')
+    assert.equal(/已截断|identityMaxChars/.test(rendered), false)
+    assert.equal(identity.current(), body)
     await identity.refresh('poll')
     await identity.refresh('poll')
-    assert.equal(audit.rows.filter((row) => row.kind === 'identity-oversize').length, 1, '同一超长长度只记一次')
-
-    // 长度真的变了 → 再记一次(否则"越改越长"完全看不见)
-    await writeFile(file, 'x'.repeat(30), 'utf8')
-    await identity.refresh('poll')
-    assert.equal(audit.rows.filter((row) => row.kind === 'identity-oversize').length, 2)
+    assert.equal(audit.rows.filter((row) => row.kind === 'identity-oversize').length, 0, '不再有超长截断审计')
   })
 })
 
@@ -206,7 +197,7 @@ test('身份卡保存:归一化 + 单换行落盘 + 镜像与磁盘逐字一致 
     // 目标目录还不存在:保存要自己建父目录(路径可以指向新建的子目录)
     const file = join(dir, 'nested', 'IDENTITY.md')
     const audit = auditSink()
-    const identity = createIdentity({ cfg: { identityFile: file, identityMaxChars: 200 }, audit, logger: quietLogger, env: {} })
+    const identity = createIdentity({ cfg: { identityFile: file }, audit, logger: quietLogger, env: {} })
 
     const saved = await identity.save({ content: '  我叫小北\r\n外号:北北  ' })
     assert.equal(saved.ok, true)
@@ -226,23 +217,31 @@ test('身份卡保存:归一化 + 单换行落盘 + 镜像与磁盘逐字一致 
   })
 })
 
-test('身份卡保存被拒:三关各给 code 与 identity-save-refused 审计,文件与镜像都不动', async () => {
+test('身份卡保存:密钥/注入仍拒收且文件与镜像不动;超过旧上限可全文保存', async () => {
   await withDir(async (dir) => {
     const file = join(dir, 'IDENTITY.md')
     await writeFile(file, '原内容\n', 'utf8')
     const audit = auditSink()
-    const identity = createIdentity({ cfg: { identityFile: file, identityMaxChars: 10 }, audit, logger: quietLogger, env: {} })
+    const identity = createIdentity({ cfg: { identityFile: file, identityMaxChars: 10 }, audit, logger: quietLogger, env: {} }) // 旧上限键忽略
     await identity.refresh('boot')
 
-    for (const [content, code] of [[`密钥 ${SECRET}`, 'secret'], [INJECTION, 'injection'], ['x'.repeat(11), 'length']]) {
+    for (const [content, code] of [[`密钥 ${SECRET}`, 'secret'], [INJECTION, 'injection']]) {
       const refused = await identity.save({ content })
       assert.equal(refused.ok, false, `${code} 应被拒`)
       assert.equal(refused.code, code, '被拒时给出可区分的 code')
       assert.equal(await readFile(file, 'utf8'), '原内容\n', `${code}:文件未被改写`)
       assert.equal(identity.current(), '原内容', `${code}:镜像未被改写`)
     }
-    assert.equal(audit.rows.filter((row) => row.kind === 'identity-save-refused').length, 3, '三关各留一条拒绝审计')
+    assert.equal(audit.rows.filter((row) => row.kind === 'identity-save-refused').length, 2, '两道安全关各留一条拒绝审计')
     assert.ok(audit.rows.filter((row) => row.kind === 'identity-save-refused').every((row) => !row.detail.includes(SECRET)), '审计不抄正文/密钥')
+
+    const longBody = '长'.repeat(25_000) + '\n页面保存的全文尾部'
+    const saved = await identity.save({ content: longBody })
+    assert.equal(saved.ok, true, '不再按字数拒绝保存')
+    assert.equal(saved.chars, longBody.length)
+    assert.equal(await readFile(file, 'utf8'), longBody + '\n', '磁盘完整保留全文与单换行')
+    assert.equal(identity.current(), longBody, '镜像立刻更新为全文')
+    assert.equal(identity.renderText(), `${IDENTITY_LEAD}${longBody}`, '保存后注入全文,无截断标记')
   })
 })
 
@@ -355,14 +354,7 @@ test('外部手改:只换行尾(CRLF / 孤立 CR)不算变更,镜像仍指向新
   })
 })
 
-test('上限归一化:缺省 2000、越界夹到 [1, 20000];max<=0 不注入;运行时值供页面回显', () => {
-  assert.equal(normalizeIdentityMaxChars(undefined), 2000, '直接调用方没传上限 → 默认 2000')
-  assert.equal(normalizeIdentityMaxChars(0), 1, '0 夹到 1(schema 已 min(1),这是运行时第二道)')
-  assert.equal(normalizeIdentityMaxChars(-5), 1)
-  assert.equal(normalizeIdentityMaxChars(50_000), IDENTITY_MAX_CEILING, '超过硬顶夹到 20000')
-  assert.equal(IDENTITY_MAX_CEILING, 20_000, '硬顶与页面预览上限同一个数')
-  assert.equal(normalizeIdentityMaxChars('123'), 123)
-
+test('轮询间隔归一化保留;字数上限与 maxChars 回显已退场,旧 maxChars<=0 也不再吞掉正文', () => {
   assert.equal(normalizeIdentityPollSeconds(0), 1, '0 秒不是每轮重读,夹到 1 秒')
   assert.equal(normalizeIdentityPollSeconds(-2), 1)
   assert.equal(normalizeIdentityPollSeconds(7), 7)
@@ -373,12 +365,12 @@ test('上限归一化:缺省 2000、越界夹到 [1, 20000];max<=0 不注入;运
     logger: quietLogger,
     env: {},
   })
-  assert.equal(identity.maxChars, 20_000, '运行时上限 = 夹后的值(页面快照回显同一个数)')
+  assert.equal('maxChars' in identity, false, '运行时不再有字数上限/页面回显字段')
   assert.equal(identity.pollSeconds, 1, '运行时轮询间隔 = 夹后的值')
 
-  // 上限被显式配成 0 / 负数:宁可不注入,也不能把全文塞进去
-  assert.equal(renderIdentityText({ text: '我叫小北', maxChars: 0 }), '')
-  assert.equal(renderIdentityText({ text: '我叫小北', maxChars: -3 }), '')
+  // 取消字数上限后,旧调用方再传 maxChars=0/-3 也不能变成"整段不注入"。
+  assert.equal(renderIdentityText({ text: '我叫小北', maxChars: 0 }), `${IDENTITY_LEAD}我叫小北`)
+  assert.equal(renderIdentityText({ text: '我叫小北', maxChars: -3 }), `${IDENTITY_LEAD}我叫小北`)
 })
 
 test('配了非空 identityFile 但文件不存在:按空卡 + 一次 stderr 与 identity-file-missing;默认路径缺失不提醒', async () => {
@@ -429,20 +421,25 @@ test('配了非空 identityFile 但文件不存在:按空卡 + 一次 stderr 与
   }
 })
 
-test('超长审计去重键在保存成功后重置:文件又被改回同一长度的超长会重新记一条', async () => {
+test('超长保存后再被外部改回超长:全文进出、无截断审计,外部变更仍被检测', async () => {
   await withDir(async (dir) => {
     const file = join(dir, 'IDENTITY.md')
-    await writeFile(file, 'x'.repeat(20), 'utf8')
+    const externalBody = 'y'.repeat(200) + '\n外部尾部'
+    await writeFile(file, 'x'.repeat(200) + '\n初始尾部', 'utf8')
     const audit = auditSink()
     const identity = createIdentity({ cfg: { identityFile: file, identityMaxChars: 8 }, audit, logger: quietLogger, env: {} })
     await identity.refresh('boot')
-    assert.equal(audit.rows.filter((row) => row.kind === 'identity-oversize').length, 1, '首次超长记一条')
-    assert.equal((await identity.save({ content: '短内容' })).ok, true)
+    assert.ok(identity.current().endsWith('初始尾部'))
+    assert.equal(audit.rows.filter((row) => row.kind === 'identity-oversize').length, 0)
+    const longSave = '保'.repeat(25_000) + '\n保存尾部'
+    assert.equal((await identity.save({ content: longSave })).ok, true)
+    assert.equal(identity.current(), longSave)
 
-    // 外部又改回**同一长度**的超长:去重键已重置,应重新记(否则这次超长完全不可见)
-    await writeFile(file, 'y'.repeat(20), 'utf8')
-    await identity.refresh('poll')
-    assert.equal(audit.rows.filter((row) => row.kind === 'identity-oversize').length, 2, '保存成功后重置去重键')
+    await writeFile(file, externalBody, 'utf8')
+    assert.equal((await identity.refresh('poll')).changed, true, '外部手改长文仍会被捞进来')
+    assert.equal(identity.current(), externalBody)
+    assert.equal(identity.renderText(), `${IDENTITY_LEAD}${externalBody}`)
+    assert.equal(audit.rows.filter((row) => row.kind === 'identity-oversize').length, 0)
   })
 })
 

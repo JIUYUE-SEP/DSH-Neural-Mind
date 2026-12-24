@@ -102,14 +102,18 @@ test('harness 卸载:条件分支切走 = 组件卸载并执行 cleanup;useSyncE
 test('真实卡片 BrowseCard:彻底隐藏确认态挂上的 document keydown 监听,在组件卸载时被 cleanup 摘掉', async () => {
   const row = {
     id: 'm_cleanup_1',
+    kind: 'note',
+    title: '卸载时要摘掉监听的笔记',
+    scopeNote: '测试清理',
     content: '卸载时要摘掉监听的记忆',
-    kind: 'event',
+    blocks: [],
     status: 'active',
     hidden: false,
     readOnly: false,
     workspaceLabel: 'ws-cleanup',
     importance: 5,
     createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-02T00:00:00.000Z',
     source: 'user',
     sourceTier: 'user',
     evidence: [],
@@ -119,7 +123,7 @@ test('真实卡片 BrowseCard:彻底隐藏确认态挂上的 document keydown �
   const harness = createHarness()
   initRuntime(harness.react)
   const router = makeFetchRouter({
-    list: { ok: true, rows: [row], total: 1, facets: { status: { all: 1, active: 1 }, kind: { event: 1 }, workspaces: [] } },
+    list: { ok: true, rows: [row], total: 1, facets: { status: { all: 1, active: 1, archived: 0 }, workspaces: [] } },
     detail: { ok: true, row },
   })
   const previousFetch = globalThis.fetch

@@ -138,7 +138,6 @@ const argValue = (flag) => {
   return value
 }
 const keep = argv.includes('--keep')
-const defaultSmoke = argv.includes('--default-smoke')
 const reportPath = argValue('--report')
 const pluginPath = resolve(argValue('--plugin') ?? process.env.DSH_E2E_PLUGIN ?? REPO)
 let home = argValue('--home')
@@ -162,21 +161,17 @@ const workspace = join(home, 'workspace')
 mkdirSync(workspace, { recursive: true })
 // 插件数据已独立于 DSH_HOME:必须同时隔离,否则真实对话会把 mock 向量、记忆和审计写进用户真实库。
 const dataHome = join(home, 'neural-mind-home')
-// 默认冒烟要预置 SOUL.md 再启动。独立主目录拒绝接管非空且没有所有权标记的目录,所以该模式
-// 显式使用 dataDir=legacy,把预置文件和插件数据都放在本脚本自有的临时 DSH_HOME 旧布局里。
-// 普通 E2E 继续走默认独立主目录,两条路径都不接触真实库。
-const memoryRoot = defaultSmoke ? home : dataHome
+// E2E 始终使用隔离的独立主目录,不接触真实库。
+const memoryRoot = dataHome
 const logsDir = join(home, 'e2e-logs')
 mkdirSync(logsDir, { recursive: true })
 const mockLog = join(home, 'mock-llm.log')
 writeFileSync(mockLog, '', 'utf8')
-if (defaultSmoke) writeFileSync(join(home, 'SOUL.md'), '# E2E SOUL\n\nE2E-SOUL-PERSONA: 回答保持简短。\n', 'utf8')
 console.log(`宿主:${identity.name} ${identity.version}(build ${identity.build})`)
 console.log(`DSH_HOME(隔离):${home}`)
 console.log(`NEURAL_MIND_HOME(隔离):${dataHome}`)
 console.log(`mock bundle:${MOCK_BUNDLE_DIR}`)
 console.log(`plugin:${pluginPath}`)
-if (defaultSmoke) console.log('模式:default-smoke(extractBatchTurns=1,非默认批次;SOUL 开启)')
 
 // ── 命令执行:直接以 Electron-as-node 跑 asar 内的 CLI 入口(asar 对普通 Node 不可见) ──
 function run(label, args, { logFile } = {}) {
@@ -306,11 +301,8 @@ try {
   if (addPlugin.status !== 0) throw new Error(`装插件失败:${addPlugin.stderr.slice(-3000)}`)
   record('install-plugin', addPlugin.stdout.includes('neural-mind'), addPlugin.stdout.trim().split('\n').slice(-2).join(' | '))
 
-  // 3. profile patch:默认模型指向 mock;普通 E2E 关提炼/SOUL 保持确定性;
-  //    --default-smoke 则开启二者,并把批次降到 1(报告里标注非默认批次)。
-  const pluginConfig = defaultSmoke
-    ? '    dataDir: legacy\n    extractEnabled: true\n    extractBatchTurns: 1\n    extractIdleMinutes: 1\n    soulEnabled: true\n'
-    : '    extractEnabled: false\n    soulEnabled: false\n'
+  // 3. profile patch:默认模型指向 mock;关闭后台提炼/SOUL 保持工具调用 E2E 的确定性。
+  const pluginConfig = '    extractEnabled: false\n    soulEnabled: false\n'
   // 端点必须在写 profile 之前起来:配置里要写它的真实端口,而 run1 落盘时就要用它算向量。
   embedEndpoint = await startEmbedEndpoint()
   // 词袋替身的余弦刻度和真实模型不同,注入闸门按替身刻度单独放宽(`BLUE-FALCON-42` 与
@@ -348,9 +340,7 @@ ${pluginConfig}${embedConfig}
   if (dump.status !== 0) throw new Error(`dump-config 失败:${dump.stderr.slice(-3000)}`)
   record('compose-mock-row', dump.stdout.includes('- id: mock-llm') && dump.stdout.includes('neural-mind-test-mock-llm'))
   record('compose-agent-default-model', /- id: agent-default-model[\s\S]{0,120}provider: mock/.test(dump.stdout))
-  record('compose-memory-config', defaultSmoke
-    ? /- id: neural-mind[\s\S]{0,200}extractEnabled: true/.test(dump.stdout)
-    : /- id: neural-mind[\s\S]{0,160}extractEnabled: false/.test(dump.stdout))
+  record('compose-memory-config', /- id: neural-mind[\s\S]{0,160}extractEnabled: false/.test(dump.stdout))
 
   // 4. run1:mock 发一个 memory_remember 工具调用 → 插件在轮内同步落盘
   const run1 = run('05-run1', ['--profile', PROFILE, '--json', RUN1_TASK], { logFile: mockLog })
@@ -396,18 +386,6 @@ ${pluginConfig}${embedConfig}
     else if (row.event === 'request' && groups.length > 0) groups[groups.length - 1].requests.push(row)
   }
   record('mock-registered-each-run', groups.length === 2, `runs=${groups.length}`)
-  if (defaultSmoke) {
-    const soulSeen = mockRows.some((row) => [row.systemPreview, row.systemMessagePreview]
-      .some((text) => typeof text === 'string' && text.includes('E2E-SOUL-PERSONA')))
-    const extractSeen = mockRows.some((row) => row.reason === 'extract')
-    // headless one-shot 可能在后台提炼完成前退出;SOUL 段是装配期事实,可确定性断言。
-    record('soul-section-injected', soulSeen, 'SOUL 段进入 system 消息')
-    console.log(`ⓘ default-smoke(一次性任务): extract request=${extractSeen}; 后台提炼的长驻验收见 N1/release-matrix`)
-    // 断言这个 default-smoke 确实在 profile 层把批次覆盖成 1(不是默认批次);
-    // 读回刚写的 patch 文件校验,不再把 ok 写死成 true。
-    record('default-smoke-batch-override', patchText.includes('extractBatchTurns: 1')
-      && dump.stdout.includes('extractBatchTurns: 1'), 'profile 与 dump-config 都带 extractBatchTurns: 1')
-  }
   const run1Mock = groups[0]?.requests ?? []
   const run2Mock = groups[1]?.requests ?? []
   record('mock-run1-tool-call-then-text', run1Mock.map((row) => row.decision).join(',') === 'tool-call,text', run1Mock.map((row) => `${row.decision}:${row.reason}`).join(','))
@@ -437,7 +415,6 @@ ${pluginConfig}${embedConfig}
     workspace,
     mockBundle: MOCK_BUNDLE_DIR,
     plugin: pluginPath,
-    defaultSmoke,
     runs: {
       run1: { task: RUN1_TASK, sessionId: run1Session.sessionId, exit: run1.status, rows: log1.rows.length, bytes: log1.bytes },
       run2: { task: RUN2_TASK, sessionId: run2Session.sessionId, exit: run2.status, rows: log2.rows.length, bytes: log2.bytes, injectedMessages: injected.length },

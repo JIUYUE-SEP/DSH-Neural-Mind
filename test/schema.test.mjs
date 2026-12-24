@@ -38,10 +38,12 @@ test('domain spec:声明了本次用到的六张表,版本纪律按 §1/§16.3.2
   // v2 → v3(2026-11-09 改名):域名换新 + global 增迁移标记;
   // v3 → v4(2026-11-24,P0 向量按模型存):`vectors[模型指纹]` 语义变更;
   // v4 → v5(2026-12-03,§16):kind 换成 event/pending/rule/soul、删 temporal 等、新增 topic/points。
-  // 破坏点:把版本停在 4 → 这一条红(旧记录形状会以"同名版本不同语义"被读写)。
-  assert.equal(spec.version, 5, '§16 是破坏性语义变更,必须升版本(§1 版本纪律)')
-  assert.equal(DOMAIN_VERSION, 5)
-  assert.deepEqual(spec.compatibleVersions, [1, 2, 3, 4], '旧版本号保留只为了让旧域打开后逐条判非法')
+  // v5 → v6(2026-12-21):memoryRecord / hotEntry 新增可选 tz(写入时区),旧记录缺省合法。
+  // v6 → v7(2026-12-22):hotEntry / outboxItem 新增可选 workspacePath(实际工作目录),旧记录缺省合法。
+  // v7 → v8(2026-12-23):hotEntry / outboxItem 新增可选 branchName(来源 git 分支),旧记录缺省合法。
+  assert.equal(spec.version, 8, '新增可选 branchName 字段按存储版本纪律升到 v8')
+  assert.equal(DOMAIN_VERSION, 8)
+  assert.deepEqual(spec.compatibleVersions, [1, 2, 3, 4, 5, 6, 7], '旧版本号保留,旧域可照常打开读取')
   assert.equal(spec.layout, 'per-record')
   assert.equal(spec.invalidRecords, 'backup-and-skip')
 })
@@ -238,7 +240,7 @@ test('记录 schema:kind 只认 event/pending/rule/soul(fact/lesson/episode 已�
 test('记录 schema:topic / points 被保留且形状受限;points 不单独成条', () => {
   const points = [
     { text: '单批上限是解析侧常量' },
-    { text: '路径要相对', filePaths: ['lib/extract-items.js'] },
+    { text: '路径要相对', filePaths: ['lib/notes-curate.js'] },
   ]
   const parsed = memoryRecord.parse(eventRecord({ points }))
   assert.deepEqual(parsed.points, points, 'points 逐字保留(不被 strip)')
@@ -250,6 +252,26 @@ test('记录 schema:topic / points 被保留且形状受限;points 不单独成�
   // points 元素必须带 text;filePaths 必须是字符串数组。
   assert.throws(() => memoryRecord.parse(eventRecord({ points: [{ filePaths: ['a.js'] }] })), /text/)
   assert.throws(() => memoryRecord.parse(eventRecord({ points: [{ text: 'x', filePaths: 'a.js' }] })), /filePaths/)
+})
+
+test('记录 schema:历史 event/pending 行仍可加载(旧库可打开,不因退役通道整行判非法)', () => {
+  const pending = memoryRecord.parse(eventRecord({
+    id: 'm_old_pending',
+    kind: 'pending',
+    topic: '旧未决',
+    points: [{ text: '历史待定事项' }],
+    status: 'archived',
+  }))
+  assert.equal(pending.id, 'm_old_pending')
+  assert.equal(pending.kind, 'pending')
+  assert.equal(pending.status, 'archived')
+  assert.equal(pending.topic, '旧未决')
+  assert.deepEqual(pending.points, [{ text: '历史待定事项' }])
+
+  const event = memoryRecord.parse(eventRecord({ id: 'm_old_event', kind: 'event', status: 'active' }))
+  assert.equal(event.id, 'm_old_event')
+  assert.equal(event.kind, 'event')
+  assert.equal(event.content, eventRecord().content, '历史 event 正文原样可读')
 })
 
 test('记录 schema:退役字段不再被保留(temporal / supersededBy / expiresAt / validUntil / lastVerifiedAt / todo / noExemption)', () => {

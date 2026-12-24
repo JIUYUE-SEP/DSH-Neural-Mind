@@ -14,10 +14,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { buildInjectQuery, QUERY_CONTEXT_MAX_CHARS } from '../lib/inject.js'
-import { createSearch } from '../lib/search.js'
 import { TurnTracker } from '../lib/turns.js'
 import { parseTimeReference } from '../lib/util.js'
-import { lexicalEmbedder, lexicalVector, testConfig, withLexVectors } from './helpers.mjs'
+import { createTestSearch as createSearch, lexicalEmbedder, lexicalVector, testConfig, withLexVectors } from './helpers.mjs'
 import { createFrozenSearch, loadFrozen } from '../tools/eval-frozen.mjs'
 
 const DAY_MS = 86_400_000
@@ -27,19 +26,32 @@ const embedder = lexicalEmbedder()
 
 function memory(id, content, over = {}) {
   const iso = new Date().toISOString()
+  const createdAt = over.createdAt ?? iso
+  const eventTime = over.eventTime ?? createdAt
   return withLexVectors({
     id,
     content,
-    kind: 'event',
+    kind: 'note',
+    scope: over.scope ?? 'workspace',
+    scopeId: over.scopeId ?? over.workspaceId ?? '/repo/a',
+    title: over.title ?? content,
+    scopeNote: '范围',
+    blocks: [{ id: 'summary', role: 'summary', text: content }],
+    topic: over.topic ?? id,
+    sourceCaptureIds: [],
+    revision: 1,
+    vectorsRevision: 1,
     source: 'user',
     importance: 5,
     confidence: 0.9,
-        eventTime: iso,
+    eventTime,
     workspaceId: '/repo/a',
+    workspaceLabel: 'a',
     sessionId: 's-x',
     evidence: [],
     status: 'active',
-    createdAt: iso,
+    createdAt,
+    updatedAt: over.updatedAt ?? createdAt,
     ...over,
   }, embedder)
 }
@@ -55,7 +67,6 @@ function localWeekStart(offsetWeeks = 0) {
 function createVectorSearch(config = {}) {
   const cfg = testConfig({
     coldStartMinLocal: 0,
-      openingDigest: false,
     ...config,
   })
   const rankCfg = { ...cfg.decay, ...cfg.scoring }
@@ -187,7 +198,6 @@ test('R22 检索口径:拼接后的整句一次性进 embed(没有分段加权)'
   }
   const cfg = testConfig({
     coldStartMinLocal: 0,
-      openingDigest: false,
     relevanceGate: { enabled: false },
   })
   const search = createSearch({ cfg, rankCfg: { ...cfg.decay, ...cfg.scoring }, embedder: recording, logger: { info: () => {} } })

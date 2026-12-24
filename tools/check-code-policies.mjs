@@ -36,7 +36,7 @@ const fileByBase = (base) => Object.entries(code).find(([key]) => key === base |
  * 字符串 "undefined" 再匹配——**缺失性检查因此必然通过**(实测:把 lib/search.js 移走,
  * 那条照样打印"一致")。所以先钉住"被引用的文件都在",缺一个就直接退出码 2。
  */
-const REFERENCED = ['soul.js', 'inject.js', 'sections.js', 'search.js', 'sidecar.js', 'api.js', 'util.js', 'config.js', 'extract.js', 'embed.js', 'index.js', 'provenance.js', 'ops.js', 'replay.js']
+const REFERENCED = ['soul.js', 'inject.js', 'sections.js', 'search.js', 'sidecar.js', 'api.js', 'util.js', 'config.js', 'notes-capture.js', 'embed.js', 'index.js', 'provenance.js', 'ops.js', 'replay.js']
 const absent = REFERENCED.filter((f) => raw[f] === undefined)
 if (absent.length > 0) {
   process.stderr.write(`检查器自检失败:lib/ 里取不到这些被引用的文件 ${absent.join(', ')}——按文件名做的断言会退化成"必然通过"\n`)
@@ -95,12 +95,9 @@ for (const [field, allow] of Object.entries(ALLOWED_DEPS)) {
   check(`§9-2 不引入重依赖(${field})`, `${field} = ${got.join(', ')}`,
     got.join(',') === [...allow].sort().join(','), got.join(','))
 }
-// 2026-12-16 复审:唯一允许的物理删除是提炼落盘临界区里的 rollbackMemoryRecord ——
-// 只回收"本次提炼刚写入、随即发现输入已被 hard forget / 隐藏区间覆盖"的新记录(内容来自
-// 用户明确忘掉的对话,留 hidden 存档反而违背硬遗忘);其余任何地方都不许 memories.delete。
-const withoutRollback = all.replace(/async function rollbackMemoryRecord\(id\) \{[\s\S]*?\n  \}/, '')
-check('§9-9 记忆不物理删除', 'lib/ 里无 memories.delete(仅提炼落盘竞态回滚本次新建的 rollbackMemoryRecord 除外)',
-  !/memories\.delete\(/.test(withoutRollback))
+// 旧提炼落盘的回滚特例随旧管线删除;现在存储域任何地方都不做物理 delete。
+check('§9-9 记忆不物理删除', 'lib/ 里无 memories.delete(旧管线回滚除外条款已随旧提炼移除)',
+  !/memories\.delete\(/.test(all))
 check('§9-23 不做路级交集', 'lib/search.js 可执行代码里无交集逻辑', !/intersect/i.test(code['search.js']))
 
 // ── §4.4 SOUL:常量与写盘语义 ─────────────────────────────────────────────
@@ -117,19 +114,21 @@ check('§4.4 手改探测用内容比对(非 mtime)', '变更检测是 `disk ===
   && raw['soul.js'].split('\n').filter((l) => /mtimeMs/.test(l)).every((l) => /ORPHAN_MIN_AGE_MS|tooOld/.test(l)))
 check('§4.4 日预算按 agent 当日现算', 'soul.js 有 dailyUsed + author === agent', /author === 'agent'/.test(raw['soul.js']))
 
-// ── §5 闸门与边车 ────────────────────────────────────────────────────────
-check('§5 闸门只作用于注入', "必须命中完整表达式 `gate.enabled === true && purpose === 'inject'`",
-  /gate\.enabled === true && purpose === 'inject'/.test(code['search.js']))
-check('§5 闸门:单路余弦下限(2026-11-24 纯向量)',
-  'search.js 的闸门只按 soloCos 过滤 vectorHits,不再引用任何 BM25 原始分',
-  /if \(gateWanted\) \{/.test(code['search.js'])
-  && /gate\.soloCos/.test(code['search.js'])
-  && !/bm25RawOf/.test(code['search.js'])
-  && !/consensusBm25/.test(code['search.js']))
-check('§5 纯向量单路:没有向量路就不召回、BM25 索引已移除(2026-11-24)',
-  'search.js 有 vectorAvailable 早返回 + vectorReady 导出;不再 import Bm25Index/引用 tokenize;bm25.js 已删除',
-  /if \(!\(await vectorAvailable\(\)\)\) return null/.test(code['search.js'])
+// ── §5 单一语义路径(2026-12-21):embedding 粗召回 → 重排 → 重排分唯一门槛 ─────
+check('§5 语义检索只有 embedding + 必需重排一条路',
+  'search.js 有 semanticStatus / rerankState 早返回 failSemantic;已无两套余弦门槛(relevanceGate / soloCos / gateSoloCos)',
+  /function semanticStatus\(\)/.test(code['search.js'])
+  && /function rerankState\(\)/.test(code['search.js'])
+  && /failSemantic\(/.test(code['search.js'])
+  && !/relevanceGate/.test(all)
+  && !/gateSoloCos/.test(all)
+  && !/soloCos/.test(all)
+  && !/bm25RawOf/.test(code['search.js']))
+check('§5 没有向量路或重排未就绪都不召回、BM25 索引已移除',
+  'search.js 有 vectorAvailable 早返回 + vectorReady 导出 + 缺重排时 failSemantic;不再 import Bm25Index/引用 tokenize;bm25.js 已删除',
+  /if \(!\(await vectorAvailable\(\)\)\)/.test(code['search.js'])
   && /vectorReady: vectorAvailable/.test(code['search.js'])
+  && /if \(!state\.ready\) return failSemantic/.test(code['search.js'])
   && !/Bm25Index/.test(code['search.js'])
   && !/\btokenize\b/.test(code['search.js'])
   && code['bm25.js'] === undefined)
@@ -139,24 +138,23 @@ check('§5 向量维度防呆:端点维度变化记账 + 检索跳过旧维向�
   && /noteDegraded/.test(code['embed.js'])
   && /queryDim/.test(code['search.js'])
   && /dimMismatch \+= 1/.test(code['search.js']))
-check('§10 闸门参数默认值(2026-11-24 纯向量后 2 项)', JSON.stringify(cfg.relevanceGate),
-  JSON.stringify(cfg.relevanceGate) === JSON.stringify({ enabled: true, soloCos: 0.55 }))
+check('§10 唯一注入门槛默认值(2026-12-21:重排分 0.001)', String(cfg.rerank?.injectMinRelevance),
+  cfg.relevanceGate === undefined && cfg.rerank?.injectMinRelevance === 0.001)
 check('§3.2 长回合整理输入默认值(v1.21 R8a)', 'extractToolOutputMaxChars=8000 / hotBufferTurnMaxChars=32768 / extractMaxInputChars=65536',
   cfg.extractToolOutputMaxChars === 8000 && cfg.hotBufferTurnMaxChars === 32768 && cfg.extractMaxInputChars === 65536,
   `${cfg.extractToolOutputMaxChars}/${cfg.hotBufferTurnMaxChars}/${cfg.extractMaxInputChars}`)
 check('§3.1 关掉提炼后的 L0 上限默认值(v1.23 R16)', 'hotBufferUndigestedTtlHours=168(0=关闭) / extractEnabled=true / 死信 TTL=48h',
   cfg.hotBufferUndigestedTtlHours === 168 && cfg.extractEnabled === true && cfg.hotBufferTtlHours === 48,
   `${cfg.hotBufferUndigestedTtlHours}/${cfg.extractEnabled}/${cfg.hotBufferTtlHours}`)
-check('§4.2 来源三段判定(v1.24 R13b)', 'schema 有 unknown 来源 + confirmedByUser 可选字段;provenance 有角色/原话判定;tools 有 userQuote;index 有旧记录回填',
+check('§4.2 来源档位保留兼容', 'schema 保留 source=unknown / confirmedByUser 历史字段;provenance 只导出 sourceTier 供只读展示;新笔记/律法不读取旧来源判定',
   /'unknown'/.test(raw['schema.js'])
   && /confirmedByUser/.test(raw['schema.js'])
-  && /userQuoteMatches/.test(raw['provenance.js'])
-  && /verifyUserQuote/.test(fileByBase('remember.js'))
-  && /sourceRemapVersion/.test(raw['index.js']), '', '强')
+  && /export function sourceTier\(/.test(raw['provenance.js'])
+  && !/userQuoteMatches|batchRoleOf|rolesOfSessionRange/.test(raw['provenance.js'])
+  && !/verifyUserQuote|userQuoteMatches/.test(fileByBase('remember.js')), '', '强')
 check('§10 工作区范围与召回总开关默认值(v1.14)',
   `autoRecall=${cfg.autoRecall} disabledWorkspaces=${JSON.stringify(cfg.disabledWorkspaces)}`,
   cfg.autoRecall === true && Array.isArray(cfg.disabledWorkspaces) && cfg.disabledWorkspaces.length === 0, '', '强')
-check('§4.2 openingDigest 默认关(v1.13)', String(cfg.openingDigest), cfg.openingDigest === false, '', '强')
 check('§5 边车端口已听则不插手', 'sidecar.js 有 embed-sidecar-external', /embed-sidecar-external/.test(raw['sidecar.js']))
 check('§5 边车靠 stdin EOF 收尸', 'watchdog 脚本用 cat 阻塞在 stdin', /cat > \/dev\/null/.test(raw['sidecar.js']))
 
@@ -208,11 +206,11 @@ check('§13 v1.15 记忆页 10 页签 + 懒挂载', 'shell.js 的 TABS 恰为 10
 
 // ── R15a 整理过程可见(v1.25)─────────────────────────────────────────────
 // 只验"接线确实存在":stats 带 lastExtract/drops、失败写 extract-failed、总览健康检查真的读它。
-// 行为正确性(失败原因/限频/丢弃计数)由 test/extract-visibility.test.mjs 守。
-check('§3.2 整理过程可见(v1.25 R15a)', 'extract.js 有 lastExtract/drops/extract-failed;api/observe.js 的 stats 透出;总览健康检查读 lastExtract',
-  /lastExtract/.test(code['extract.js'])
-  && /extract-failed/.test(code['extract.js'])
-  && /drops/.test(code['extract.js'])
+// 行为正确性(失败原因/限频/丢弃计数)由 notes-pipeline/notes-curation-fixes/outbox-retry 等现行测试守。
+check('§3.2 纪要采集过程可见(旧提炼移除后迁移)', 'notes-capture.js 有 lastExtract/drops/capture-failed;api/observe.js 的 stats 透出;总览健康检查读 lastExtract',
+  /lastExtract/.test(code['notes-capture.js'])
+  && /capture-failed/.test(code['notes-capture.js'])
+  && /drops/.test(code['notes-capture.js'])
   // 总览页签拆分后 stats 在 api/observe.js;按 basename 取,断言语义不变:观测模块确实透出整理状态。
   && /lastExtract/.test(fileByBase('observe.js'))
   // 客户端拆分后,健康检查在 overview-card.js 或 overview-health.js(纯判定模块)里;
@@ -227,15 +225,15 @@ check('§3.2 整理过程可见(v1.25 R15a)', 'extract.js 有 lastExtract/drops/
 // (状态变更仍在 ops.js、展开仍在唯一实现处;replay.js 已进上面的自检名单)。
 const opsCode = raw['ops.js'] ?? fileByBase('ops.js')
 const replayCode = raw['replay.js'] ?? fileByBase('replay.js')
-check('§4.3 记忆管理操作与来源追溯(v1.26 R1a)', 'ops.js 有 archive/restore/setSensitive/hardForget;replay.js 有 expandOriginal;api.js 有 action 分发;api/memories.js 有来源字段;browse-card 有按钮;tools 复用 ops',
-  ['archive', 'restore', 'setSensitive', 'hardForget']
+check('§4.3 现行记忆管理操作与热缓冲来源追溯', 'ops.js 有 archive/restore/hardForget;replay.js 有 expandOriginal;api.js 有 action 分发;api/memories.js 只给热缓冲展开来源;browse-detail 有归档按钮;tools 复用 ops',
+  ['archive', 'restore', 'hardForget']
     .every((name) => new RegExp(`function ${name}\\(`).test(opsCode))
   && /function expandOriginal\(/.test(replayCode)
   && /case 'archive'/.test(fileByBase('api.js'))
   && /case 'expandSource'/.test(fileByBase('api.js'))
-  // 来源追溯字段(sessionId)随「记忆」页签搬进 api/memories.js(detail / expandSource 真在用);
-  // 路由壳仍钉 case 字面量,来源字段钉处理模块——比原来"整文件里出现即可"更严,不放宽。
+  // 来源展开只服务 L0 热缓冲(旧事件/未决的存储级来源区间已退役)。
   && /sessionId/.test(fileByBase('memories.js'))
+  && !/setSensitive/.test(fileByBase('memories.js') + '\n' + fileByBase('browse-detail.js') + '\n' + opsCode)
   // 客户端拆分后,详情页按钮在 browse-card.js(列表)或 browse-detail.js(详情视图)里;
   // 两边一起看,断言口径不变:归档/展开来源的按钮真的存在且接到对应 action。
   && /data-action": "memory-archive"/.test(fileByBase('browse-card.js') + '\n' + fileByBase('browse-detail.js'))

@@ -1,9 +1,41 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { createSearch } from '../lib/search.js'
+import { createSearch as rawCreateSearch } from '../lib/search.js'
 import { eligible } from '../lib/access.js'
 import { DAY_MS } from '../lib/util.js'
-import { lexicalEmbedder, testConfig, withLexVectors, withVectors } from './helpers.mjs'
+import { lexicalEmbedder, lexicalVector, testConfig, withLexVectors, withVectors } from './helpers.mjs'
+
+const rerankFixtures = new Map()
+function lexicalCosine(query, doc) {
+  const q = lexicalVector(String(query ?? ''))
+  const d = lexicalVector(String(doc ?? ''))
+  let sum = 0
+  for (let i = 0; i < q.length; i += 1) sum += q[i] * d[i]
+  return sum
+}
+/** 旧排序/过滤用例用来复现 embedding 粗召回 → 重排打分的测试替身;显式传入的 reranker 原样使用。 */
+function defaultReranker() {
+  return {
+    isReady: () => true,
+    describe: () => ({ status: 'ready', failure: '', modelPath: '/fake/lex-reranker.gguf' }),
+    load: async () => true,
+    lastFailure: () => '',
+    dispose: async () => {},
+    rank: async (query, docs) => ({
+      scores: docs.map((doc) => (rerankFixtures.has(doc) ? rerankFixtures.get(doc) : lexicalCosine(query, doc))),
+      elapsedMs: 1,
+    }),
+  }
+}
+function createSearch(deps) {
+  const rerank = { ...(deps.cfg.rerank ?? {}) }
+  if ((rerank.modelPath ?? '') === '' && rerank.enabled !== false) rerank.modelPath = '/fake/lex-reranker.gguf'
+  return rawCreateSearch({
+    ...deps,
+    cfg: { ...deps.cfg, rerank },
+    reranker: deps.reranker === undefined ? defaultReranker() : deps.reranker,
+  })
+}
 
 const cfg = testConfig(undefined)
 const rankCfg = { ...cfg.decay, ...cfg.scoring }
@@ -22,33 +54,47 @@ const embedder = lexicalEmbedder()
 const noEmbedder = { available: async () => false, model: '', embedQuery: async () => null, embedChunks: async () => undefined }
 
 function memory(over) {
+  const createdAt = over.createdAt ?? isoDaysAgo(1)
+  const eventTime = over.eventTime ?? createdAt
+  const workspaceId = over.workspaceId ?? '/repo/a'
+  const scope = over.scope ?? 'workspace'
   return withLexVectors({
     id: over.id,
     content: over.content,
-    kind: 'event',
+    kind: 'note',
+    scope,
+    scopeId: over.scopeId ?? (scope === 'global' ? '__global__' : workspaceId),
+    title: over.title ?? over.topic ?? over.id,
+    scopeNote: '范围',
+    blocks: [{ id: 'summary', role: 'summary', text: over.content }],
+    topic: '依赖管理',
+    sourceCaptureIds: [],
+    revision: 1,
+    vectorsRevision: 1,
     source: 'user',
     importance: 5,
     confidence: 0.9,
-    topic: '依赖管理',
-    eventTime: isoDaysAgo(1),
-    workspaceId: '/repo/a',
-    workspaceLabel: 'a',
+    eventTime,
+    workspaceId,
+    workspaceLabel: over.workspaceLabel ?? (workspaceId === '/repo/a' ? 'a' : workspaceId),
     sessionId: 's1',
     evidence: [],
     status: 'active',
-    createdAt: isoDaysAgo(1),
+    createdAt,
+    updatedAt: over.updatedAt ?? eventTime,
     ...over,
   }, embedder)
 }
 
-test('检索硬过滤(§5.4):hidden 全域不可见;sensitive 不跨域;private 只进不出;archived 仅 recall', async () => {
+test('检索硬过滤(§5.4):hidden 全域不可见;sensitive 不跨域;private 只进不出;archived 不入现行语料', async () => {
   const cfgPriv = testConfig({ privateWorkspaces: ['/repo/priv'], sensitiveNoCross: true, relevanceGate: { enabled: false } })
   const searchPriv = createSearch({ cfg: cfgPriv, rankCfg: { ...cfgPriv.decay, ...cfgPriv.scoring }, embedder, logger: console })
   searchPriv.upsertMemory(memory({ id: 'm_hidden', content: '隐藏的记忆 pnpm', hidden: true }))
-  searchPriv.upsertMemory(memory({ id: 'm_sensitive', content: '敏感的记忆 pnpm', sensitive: true, workspaceId: '/repo/b', workspaceLabel: 'b' }))
+  searchPriv.upsertMemory(memory({ id: 'm_sensitive', content: '敏感的记忆 pnpm', sensitive: true, scope: 'global', workspaceId: '/repo/b', workspaceLabel: 'b' }))
   searchPriv.upsertMemory(memory({ id: 'm_private', content: '私有的记忆 pnpm', workspaceId: '/repo/priv', workspaceLabel: 'priv' }))
   searchPriv.upsertMemory(memory({ id: 'm_archived', content: '已归档的记忆 pnpm', status: 'archived' }))
   searchPriv.upsertMemory(memory({ id: 'm_normal', content: '正常的记忆 pnpm' }))
+  assert.equal(searchPriv.has('m_archived'), false, 'archived 主题笔记不进检索语料(upsertMemory 移除)')
 
   const fromA = { workspaceId: '/repo/a', sessionId: 's2' }
   const hits = await searchPriv.search({ query: 'pnpm', current: fromA, purpose: 'inject', limit: 10 })
@@ -57,7 +103,7 @@ test('检索硬过滤(§5.4):hidden 全域不可见;sensitive 不跨域;private 
 
   const recalled = await searchPriv.search({ query: 'pnpm', current: fromA, purpose: 'recall', includeArchived: true, limit: 10 })
   const rids = recalled.map((h) => h.id)
-  assert.ok(rids.includes('m_archived'), 'archived recall 可见')
+  assert.ok(!rids.includes('m_archived'), 'archived 即使显式 includeArchived 也不在现行检索语料里')
   assert.ok(!rids.includes('m_hidden'), 'hidden recall 也不可见')
 
   // 本地视角:sensitive 本地照常;private 本地可见
@@ -67,7 +113,7 @@ test('检索硬过滤(§5.4):hidden 全域不可见;sensitive 不跨域;private 
   assert.ok(fromPriv.some((h) => h.id === 'm_private'), 'private 本地可见')
 })
 
-test('主人视角(purpose:owner):除 hidden 外全池可见;语义与字面同一批(C5/C6)', async () => {
+test('主人视角(purpose:owner):除 hidden / 不入语料的 archived 外全池可见;语义与字面同一批(C5/C6)', async () => {
   // 记忆页三条路(列表 / 语义 / 字面)必须看到同一批记录:归档、隐私、sensitive 都在,
   // 只排除 hard forget 的 hidden。以前 ownerView 先 return true,hidden 也被搜出来;
   // 字面路又没传 purpose,隐私与 sensitive 全被默认域过滤掉——两处都要锁死。
@@ -78,7 +124,9 @@ test('主人视角(purpose:owner):除 hidden 外全池可见;语义与字面同�
   ownerSearch.upsertMemory(memory({ id: 'm_arch', content: 'pnpm owner', status: 'archived' }))
   ownerSearch.upsertMemory(memory({ id: 'm_hidden', content: 'pnpm owner', hidden: true }))
 
-  const visible = ['m_arch', 'm_priv', 'm_sens']
+  assert.equal(ownerSearch.has('m_arch'), false, 'archived 不再进语料')
+  assert.equal(ownerSearch.has('m_hidden'), false, 'hidden 不进语料')
+  const visible = ['m_priv', 'm_sens']
   const semantic = await ownerSearch.search({ query: 'pnpm owner', purpose: 'owner', limit: 10 })
   assert.deepEqual(semantic.map((hit) => hit.id).sort(), visible, '语义:除 hidden 外全池可见')
   const literal = await ownerSearch.literal({ needle: 'pnpm owner', purpose: 'owner', limit: 10 })
@@ -92,10 +140,10 @@ test('主人视角(purpose:owner):除 hidden 外全池可见;语义与字面同�
 test('R4(0.6.6):默认配置 sensitive 开关关闭——标记不拦跨域;显式打开仍拦', async () => {
   // 默认(sensitiveNoCross=false):标了 sensitive 的技术记忆可跨工作区带入(R4 的目的)
   const searchDefault = createSearch({ cfg: cfgNoGate, rankCfg: rankNoGate, embedder, logger: console })
-  searchDefault.upsertMemory(memory({ id: 'm_marked', content: '标了敏感的 pnpm 技术记忆', sensitive: true, workspaceId: '/repo/b', workspaceLabel: 'b' }))
+  searchDefault.upsertMemory(memory({ id: 'm_marked', content: '标了敏感的 pnpm 技术记忆', sensitive: true, scope: 'global', workspaceId: '/repo/b', workspaceLabel: 'b' }))
   const fromA = { workspaceId: '/repo/a', sessionId: 's2' }
   const openHits = await searchDefault.search({ query: 'pnpm', current: fromA, purpose: 'inject', limit: 10 })
-  assert.ok(openHits.some((h) => h.id === 'm_marked'), '默认配置下 sensitive 标记不拦跨域(R4)')
+  assert.ok(openHits.some((h) => h.id === 'm_marked'), '默认配置下 sensitive 标记不拦跨域的全局笔记(R4)')
 
   // 显式打开开关:同一份池子恢复跨域拦截(机制未删,只是默认关)
   const cfgStrict = testConfig({ sensitiveNoCross: true, relevanceGate: { enabled: false } })
@@ -105,7 +153,7 @@ test('R4(0.6.6):默认配置 sensitive 开关关闭——标记不拦跨域;显�
     embedder,
     logger: console,
   })
-  searchStrict.upsertMemory(memory({ id: 'm_marked', content: '标了敏感的 pnpm 技术记忆', sensitive: true, workspaceId: '/repo/b', workspaceLabel: 'b' }))
+  searchStrict.upsertMemory(memory({ id: 'm_marked', content: '标了敏感的 pnpm 技术记忆', sensitive: true, scope: 'global', workspaceId: '/repo/b', workspaceLabel: 'b' }))
   const blocked = await searchStrict.search({ query: 'pnpm', current: fromA, purpose: 'inject', limit: 10 })
   assert.ok(!blocked.some((h) => h.id === 'm_marked'), '打开开关后仍跨域拦截')
 })
@@ -140,13 +188,14 @@ test('D5 停用工作区:旧记录对自动召回/注入/工具检索全域不�
 
   const fromOther = { workspaceId: '/repo/a', sessionId: 's2' }
   const fromOff = { workspaceId: '/repo/off/app', sessionId: 's3' }
-  for (const current of [fromOther, fromOff]) {
+  // 启用的别的项目仍能看到启用区笔记;在停用区里看,停用记录与其它工作区的工作区笔记都不可见。
+  for (const [current, expected] of [[fromOther, ['m_on']], [fromOff, []]]) {
     const hits = await s.search({ query: 'pnpm', current, purpose: 'inject', limit: 10 })
-    assert.deepEqual(hits.map((h) => h.id), ['m_on'], `停用区记录不得被注入(当前=${current.workspaceId})`)
+    assert.deepEqual(hits.map((h) => h.id), expected, `停用区记录不得被注入(当前=${current.workspaceId})`)
     const recalled = await s.search({ query: 'pnpm', current, purpose: 'recall', limit: 10 })
-    assert.deepEqual(recalled.map((h) => h.id), ['m_on'], `停用区记录不得被 recall(当前=${current.workspaceId})`)
+    assert.deepEqual(recalled.map((h) => h.id), expected, `停用区记录不得被 recall(当前=${current.workspaceId})`)
     const literal = await s.literal({ needle: 'pnpm', current, purpose: 'recall', limit: 10 })
-    assert.deepEqual(literal.map((h) => h.id), ['m_on'], `字面检索同样不可见(当前=${current.workspaceId})`)
+    assert.deepEqual(literal.map((h) => h.id), expected, `字面检索同样不可见(当前=${current.workspaceId})`)
   }
 
   // owner 管理视图:除 hidden 外全池可见,停用工作区的旧记录照样能列出/搜到。
@@ -164,38 +213,50 @@ test('D5 停用工作区:旧记录对自动召回/注入/工具检索全域不�
   assert.equal(eligible(item, { ...baseOpts, ownerView: false }), false, '非 owner 一律不可见')
   assert.equal(eligible(item, { ...baseOpts, ownerView: true }), true, 'owner 观点仍可见')
   assert.equal(s.canAccess(item.record, 'mem', { current: fromOff, includeArchived: true }), false, '工具 ID 直达也拒绝停用区记录')
-  assert.equal(s.canAccess(s.get('m_on').record, 'mem', { current: fromOff, includeArchived: true }), true, '对照:启用区记录照常可访问')
+  assert.equal(s.canAccess(s.get('m_on').record, 'mem', { current: fromOther, includeArchived: true }), true, '对照:所属工作区的笔记照常可访问')
+  assert.equal(s.canAccess(s.get('m_on').record, 'mem', { current: fromOff, includeArchived: true }), false, '工作区主题笔记不跨工作区直达')
 })
 
-test('默认检索（不传 workspaceOnly）仍是全池：异地记忆照常可搜', async () => {
+test('默认检索（不传 workspaceOnly）仍是全池：全局笔记照常可搜,工作区笔记仍只在所属工作区可见', async () => {
   // §16.11.1 的"同工作区优先"是注入编排的两遍检索，不是把 search() 改成只搜本地：
   // 手动 recall / 记忆页 / 第二遍回退都靠默认全池。这条锁住默认参数不会被顺手改窄。
   const search = createSearch({ cfg: cfgNoGate, rankCfg: rankNoGate, embedder, logger: console })
-  search.upsertMemory(memory({ id: 'm_remote', content: '异地的 pnpm 记忆', workspaceId: '/repo/b' }))
+  search.rebuild([
+    memory({ id: 'm_local', content: '本地的 pnpm 记忆' }),
+    memory({ id: 'm_remote_global', content: '异地的 pnpm 全局笔记', scope: 'global', workspaceId: '/repo/b', workspaceLabel: 'b' }),
+    memory({ id: 'm_remote_ws', content: '异地的 pnpm 工作区笔记', workspaceId: '/repo/b', workspaceLabel: 'b' }),
+  ], [])
   const hits = await search.search({ query: 'pnpm', current: { workspaceId: '/repo/a', sessionId: 's' }, purpose: 'inject', limit: 5 })
-  assert.equal(hits.length, 1, '默认全池,异地记忆可见')
+  assert.deepEqual(hits.map((h) => h.id).sort(), ['m_local', 'm_remote_global'], '默认不限制同域:全局笔记跨域可见,异地工作区笔记由可见性边界挡住')
 })
 
-test('同工作区优先（第一遍）：只留同域 + entity=user 的异地偏好；recall 不受影响', async () => {
-  // §16.11.1：注入的第一遍只取 `workspaceId` 相同的记录；`entity='user'` 的偏好
-  // 天然跨项目，不受此限。回退（第二遍）由 inject.js 在"可注入集合为空"时发起，
-  // 这里只锁 search 侧的两遍过滤口径。
+test('同工作区优先（第一遍）：注入只留同域笔记/全局笔记/同域热缓冲；recall 不受影响', async () => {
+  // §16.11.1：注入的第一遍只取 `workspaceId` 相同的记录；现行语料里跨工作区的只有
+  // 全局笔记(显式放行)与热缓冲(只在全池/回退/recall 可见)。回退（第二遍）由 inject.js
+  // 在"可注入集合为空"时发起，这里只锁 search 侧的两遍过滤口径。
   const search = createSearch({ cfg: cfgNoGate, rankCfg: rankNoGate, embedder, logger: console })
+  const hotRemote = withLexVectors({
+    id: 'hb_remote', sessionId: 's-hot', workspaceId: '/repo/b', workspaceLabel: 'b',
+    turn: 1, startSeq: 1, endSeq: 2, content: 'pnpm 异地热缓冲', digested: false, createdAt: isoDaysAgo(0),
+  }, embedder)
   search.rebuild([
-    memory({ id: 'm_local', content: 'pnpm 本地事件' }),
-    memory({ id: 'm_remote', content: 'pnpm 异地事件', workspaceId: '/repo/b', workspaceLabel: 'b' }),
-    memory({ id: 'm_user_remote', content: 'pnpm 异地用户偏好', workspaceId: '/repo/b', workspaceLabel: 'b', entity: 'user' }),
+    memory({ id: 'm_local', content: 'pnpm 本地笔记' }),
+    memory({ id: 'm_remote', content: 'pnpm 异地笔记', workspaceId: '/repo/b', workspaceLabel: 'b' }),
+    memory({ id: 'm_global_remote', content: 'pnpm 异地全局笔记', scope: 'global', workspaceId: '/repo/b', workspaceLabel: 'b', entity: 'user' }),
     memory({ id: 'm_pending_local', content: 'pnpm 本地未决', kind: 'pending' }),
-  ], [])
+    memory({ id: 'm_event_local', content: 'pnpm 本地事件', kind: 'event' }),
+  ], [hotRemote])
+  assert.equal(search.has('m_pending_local'), false, '旧未决不进语料')
+  assert.equal(search.has('m_event_local'), false, '旧事件不进语料')
   const current = { workspaceId: '/repo/a', sessionId: 's' }
   const first = await search.search({ query: 'pnpm', current, purpose: 'inject', workspaceOnly: true, limit: 10 })
-  assert.deepEqual(first.map((h) => h.id).sort(), ['m_local', 'm_pending_local', 'm_user_remote'],
-    '第一遍：本地事件/未决 + entity=user 异地偏好；普通异地事件不出现')
+  assert.deepEqual(first.map((h) => h.id).sort(), ['m_global_remote', 'm_local'],
+    '第一遍：本地笔记 + 全局笔记；异地工作区笔记与异地热缓冲不出现')
   const full = await search.search({ query: 'pnpm', current, purpose: 'inject', limit: 10 })
-  assert.deepEqual(full.map((h) => h.id).sort(), ['m_local', 'm_pending_local', 'm_remote', 'm_user_remote'],
-    '第二遍/默认：全池都可见（回退由编排层决定）')
+  assert.deepEqual(full.map((h) => h.id).sort(), ['hb_remote', 'm_global_remote', 'm_local'],
+    '第二遍/默认：全池热缓冲可见；异地工作区笔记仍受工作区边界约束')
   const recall = await search.search({ query: 'pnpm', current, purpose: 'recall', workspaceOnly: true, limit: 10 })
-  assert.deepEqual(recall.map((h) => h.id).sort(), ['m_local', 'm_pending_local', 'm_remote', 'm_user_remote'],
+  assert.deepEqual(recall.map((h) => h.id).sort(), ['hb_remote', 'm_global_remote', 'm_local'],
     '手动召回/记忆页不受"同工作区优先"约束（workspaceOnly 只对注入生效）')
 })
 
@@ -228,11 +289,24 @@ test('行为律法不进检索语料：upsert 被忽略，owner 视角/字面/�
   // 另一条入口（rebuild / literal / owner）会把 staged 规则当普通命中注入，等于"没确认就生效"。
   const search = createSearch({ cfg: cfgNoGate, rankCfg: rankNoGate, embedder, logger: console })
   search.upsertMemory(memory({ id: 'm_rule', content: 'pnpm 规则候选', kind: 'rule', status: 'staged', stagedBy: 'model' }))
+  search.upsertMemory(memory({ id: 'm_event', content: 'pnpm 旧事件', kind: 'event' }))
+  search.upsertMemory(memory({ id: 'm_pending', content: 'pnpm 旧未决', kind: 'pending' }))
+  search.upsertMemory(memory({ id: 'm_soul', content: 'pnpm SOUL 提议', kind: 'soul' }))
   assert.equal(search.has('m_rule'), false, 'upsertMemory 直接忽略 rule（不进语料）')
+  assert.equal(search.has('m_event'), false, '旧事件不进语料')
+  assert.equal(search.has('m_pending'), false, '旧未决不进语料')
+  assert.equal(search.has('m_soul'), false, 'SOUL 提议不进语料')
   assert.equal(search.size, 0, '语料池没有它')
   // rebuild 是第二条入口：从存储重建时也必须排除。
-  search.rebuild([memory({ id: 'm_rule2', content: 'pnpm 已确认规则', kind: 'rule', status: 'active' })], [])
+  search.rebuild([
+    memory({ id: 'm_rule2', content: 'pnpm 已确认规则', kind: 'rule', status: 'active' }),
+    memory({ id: 'm_event2', content: 'pnpm 历史事件', kind: 'event' }),
+    memory({ id: 'm_pending2', content: 'pnpm 历史未决', kind: 'pending' }),
+  ], [])
   assert.equal(search.has('m_rule2'), false, 'rebuild 同样排除 rule')
+  assert.equal(search.has('m_event2'), false, 'rebuild 排除旧事件')
+  assert.equal(search.has('m_pending2'), false, 'rebuild 排除旧未决')
+  assert.equal(search.size, 0)
   const semantic = await search.search({ query: 'pnpm', purpose: 'owner', limit: 10 })
   assert.equal(semantic.some((h) => h.record.kind === 'rule'), false, 'owner 语义搜索也不含 rule')
   const literal = await search.literal({ needle: 'pnpm', purpose: 'owner', limit: 10 })
@@ -272,12 +346,7 @@ test('filter-only list:纯时间窗/纯 session 可枚举', async () => {
   assert.deepEqual(byTime.map((h) => h.id), ['m_t1'])
 })
 
-// ── 绝对相关性闸门(§5 v1.9 / 2026-11-24 裁决)──────────────────────────────────
-// 纯向量单路之后闸门只剩 `{ enabled, soloCos }`:注入路径要求 `cos ≥ soloCos`,
-// recall 不受影响;候选及格线 `vectorMinScore` 在向量路内部(先于闸门)。
-
-/** 闸门配置:与默认一致,写全两个键,任何"把共识线加回来"的改动都会让下面用例失真。 */
-const gateCfg = { enabled: true, soloCos: 0.55 }
+// ── 唯一注入门槛(2026-12-21):embedding 粗召回 → 重排打分 → 重排分门槛 ──────────
 
 /** 可控 embedder:查询向量固定 [1,0],便于用 withCos() 精确构造"命中余弦"。 */
 function vectorEmbedder() {
@@ -296,81 +365,75 @@ function vectorEmbedder() {
 function withCos(record, cos) {
   const y = Math.sqrt(Math.max(0, 1 - cos * cos))
   // 向量挂在**当前模型**的组下(0.7.0):检索按模型键取向量,写旧字段 chunks 会变成"这条没有向量"。
-  return withVectors(record, 'test-model', [{ text: record.content, embedding: [cos, y] }])
+  const made = withVectors(record, 'test-model', [{ text: record.content, embedding: [cos, y] }])
+  rerankFixtures.set(made.content, cos)
+  return made
 }
 
-test('闸门:开关真的生效——关掉时弱条目照常注入,打开时同一夹具被挡', async () => {
-  // 夹具:内容跟查询不沾边,向量 cos 0.40(< soloCos 0.55)。闸门只认余弦,
-  // 所以"内容与查询逐字相同"的夹具区分不了开关——这里刻意让两者都不沾边。
-  const record = withCos(memory({ id: 'm_weak', content: '完全不相干的内容' }), 0.4)
-  const build = (enabled) => createSearch({
-    cfg: { ...cfg, relevanceGate: { ...gateCfg, enabled } },
-    rankCfg, embedder: vectorEmbedder(), logger: { info: () => {} },
-  })
-  const query = { query: '红烧肉怎么做才好吃', purpose: 'inject', current: { workspaceId: 'w', sessionId: 's' } }
-  const off = build(false)
-  off.rebuild([record], [])
-  assert.equal((await off.search(query)).length, 1, '闸门关闭 → 弱条目照样注入')
-  const on = build(true)
-  on.rebuild([record], [])
-  assert.equal((await on.search(query)).length, 0, '同一夹具在闸门打开时被挡(证明开关真的起作用)')
+test('唯一门槛:重排分决定顺序与整题准入,低余弦高重排压过高余弦;注入与手动召回同口径', async () => {
+  const c = testConfig({ rerank: { modelPath: '/fake/reranker.gguf', injectMinRelevance: 0.55 } })
+  const search = createSearch({ cfg: c, rankCfg: { ...c.decay, ...c.scoring }, embedder: vectorEmbedder(), logger: { info: () => {} } })
+  const highCos = withCos(memory({ id: 'm_high_cos', content: '余弦高但重排不相关' }), 0.90)
+  const lowCos = withCos(memory({ id: 'm_low_cos', content: '余弦低但重排很相关' }), 0.10)
+  rerankFixtures.set(highCos.content, 0.30)
+  rerankFixtures.set(lowCos.content, 0.90)
+  search.rebuild([highCos, lowCos], [])
+  for (const purpose of ['inject', 'recall']) {
+    const hits = await search.search({ query: '红烧肉怎么做才好吃', purpose, current: { workspaceId: '/repo/a', sessionId: 's' }, limit: 10 })
+    assert.deepEqual(hits.map((h) => h.id), ['m_low_cos', 'm_high_cos'], `${purpose}: 排序看重排分,低余弦高重排排第一;余弦不再卡准入`)
+    assert.equal(hits[0].relevance, 0.90, '排序相关性分是重排分,不是余弦')
+    assert.equal(hits[1].relevance, 0.30)
+  }
+  // 二者都进入重排候选(不再有 0.2/0.46/0.55 余弦门槛),门槛只卡在最终重排分上。
+  const diag = await search.diagnose({ query: '红烧肉怎么做才好吃', purpose: 'inject', current: { workspaceId: '/repo/a', sessionId: 's' }, limit: 10 })
+  assert.deepEqual(diag.vectorIds.sort(), ['m_high_cos', 'm_low_cos'])
+  assert.deepEqual(diag.gate, { enabled: true, kind: 'rerank', threshold: 0.55 })
+  assert.equal(diag.rerank.injectGatePassed, true)
+  assert.equal(diag.rerank.injectTopRelevance, 0.9)
 })
 
-test('闸门:注入路径 cos < soloCos 被挡(单路时 soloCos 就是唯一门槛)', async () => {
-  const search = createSearch({
-    cfg: { ...cfg, relevanceGate: gateCfg }, rankCfg, embedder: vectorEmbedder(), logger: { info: () => {} },
-  })
-  // 0.40 已过候选及格线 vectorMinScore(0.2),但过不了闸门:挡它的必须是 soloCos。
-  search.rebuild([withCos(memory({ id: 'm_weak', content: '完全不相干的内容' }), 0.40)], [])
-  const hits = await search.search({ query: '红烧肉怎么做才好吃', purpose: 'inject', current: { workspaceId: 'w', sessionId: 's' } })
-  assert.equal(hits.length, 0, 'cos 0.40 < soloCos 0.55 → 不注入')
-})
-
-test('闸门:注入路径 cos ≥ soloCos 放行', async () => {
-  const search = createSearch({
-    cfg: { ...cfg, relevanceGate: gateCfg }, rankCfg, embedder: vectorEmbedder(), logger: { info: () => {} },
-  })
-  search.rebuild([withCos(memory({ id: 'm_solo', content: '完全不相干的内容' }), 0.60)], [])
-  const hits = await search.search({ query: '红烧肉怎么做才好吃', purpose: 'inject', current: { workspaceId: 'w', sessionId: 's' } })
-  assert.equal(hits.length, 1, 'cos 0.60 ≥ soloCos 0.55 → 放行')
-})
-
-test('闸门:soloCos 是阈值本身——把它调到 0.65,同一条 0.60 的命中被挡', async () => {
-  // 反阈值用例:只锁"开关"而不锁"阈值读的是哪个键"时,soloCos 改成常量也能全绿。
-  const search = createSearch({
-    cfg: { ...cfg, relevanceGate: { enabled: true, soloCos: 0.65 } }, rankCfg, embedder: vectorEmbedder(), logger: { info: () => {} },
-  })
-  search.rebuild([withCos(memory({ id: 'm_solo', content: '完全不相干的内容' }), 0.60)], [])
-  const hits = await search.search({ query: '红烧肉怎么做才好吃', purpose: 'inject', current: { workspaceId: 'w', sessionId: 's' } })
-  assert.equal(hits.length, 0, '0.60 < 调高后的 soloCos 0.65 → 被挡')
-})
-
-test('闸门:recall 路径不受影响(用户主动问,保持宽松)', async () => {
-  const search = createSearch({
-    cfg: { ...cfg, relevanceGate: gateCfg }, rankCfg, embedder: vectorEmbedder(), logger: { info: () => {} },
-  })
-  search.rebuild([withCos(memory({ id: 'm_weak', content: '完全不相干的内容' }), 0.40)], [])
-  const hits = await search.search({ query: '红烧肉怎么做才好吃', purpose: 'recall', current: { workspaceId: 'w', sessionId: 's' } })
-  assert.deepEqual(hits.map((h) => h.id), ['m_weak'], 'recall 不设闸门(同一夹具照常召回)')
-})
-
-test('候选及格线 vectorMinScore:cos 低于 0.2 的候选进不了向量路(闸门关也一样)', async () => {
-  // 与闸门分开的一档:它是向量路自己的及格线,recall 也生效。
-  const cfgLow = testConfig({ coldStartMinLocal: 0, relevanceGate: { enabled: false } })
-  const search = createSearch({ cfg: cfgLow, rankCfg: { ...cfgLow.decay, ...cfgLow.scoring }, embedder: vectorEmbedder(), logger: { info: () => {} } })
+test('余弦只做粗召回:低于旧及格线/旧闸门的候选仍交重排决定,重排分过线即可命中', async () => {
+  const search = createSearch({ cfg, rankCfg, embedder: vectorEmbedder(), logger: { info: () => {} } })
   search.rebuild([
     withCos(memory({ id: 'm_below', content: '低相似度的一条' }), 0.15),
-    withCos(memory({ id: 'm_above', content: '刚过及格线的一条' }), 0.25),
+    withCos(memory({ id: 'm_above', content: '刚过旧及格线的一条' }), 0.25),
   ], [])
-  const current = { workspaceId: 'w', sessionId: 's' }
+  const current = { workspaceId: '/repo/a', sessionId: 's' }
   for (const purpose of ['inject', 'recall']) {
     const hits = await search.search({ query: '红烧肉怎么做才好吃', purpose, current, limit: 10 })
-    const ids = hits.map((h) => h.id)
-    assert.deepEqual(ids, ['m_above'], `${purpose}: cos 0.15 < vectorMinScore 0.2 不出现,0.25 出现`)
+    assert.deepEqual(hits.map((h) => h.id).sort(), ['m_above', 'm_below'], `${purpose}: 不再用余弦门槛淘汰,由重排分 0.001 唯一门槛决定`)
   }
   const diag = await search.diagnose({ query: '红烧肉怎么做才好吃', purpose: 'recall', current, limit: 10 })
-  assert.equal(diag.cos.m_below, 0.15, '诊断仍记原始余弦(便于解释"为什么不召回")')
-  assert.deepEqual(diag.vectorIds, ['m_above'], '向量候选集只含过线的那条')
+  assert.equal(diag.cos.m_below, 0.15, '诊断仍记原始余弦')
+  assert.deepEqual(diag.vectorIds.sort(), ['m_above', 'm_below'], '两条都进入重排候选')
+})
+
+test('重排必需:未配置/关闭/加载失败/未就绪都返回不可用(不召回、不回退余弦),原因明确', async () => {
+  const baseCfg = testConfig()
+  const record = withCos(memory({ id: 'm_ready', content: '即使余弦很高也不能绕过重排' }), 0.99)
+  const current = { workspaceId: '/repo/a', sessionId: 's' }
+  const cases = [
+    ['未配置重排模型', { ...baseCfg, rerank: { ...baseCfg.rerank, modelPath: '' } }, defaultReranker(), 'rerank-missing'],
+    ['重排已关闭', { ...baseCfg, rerank: { ...baseCfg.rerank, enabled: false, modelPath: '/fake/reranker.gguf' } }, defaultReranker(), 'rerank-disabled'],
+    ['加载失败', { ...baseCfg, rerank: { ...baseCfg.rerank, modelPath: '/fake/reranker.gguf' } }, { ...defaultReranker(), isReady: () => false, describe: () => ({ status: 'failed', failure: '本地重排加载失败:模型文件不存在' }) }, 'rerank-failed'],
+    ['加载中', { ...baseCfg, rerank: { ...baseCfg.rerank, modelPath: '/fake/reranker.gguf' } }, { ...defaultReranker(), isReady: () => false, describe: () => ({ status: 'loading', failure: '' }) }, 'rerank-loading'],
+    ['状态检查异常', { ...baseCfg, rerank: { ...baseCfg.rerank, modelPath: '/fake/reranker.gguf' } }, { ...defaultReranker(), isReady: () => { throw new Error('probe failed') } }, 'rerank-failed'],
+  ]
+  for (const [label, cfgCase, reranker, code] of cases) {
+    const search = rawCreateSearch({ cfg: cfgCase, rankCfg: { ...cfgCase.decay, ...cfgCase.scoring }, embedder: vectorEmbedder(), reranker, logger: { info: () => {} } })
+    search.rebuild([record], [])
+    const status = await search.semanticStatus()
+    assert.equal(status.ready, false, label)
+    assert.equal(status.kind, 'rerank', label)
+    assert.equal(status.code, code, label)
+    for (const purpose of ['inject', 'recall']) {
+      assert.equal(await search.search({ query: '任意查询', purpose, current }), null, `${label}: ${purpose} 必须不可用,不能拿余弦兜底`)
+      const diag = await search.diagnose({ query: '任意查询', purpose, current })
+      assert.equal(diag.hits.length, 0, `${label}: 诊断不返回余弦命中`)
+      assert.equal(diag.unavailable.code, code)
+      assert.ok(diag.unavailable.reason.length > 0)
+    }
+  }
 })
 
 test('向量路不可用 → search.search 返回 null(没有第二条召回通道),vectorReady() 为 false', async () => {
@@ -406,48 +469,37 @@ test('查询向量失败(embedQuery 返回 null / 空数组)→ 同样返回 nul
   }
 })
 
-test('纯向量单路:内容与查询逐字相同但向量正交 → 搜不到(词面路确实没了)', async () => {
-  // 这是"删掉 BM25 辅路"的可观测判据:若有人把词面命中加回来,这条会红。
-  //  - m_lexical:内容含查询词,但 chunk 向量与查询正交(cos=0)→ 只能在旧词面路上命中;
-  //  - m_vector:内容与查询无共同词,但 chunk 向量同向(cos=1)→ 唯一应当命中的条目。
+test('单一路径:embedding 负责粗召回,重排决定命中与排序;不再有词面辅路', async () => {
   const splitEmbedder = { ...embedder, embedQuery: async () => [1, 0] }
-  const search = createSearch({ cfg: cfgNoGate, rankCfg: rankNoGate, embedder: splitEmbedder, logger: { info: () => {} } })
-  // 两条都必须写在 splitEmbedder.model 这一组下(0.7.0):只认当前模型的向量组,
-  // 写旧字段 chunks 等于两条都没有向量,这条"正交 vs 词面"的判据就失效了。
-  search.upsertMemory(withVectors(memory({ id: 'm_lexical', content: 'anchor token 词面命中的配置' }),
-    splitEmbedder.model, [{ text: 'anchor token 词面命中的配置', embedding: [0, 1] }]))
+  const preferVector = {
+    ...defaultReranker(),
+    rank: async (_query, docs) => ({ scores: docs.map((doc) => (doc.includes('不相干的描述') ? 0.9 : 0.02)), elapsedMs: 1 }),
+  }
+  const search = createSearch({ cfg: cfgNoGate, rankCfg: rankNoGate, embedder: splitEmbedder, reranker: preferVector, logger: { info: () => {} } })
+  search.upsertMemory(withVectors(memory({ id: 'm_orthogonal', content: 'anchor token 词面命中但向量正交' }),
+    splitEmbedder.model, [{ text: 'anchor token 词面命中但向量正交', embedding: [0, 1] }]))
   search.upsertMemory(withVectors(memory({ id: 'm_vector', content: '完全不相干的描述' }),
     splitEmbedder.model, [{ text: '完全不相干的描述', embedding: [1, 0] }]))
   const current = { workspaceId: '/repo/a', sessionId: 's2' }
   const hits = await search.search({ query: 'anchor token', purpose: 'inject', current, limit: 5 })
-  assert.deepEqual(hits.map((h) => h.id), ['m_vector'], '只有向量命中进入结果;词面逐字相同的那条不得出现')
-
+  assert.deepEqual(hits.map((h) => h.id), ['m_vector', 'm_orthogonal'], 'embedding 余弦为 0 的候选也交给重排;结果按重排分决定')
+  assert.equal(hits[0].relevance, 0.9, '相关性分来自重排')
+  assert.equal(hits[1].relevance, 0.02)
   const diag = await search.diagnose({ query: 'anchor token', purpose: 'recall', current, limit: 5 })
-  assert.equal(diag.vectorRan, true, '向量路确实跑了')
-  assert.deepEqual(diag.vectorIds, ['m_vector'], '向量候选集只含向量命中的条目')
-  assert.equal('bm25Ids' in diag, false, '诊断里不再有词面路候选集(2026-11-24 裁决)')
+  assert.equal(diag.vectorRan, true)
+  assert.deepEqual(diag.vectorIds, ['m_vector', 'm_orthogonal'], '两条都有候选向量并送重排')
+  assert.equal('bm25Ids' in diag, false, '诊断里不再有词面路候选集')
   assert.equal('bm25Raw' in diag, false, '诊断里不再有词面原始分')
 })
 
-test('排序:默认保真余弦强弱;显式 legacy 策略才回放 RRF 名次分', async () => {
-  const records = [
-    withCos(memory({ id: 'm_first', content: '余弦最高的一条' }), 0.90),
-    withCos(memory({ id: 'm_second', content: '余弦次高的一条' }), 0.70),
-  ]
-  const build = (retrievalPolicy) => {
-    const search = createSearch({ cfg: cfgNoGate, rankCfg: rankNoGate, embedder: vectorEmbedder(), logger: { info: () => {} }, retrievalPolicy })
-    search.rebuild(records, [])
-    return search
+test('排序:只有 embedding 粗召回 → 重排一条机制,不再接受 legacy RRF/余弦策略回放', () => {
+  for (const relevance of ['rrf', 'cosine']) {
+    assert.throws(
+      () => createSearch({ cfg: cfgNoGate, rankCfg: rankNoGate, embedder: vectorEmbedder(), logger: { info: () => {} }, retrievalPolicy: { relevance } }),
+      /只有一条路/,
+      `retrievalPolicy.relevance=${relevance} 不得再开第二套检索`,
+    )
   }
-  const opts = { query: '红烧肉怎么做才好吃', purpose: 'inject', current: { workspaceId: 'w', sessionId: 's' }, limit: 5 }
-  const hits = await build({}).search(opts)
-  assert.deepEqual(hits.map((h) => h.id), ['m_first', 'm_second'], '按余弦降序')
-  assert.ok(Math.abs(hits[0].relevance - 0.90) < 1e-9, `第 1 名 relevance 保真余弦,实际 ${hits[0].relevance}`)
-  assert.ok(Math.abs(hits[1].relevance - 0.70) < 1e-9, `第 2 名 relevance 保真余弦,实际 ${hits[1].relevance}`)
-  assert.ok(Math.abs(hits[0].score / hits[1].score - 0.90 / 0.70) < 1e-9, '同为新鲜记录时最终分保留余弦比例')
-  const legacy = await build({ relevance: 'rrf', timeMode: 'full', diversityPenalty: 1 }).search(opts)
-  assert.ok(Math.abs(legacy[0].relevance - 1 / 61) < 1e-9, `兼容策略第 1 名 RRF=1/(k+1),实际 ${legacy[0].relevance}`)
-  assert.ok(Math.abs(legacy[1].relevance - 1 / 62) < 1e-9, `兼容策略第 2 名 RRF=1/(k+2),实际 ${legacy[1].relevance}`)
 })
 
 test('排序:普通历史问题保真旧的高余弦;明确问现在/最新才让更新记录压过较早证据', async () => {
@@ -456,7 +508,7 @@ test('排序:普通历史问题保真旧的高余弦;明确问现在/最新才�
     withCos(memory({ id: 'm_old_relevant', content: '较早但更相关的证据', sessionId: 's-old', createdAt: isoDaysAgo(60), eventTime: isoDaysAgo(60) }), 0.90),
     withCos(memory({ id: 'm_new_weaker', content: '较新但相似度低些', sessionId: 's-new', createdAt: isoDaysAgo(1), eventTime: isoDaysAgo(1) }), 0.70),
   ], [])
-  const current = { workspaceId: 'w', sessionId: 's' }
+  const current = { workspaceId: '/repo/a', sessionId: 's' }
   const history = await search.search({ query: 'When did I visit the museum?', purpose: 'inject', current, nowMs: NOW, limit: 5 })
   assert.deepEqual(history.map((h) => h.id), ['m_old_relevant', 'm_new_weaker'], '普通历史问题不让时间衰减压过更高的余弦')
   const latest = await search.search({ query: 'What is my current preference now?', purpose: 'inject', current, nowMs: NOW, limit: 5 })
@@ -468,7 +520,7 @@ test('向量存储：Float32Array 等数值 typed array 与普通数组同样参
   record.vectors['test-model'].chunks[0].embedding = Float32Array.from([0.8, 0.6])
   const search = createSearch({ cfg: cfgNoGate, rankCfg: rankNoGate, embedder: vectorEmbedder(), logger: { info: () => {} } })
   search.rebuild([record], [])
-  const diag = await search.diagnose({ query: '普通查询', purpose: 'inject', current: { workspaceId: 'w', sessionId: 's' }, limit: 5 })
+  const diag = await search.diagnose({ query: '普通查询', purpose: 'inject', current: { workspaceId: '/repo/a', sessionId: 's' }, limit: 5 })
   assert.equal(diag.dimMismatch, 0)
   assert.equal(diag.unvectored, 0)
   assert.equal(diag.queryDim, 2)
@@ -476,18 +528,22 @@ test('向量存储：Float32Array 等数值 typed array 与普通数组同样参
   assert.deepEqual(diag.hits.map((hit) => hit.id), ['m_typed'])
 })
 
-test('排序:最终名额按来源递减，同会话多条仍可入选但不挤满全部位置', async () => {
+test('排序:最终名额按来源递减——热缓冲同会话多条仍可入选但不挤满全部位置', async () => {
   const search = createSearch({ cfg: cfgNoGate, rankCfg: rankNoGate, embedder: vectorEmbedder(), logger: { info: () => {} } })
+  const hot = (id, content, sessionId, cos) => withCos({
+    id, content, sessionId, workspaceId: '/repo/a', workspaceLabel: 'a',
+    turn: 1, startSeq: 1, endSeq: 2, digested: false, createdAt: isoDaysAgo(0),
+  }, cos)
   const records = [
-    ...[[0.95, 'a'], [0.90, 'b'], [0.85, 'c'], [0.80, 'd'], [0.75, 'e']].map(([cos, id]) => withCos(memory({ id: `m_same_${id}`, content: `同会话 ${id}`, sessionId: 's-repeat' }), cos)),
-    withCos(memory({ id: 'm_other', content: '另一会话的证据', sessionId: 's-other' }), 0.65),
+    ...[[0.95, 'a'], [0.90, 'b'], [0.85, 'c'], [0.80, 'd'], [0.75, 'e']].map(([cos, id]) => hot(`hb_same_${id}`, `同会话 ${id}`, 's-repeat', cos)),
+    hot('hb_other', '另一会话的证据', 's-other', 0.65),
   ]
-  search.rebuild(records, [])
-  const hits = await search.search({ query: '普通查询', purpose: 'inject', current: { workspaceId: 'w', sessionId: 's' }, limit: 5 })
+  search.rebuild([], records)
+  const hits = await search.search({ query: '普通查询', purpose: 'inject', current: { workspaceId: '/repo/a', sessionId: 's' }, limit: 5 })
   assert.equal(hits.length, 5)
-  assert.ok(hits.some((hit) => hit.id === 'm_other'), '其他来源的可用证据应有机会进入前 5')
+  assert.ok(hits.some((hit) => hit.id === 'hb_other'), '其他来源的可用证据应有机会进入前 5')
   assert.equal(hits.filter((hit) => hit.record.sessionId === 's-repeat').length, 4, '同会话高相关事实不是硬性一条封顶')
-  assert.deepEqual(hits.map((hit) => hit.id), ['m_same_a', 'm_same_b', 'm_same_c', 'm_other', 'm_same_d'], '按每次扣减来源惩罚后的优先序返回')
+  assert.deepEqual(hits.map((hit) => hit.id), ['hb_same_a', 'hb_same_b', 'hb_same_c', 'hb_other', 'hb_same_d'], '按每次扣减来源惩罚后的优先序返回')
 })
 
 test('向量防呆:库中向量维度与端点不符 → 跳过不混算,并触发一次重嵌入回调', async () => {
@@ -527,60 +583,55 @@ test('检索失败契约:抛错返回 null(区分"没想起事"与"检索坏了"
 
   // 回归:旧实现把异常直接抛给调用方,于是 inject/tools 两侧的 `hits === null` 是死代码,
   // §4.2 承诺的"记忆检索暂时不可用"永远说不出口(真实失败被静默吞成"没想起事")。
-  const hits = await search.search({ query: '随便', purpose: 'inject', current: { workspaceId: 'w', sessionId: 's' } })
+  const hits = await search.search({ query: '随便', purpose: 'inject', current: { workspaceId: '/repo/a', sessionId: 's' } })
   assert.equal(hits, null, '抛错必须收敛成 null')
   assert.equal(logs.length, 1, '降级要留一行日志')
+  assert.equal(logs[0].includes('embedder 炸了'), false, '意外异常 message 不进日志,只记安全错误类型')
+  assert.equal(search.lastFailure().includes('embedder 炸了'), false, '失败原因同样不携带底层 message')
 
   // 对照组:"没有命中"仍是空数组,不能被当成故障(向量路可用、查询向量也有,但语料为空)
   const empty = createSearch({ cfg, rankCfg, embedder, logger: { info: () => {} } })
-  assert.deepEqual(await empty.search({ query: '随便', current: { workspaceId: 'w', sessionId: 's' } }), [])
+  assert.deepEqual(await empty.search({ query: '随便', current: { workspaceId: '/repo/a', sessionId: 's' } }), [])
 })
 
-// ── 开场动态选择器(§4.2/§16.11)──────────────────────────────────────────────
-
-test('openingDigest:(unknown) 不作为真实同域,也不跨域注入 sensitive', () => {
-  // 本用例锁的是"打开 sensitive 开关时"的跨域拦截(R4 后默认关,机制仍需回归)
-  const cfgDigest = testConfig({ sensitiveNoCross: true })
-  const search = createSearch({
-    cfg: cfgDigest,
-    rankCfg: { ...cfgDigest.decay, ...cfgDigest.scoring },
-    embedder: noEmbedder,
-    logger: { info: () => {} },
-  })
-  search.rebuild([
-    memory({ id: 'u1', workspaceId: '(unknown)', workspaceLabel: '未知', content: '未知位置的动态一', eventTime: isoDaysAgo(1) }),
-    memory({ id: 'u2', workspaceId: '(unknown)', workspaceLabel: '未知', content: '未知位置的动态二', eventTime: isoDaysAgo(1) }),
-    memory({ id: 'u3', workspaceId: '(unknown)', workspaceLabel: '未知', content: '未知位置的敏感动态', eventTime: isoDaysAgo(1), sensitive: true }),
-  ], [])
-  const digest = search.openingDigest({
-    current: { workspaceId: '(unknown)', sessionId: 's' },
-    nowMs: NOW,
-    days: 7,
-    limit: 3,
-  })
-  assert.deepEqual(digest, [], '(unknown) 不是可共享的真实域;敏感条目更不能借此跨会话')
+test('检索安全日志:embedQuery 意外抛错时 search/diagnose 只记错误类型,不泄露查询正文', async () => {
+  const logs = []
+  const secret = 'SECRET_USER_QUERY_TOKEN_42'
+  const broken = {
+    available: async () => true,
+    model: 'm',
+    embedQuery: async () => { throw new Error(`failed for ${secret}`) },
+    embedChunks: async () => undefined,
+  }
+  const search = createSearch({ cfg, rankCfg, embedder: broken, logger: { info: (m) => logs.push(m) } })
+  search.rebuild([], [])
+  const current = { workspaceId: '/repo/a', sessionId: 's' }
+  assert.equal(await search.search({ query: secret, purpose: 'inject', current }), null)
+  assert.equal(search.lastFailure().includes(secret), false)
+  assert.equal(logs.some((line) => line.includes(secret)), false)
+  assert.equal(logs.at(-1), 'memory: 检索失败(诚实降级为 null): Error')
+  logs.length = 0
+  assert.equal(await search.diagnose({ query: secret, purpose: 'inject', current }), null)
+  assert.equal(search.lastFailure().includes(secret), false)
+  assert.equal(logs.some((line) => line.includes(secret)), false)
+  assert.equal(logs.at(-1), 'memory: 检索诊断失败(降级为 null): Error')
 })
 
-test('openingDigest:近 N 天本地事件 top-N;未决/律法/异地/窗外都不入选;≥3 条启用', () => {
-  // §16.11:数据源改成最新事件。旧用例里的 state/episode/validUntil/expiresAt/todo 语义
-  // 全部随 B4 删除;如果谁把"过期/过去分区"加回来,下面"旧事件仍按窗口筛"的对照会红。
+// ── 近期动态旧选择器已整条删除 ────────────────────────────────────────────────
+
+test('近期动态已删除:search 不再暴露 openingDigest 选择器,普通语料维护与检索仍正常', async () => {
   const search = createSearch({ cfg, rankCfg, embedder: noEmbedder, logger: { info: () => {} } })
+  // 即使池里有很多近日本地事件,也不再存在“零命中时挑几条补位”的入口。
   search.rebuild([
     memory({ id: 'd_new', content: '昨天的新进展', eventTime: isoDaysAgo(1), importance: 5 }),
     memory({ id: 'd_mid', content: '三天前的进展', eventTime: isoDaysAgo(3), importance: 9 }),
     memory({ id: 'd_third', content: '五天前的进展', eventTime: isoDaysAgo(5), importance: 7 }),
-    memory({ id: 'd_pending', content: '还没定的那件事', kind: 'pending', eventTime: isoDaysAgo(1) }),
-    memory({ id: 'd_rule', content: '一条行为律法', kind: 'rule', status: 'active', eventTime: isoDaysAgo(1) }),
-    memory({ id: 'd_old', content: '十天前的旧事不进窗', eventTime: isoDaysAgo(10) }),
-    memory({ id: 'd_remote', content: '异地动态不选', eventTime: isoDaysAgo(1), workspaceId: '/repo/b' }),
   ], [])
-  const digest = search.openingDigest({ current: { workspaceId: '/repo/a', sessionId: 's' }, nowMs: NOW, days: 7, limit: 3 })
-  assert.deepEqual(digest.map((r) => r.id), ['d_new', 'd_mid', 'd_third'], '只取窗口内本地事件,近者优先')
-  assert.equal(digest.some((r) => r.kind !== 'event'), false, '未决/律法不混进"近期动态"')
-  assert.equal(digest.some((r) => r.workspaceId !== '/repo/a'), false, '异地事件不选')
-  // 本地条目不足 3 条(本工作区只有 d_old 在窗外也算本地计数)时整体不启用
-  const none = search.openingDigest({ current: { workspaceId: '/repo/empty', sessionId: 's' }, nowMs: NOW, days: 7, limit: 3 })
-  assert.deepEqual(none, [], '本地 <3 条不启用')
+  assert.equal('openingDigest' in search, false)
+  assert.equal(search.get('d_new').record.content, '昨天的新进展', '历史事件仍留在语料中,不因删功能被删数据')
+  assert.equal(search.has('d_mid'), true)
+  assert.equal(typeof search.recentUserTexts, 'function', '查询增强用的 recentUserTexts 保留')
+  assert.equal(typeof search.canAccess, 'function')
 })
 
 test('段即片段精修:只有多段长文本的命中段直出;未分段长条目仍裁到 excerptChars(§4.2,V1.1)', () => {
@@ -612,8 +663,8 @@ test('entity 加权:cwd 子路径重合或近 N 轮提及 → ×entityBoost(§5.
   const turns = { recentTexts: (sessionId) => (sessionId === 's1' ? ['我们在聊 web 包的构建'] : []) }
   const search = createSearch({ cfg: cfgNoGate, rankCfg: rankNoGate, embedder, logger: { info: () => {} }, turns })
   search.rebuild([
-    memory({ id: 'm_entity', content: '构建相关的约定 pnpm', entity: 'web' }),
-    memory({ id: 'm_plain', content: '构建相关的约定 pnpm 二号' }),
+    memory({ id: 'm_entity', content: '构建相关的约定 pnpm', entity: 'web', scope: 'global', workspaceId: '/repo/a' }),
+    memory({ id: 'm_plain', content: '构建相关的约定 pnpm 二号', scope: 'global', workspaceId: '/repo/a' }),
   ], [])
   const find = (hits, id) => hits.find((h) => h.id === id)
   // 通道 1:cwd 子路径重合(workspaceId 含 'web')
@@ -628,30 +679,19 @@ test('entity 加权:cwd 子路径重合或近 N 轮提及 → ×entityBoost(§5.
   assert.equal(find(hit3, 'm_entity').parts.entity, 1, '未命中 → ×1')
 })
 
-test('冷启动收紧:本地不足 coldStartMinLocal 时,异地及格线 ×2、系数 ×0.625;达标自动恢复(§2/§5.4,V1.1)', async () => {
-  // 纯向量单路下收紧的判据只剩一条:异地候选的及格线 vectorMinScore 0.2 → 0.4。
-  // 弱异地 cos 0.30 卡在两条线之间(过 0.2、过不了 0.4),强异地 0.90 两档都过:
-  // 只收紧"一路"或没收紧的实现在这里会红。
-  const cfgTight = testConfig({ relevanceGate: { enabled: false } })
-  const rankTight = { ...cfgTight.decay, ...cfgTight.scoring }
-  const search = createSearch({ cfg: cfgTight, rankCfg: rankTight, embedder: vectorEmbedder(), logger: { info: () => {} } })
-  const mk = (id, over) => withCos(memory({ id, content: '异地的 pnpm 弱相关记录', workspaceId: '/repo/b', ...over }), 0.30)
-  search.rebuild([
-    memory({ id: 'm_local1', content: '本地记忆一' }),
-    memory({ id: 'm_local2', content: '本地记忆二' }),
-    mk('m_remote_weak'),
-    withCos(memory({ id: 'm_remote_strong', content: 'pnpm pnpm pnpm pnpm pnpm pnpm pnpm pnpm 异地的强相关记录', workspaceId: '/repo/b' }), 0.90),
-  ], [])
-  const cold = await search.search({ query: 'pnpm', current: { workspaceId: '/repo/a', sessionId: 's' }, purpose: 'inject', limit: 10 })
-  const coldIds = cold.map((h) => h.id)
-  assert.ok(!coldIds.includes('m_remote_weak'), '收紧期:弱异地(cos 0.30 < 0.2×2)被 ×2 及格线切掉')
-  assert.ok(coldIds.includes('m_remote_strong'), '收紧期:强异地(cos 0.90 ≥ 0.4)仍可进')
-  assert.equal(cold.find((h) => h.id === 'm_remote_strong').parts.workspace, 0.5, '收紧期异地系数 0.8×0.625=0.5')
-  // 本地达标(补足 10 条)→ 收紧解除,弱异地回留、系数回 0.8
-  for (let i = 0; i < 9; i++) search.upsertMemory(memory({ id: `m_fill${i}`, content: `本地填充 ${i}` }))
-  const warm = await search.search({ query: 'pnpm', current: { workspaceId: '/repo/a', sessionId: 's' }, purpose: 'inject', limit: 10 })
-  assert.ok(warm.map((h) => h.id).includes('m_remote_weak'), '本地达标后收紧解除,弱异地回留')
-  assert.equal(warm.find((h) => h.id === 'm_remote_strong').parts.workspace, 0.8, '恢复后异地系数回 0.8')
+test('单一路径:不再按冷启动收紧异地候选;跨域热缓冲取决于重排,不设余弦及格线', async () => {
+  const search = createSearch({ cfg: testConfig(), rankCfg: { ...cfg.decay, ...cfg.scoring }, embedder: vectorEmbedder(), logger: { info: () => {} } })
+  const remote = withCos({
+    id: 'hb_remote_weak', sessionId: 's-hot', workspaceId: '/repo/b', workspaceLabel: 'b',
+    turn: 1, startSeq: 1, endSeq: 2, content: '异地弱相关记录', digested: false, createdAt: isoDaysAgo(1),
+  }, 0.10)
+  rerankFixtures.set(remote.content, 0.60)
+  search.rebuild([memory({ id: 'm_local1', content: '本地记忆一' }), memory({ id: 'm_local2', content: '本地记忆二' })], [remote])
+  const hits = await search.search({ query: 'pnpm', current: { workspaceId: '/repo/a', sessionId: 's' }, purpose: 'inject', limit: 10 })
+  assert.ok(hits.some((h) => h.id === 'hb_remote_weak'), '弱余弦异地热缓冲也交重排,重排分过线即命中')
+  assert.equal(hits.find((h) => h.id === 'hb_remote_weak').parts.workspace, 0.8, '异地系数始终 0.8,没有冷启动 ×0.625 旧路径')
+  const diag = await search.diagnose({ query: 'pnpm', current: { workspaceId: '/repo/a', sessionId: 's' }, purpose: 'inject', limit: 10 })
+  assert.equal(diag.coldStart, false, '单一路径不再报冷启动余弦收紧')
 })
 
 test('diagnose:返回单路诊断字段(hits / vectorIds / cos / vectorRan / coldStart / poolSize / gate + 模型口径)', async () => {
@@ -660,8 +700,8 @@ test('diagnose:返回单路诊断字段(hits / vectorIds / cos / vectorRan / col
   const diag = await search.diagnose({ query: 'pnpm', purpose: 'inject', current: { workspaceId: '/repo/a', sessionId: 's' }, limit: 5 })
   assert.deepEqual(
     Object.keys(diag).sort(),
-    ['coldStart', 'cos', 'cosExact', 'dimMismatch', 'gate', 'hits', 'policy', 'poolSize', 'queryDim', 'unvectored', 'vectorIds', 'vectorModel', 'vectorRan'],
-    '诊断字段集合 = 单路口径 + 按模型取向量的解释字段(词面路字段已删)',
+    ['coldStart', 'cos', 'cosExact', 'dimMismatch', 'gate', 'hits', 'policy', 'poolSize', 'queryDim', 'rerank', 'unvectored', 'vectorIds', 'vectorModel', 'vectorRan'],
+    '诊断字段集合 = 单一路径 + 重排诊断;词面路字段已删',
   )
   assert.ok(diag.hits.some((h) => h.id === 'm_diag'))
   assert.deepEqual(diag.vectorIds, ['m_diag'], '向量候选可见')
@@ -669,22 +709,17 @@ test('diagnose:返回单路诊断字段(hits / vectorIds / cos / vectorRan / col
   assert.equal(diag.cos.m_diag > 0.2, true, '诊断带该条的原始余弦')
   assert.equal(Math.abs(diag.cosExact.m_diag - diag.cos.m_diag) < 1e-4, true, 'cosExact 保留四位舍入前的余弦供离线精确消融')
   assert.equal(diag.poolSize, 1, '池子大小如实报')
-  assert.equal(diag.coldStart, false, '本用例关掉冷启动收紧,便于单看候选与闸门')
-  assert.equal(diag.gate, null, '闸门关时诊断为 null(注入路径才报闸门参数)')
+  assert.equal(diag.coldStart, false, '单一路径无冷启动余弦收紧')
+  assert.deepEqual(diag.gate, { enabled: true, kind: 'rerank', threshold: 0.001 }, '诊断只报重排分这一条门槛')
+  assert.equal(diag.rerank.applied, true, '重排确实生效')
   // 模型口径的三个字段要有真值,不能只在字段表里出现:召回试验台靠它们解释"为什么没召回"。
   assert.equal(diag.vectorModel, 'lex-test', '如实报当前模型(夹具向量就在这个模型下)')
   assert.equal(Number.isInteger(diag.queryDim) && diag.queryDim > 0, true, '列出查询向量维度，维度不符时可与模型向量对照')
   assert.equal(diag.unvectored, 0, '这条有当前模型的向量,不应计入 unvectored')
   assert.equal(diag.dimMismatch, 0, '维度一致 → 不计维度不符')
-
-  // 冷启动标记本身仍要可从诊断里读出:默认配置下本地 active 1 条 < coldStartMinLocal 10。
-  const coldSearch = createSearch({ cfg, rankCfg, embedder, logger: { info: () => {} } })
-  coldSearch.rebuild([memory({ id: 'm_diag', content: '诊断 pnpm 记忆' })], [])
-  const coldDiag = await coldSearch.diagnose({ query: 'pnpm', purpose: 'recall', current: { workspaceId: '/repo/a', sessionId: 's' }, limit: 5 })
-  assert.equal(coldDiag.coldStart, true, '本地 active 1 条 < coldStartMinLocal(默认 10)')
 })
 
-// ── 可选本地重排排序层：宽闸门/宽候选、重排分入最终排序、失败完整回退 ─────────
+// ── 单一语义路径:embedding 粗召回 → 重排定序 → 重排分唯一门槛 ──────────────────
 const rerankEmbedder = {
   model: 'rerank-test',
   available: () => true,
@@ -695,9 +730,12 @@ const rerankEmbedder = {
 /** 给固定方向的查询向量 [1,0] 造精确余弦：embedding=[cos,sin] 且 eventTime 等系数全相同。 */
 function semanticMemory(id, content, cos, over = {}) {
   const base = {
-    id, content, kind: 'event', source: 'user', importance: 5, confidence: 0.9,
-    topic: '依赖管理', eventTime: isoDaysAgo(2), workspaceId: '/repo/a', workspaceLabel: 'a',
-    sessionId: `s-${id}`, evidence: [], status: 'active', createdAt: isoDaysAgo(2),
+    id, content, kind: 'note', scope: 'workspace', scopeId: '/repo/a', title: content,
+    scopeNote: '范围', blocks: [{ id: 'summary', role: 'summary', text: content }],
+    topic: '依赖管理', sourceCaptureIds: [], revision: 1, vectorsRevision: 1,
+    source: 'user', importance: 5, confidence: 0.9,
+    eventTime: isoDaysAgo(2), workspaceId: '/repo/a', workspaceLabel: 'a',
+    sessionId: `s-${id}`, evidence: [], status: 'active', createdAt: isoDaysAgo(2), updatedAt: isoDaysAgo(2),
     ...over,
   }
   return withVectors(base, rerankEmbedder.model, [{ text: content, embedding: [cos, Math.sqrt(1 - cos * cos)] }])
@@ -705,49 +743,47 @@ function semanticMemory(id, content, cos, over = {}) {
 
 function rerankCfg(patch = {}) {
   return testConfig({
-    coldStartMinLocal: 0,
     inlineBudgetMs: 1000,
     rerank: { enabled: true, modelPath: '/fake/reranker.gguf', timeoutMs: 500, ...patch },
   })
 }
 
-test('本地重排:就绪时放宽到前20候选/闸门0.46，用重排分替代余弦决定注入顺序', async () => {
+test('本地重排:embedding 粗召回的候选全部送重排,重排分决定顺序;支持 hitChunk 输入', async () => {
   const c = rerankCfg()
   const calls = []
   const reranker = {
     isReady: () => true,
     rank: async (query, docs, options) => {
       calls.push({ query, docs, options })
-      // 故意与余弦顺序相反：余弦较低但重排最信的条目排第一。
-      return { scores: docs.map((doc) => (doc.includes('低余弦但重排最信') ? 0.97 : 0.08)), elapsedMs: 23 }
+      return { scores: docs.map((doc) => (doc.includes('低余弦但重排最信') ? 0.97 : doc.includes('高余弦') ? 0.08 : 0.06)), elapsedMs: 23 }
     },
   }
   const search = createSearch({ cfg: c, rankCfg: { ...c.decay, ...c.scoring }, embedder: rerankEmbedder, reranker, logger: { info: () => {} } })
   search.rebuild([
     semanticMemory('m_high', '高余弦但重排不喜欢', 0.8),
     semanticMemory('m_low', '低余弦但重排最信', 0.5),
-    semanticMemory('m_drop', '低于重排候选闸门', 0.44),
+    semanticMemory('m_drop', '低于旧宽闸门也照样送重排', 0.44),
   ], [])
   const current = { workspaceId: '/repo/a', sessionId: 'current' }
   const diag = await search.diagnose({ query: 'needle question', purpose: 'inject', current, limit: 5, nowMs: NOW })
-  assert.deepEqual(diag.hits.map((hit) => hit.id), ['m_low', 'm_high'], '重排把低余弦候选抬到第一；0.44 连宽闸门都没过')
-  assert.equal(diag.hits.find((hit) => hit.id === 'm_low').relevance, 0.97, '相关性分来自重排，不是余弦')
-  assert.equal(diag.hits.find((hit) => hit.id === 'm_low').cos, undefined, 'hit 形状不新增 cos 字段')
+  assert.deepEqual(diag.hits.map((hit) => hit.id), ['m_low', 'm_high', 'm_drop'], '重排把低余弦候选抬到第一;没有余弦候选门槛')
+  assert.equal(diag.hits.find((hit) => hit.id === 'm_low').relevance, 0.97, '相关性分来自重排,不是余弦')
   assert.equal(diag.hits.find((hit) => hit.id === 'm_high').relevance, 0.08)
   assert.equal(calls.length, 1)
   assert.equal(calls[0].query, 'needle question', '重排只看查询与候选正文')
-  assert.deepEqual([...calls[0].docs].sort(), ['低余弦但重排最信', '高余弦但重排不喜欢'].sort(), '只把过宽闸门的候选交给重排')
+  assert.equal(calls[0].docs.length, 3, '三条 embedding 候选都交给重排')
   assert.ok(calls[0].options.timeoutMs > 0 && calls[0].options.timeoutMs <= 1000, '单次等待受总预算约束')
   assert.equal(diag.rerank.active, true)
+  assert.equal(diag.rerank.required, true)
   assert.equal(diag.rerank.applied, true)
-  assert.equal(diag.rerank.candidates, 2)
+  assert.equal(diag.rerank.candidates, 3)
   assert.equal(diag.rerank.candidateMultiplier, 4)
-  assert.equal(diag.rerank.gateSoloCos, 0.46)
   assert.equal(diag.rerank.input, 'content')
   assert.equal(diag.rerank.elapsedMs, 23)
+  assert.equal('gateSoloCos' in diag.rerank, false, '重排专用余弦门槛已撤掉')
   assert.deepEqual(diag.cosExact.m_low.toFixed(2), '0.50', '诊断仍保留原余弦供归因')
 
-  // hitChunk 输入：只送最优命中片段，不送整条正文。
+  // hitChunk 输入:只送最优命中片段,不送整条正文。
   const chunkCalls = []
   const chunkReranker = {
     isReady: () => true,
@@ -756,8 +792,12 @@ test('本地重排:就绪时放宽到前20候选/闸门0.46，用重排分替代
   const cChunk = rerankCfg({ input: 'hitChunk' })
   const chunkSearch = createSearch({ cfg: cChunk, rankCfg: { ...cChunk.decay, ...cChunk.scoring }, embedder: rerankEmbedder, reranker: chunkReranker, logger: { info: () => {} } })
   chunkSearch.rebuild([withVectors({
-    id: 'm_chunk', content: '整条很长的正文', kind: 'event', source: 'user', importance: 5, confidence: 0.9,
-    eventTime: isoDaysAgo(2), workspaceId: '/repo/a', sessionId: 's-chunk', evidence: [], status: 'active', createdAt: isoDaysAgo(2),
+    id: 'm_chunk', content: '整条很长的正文', kind: 'note', scope: 'workspace', scopeId: '/repo/a',
+    title: '长笔记', scopeNote: '范围', blocks: [{ id: 'summary', role: 'summary', text: '整条很长的正文' }],
+    topic: 'chunk', sourceCaptureIds: [], revision: 1, vectorsRevision: 1,
+    source: 'user', importance: 5, confidence: 0.9, workspaceLabel: 'a',
+    eventTime: isoDaysAgo(2), workspaceId: '/repo/a', sessionId: 's-chunk', evidence: [], status: 'active',
+    createdAt: isoDaysAgo(2), updatedAt: isoDaysAgo(2),
   }, rerankEmbedder.model, [
     { text: '第一段命中片段 HIT_CHUNK', embedding: [0.8, 0.6] },
     { text: '别的不相关片段', embedding: [0, 1] },
@@ -768,12 +808,9 @@ test('本地重排:就绪时放宽到前20候选/闸门0.46，用重排分替代
   assert.equal(chunkDiag.hits[0].relevance, 0.8)
 })
 
-test('本地重排:最小注入阈值只按整题最高重排分拦截，不逐条删候选/不影响回退与手动召回', async () => {
+test('唯一注入门槛:整题最高重排分低于 0.001 才全拦;自动注入与手动召回同口径;0 可关闭', async () => {
   const current = { workspaceId: '/repo/a', sessionId: 'current' }
-  const records = [
-    semanticMemory('m_a', '候选甲', 0.8),
-    semanticMemory('m_b', '候选乙', 0.5),
-  ]
+  const records = [semanticMemory('m_a', '候选甲', 0.8), semanticMemory('m_b', '候选乙', 0.5)]
   let byDoc = new Map([['候选甲', 0.0005], ['候选乙', 0.0001]])
   const reranker = {
     isReady: () => true,
@@ -784,20 +821,21 @@ test('本地重排:最小注入阈值只按整题最高重排分拦截，不逐�
   search.rebuild(records, [])
 
   const below = await search.diagnose({ query: 'needle question', purpose: 'inject', current, limit: 5, nowMs: NOW })
-  assert.deepEqual(below.hits, [], '最高重排分 0.0005 < 0.001：本轮所有候选都不注入')
+  assert.deepEqual(below.hits, [], '最高重排分 0.0005 < 0.001:本轮所有候选都不注入')
   const blockedReuse = {}
   assert.deepEqual(await search.search({ query: 'needle question', purpose: 'inject', current, limit: 5, nowMs: NOW, reuse: blockedReuse }), [], '正式 search 入口也返回空')
-  assert.equal(blockedReuse.injectGate?.blocked, true, '整题拦截状态随本回合 reuse 传给调用方，禁止回退全池绕闸')
+  assert.equal(blockedReuse.injectGate?.blocked, true, '整题拦截状态随本回合 reuse 传出,禁止回退全池绕闸')
   assert.equal(blockedReuse.injectGate?.topRelevance, 0.0005)
-  assert.equal(below.rerank.applied, true, '重排确实成功过，不能伪装成未生效')
+  assert.equal(below.rerank.applied, true)
   assert.equal(below.rerank.reason, 'inject-threshold')
   assert.equal(below.rerank.injectMinRelevance, 0.001)
   assert.equal(below.rerank.injectTopRelevance, 0.0005)
   assert.equal(below.rerank.injectGatePassed, false)
+  assert.deepEqual(await search.search({ query: 'needle question', purpose: 'recall', current, limit: 5, nowMs: NOW }), [], '手动语义召回同一门槛,不再绕过')
 
   byDoc = new Map([['候选甲', 0.001], ['候选乙', 0.0001]])
   const boundary = await search.diagnose({ query: 'needle question', purpose: 'inject', current, limit: 5, nowMs: NOW })
-  assert.deepEqual(boundary.hits.map((hit) => hit.id), ['m_a', 'm_b'], '等于阈值放行；整题通过后不逐条删低分候选')
+  assert.deepEqual(boundary.hits.map((hit) => hit.id), ['m_a', 'm_b'], '等于阈值放行;整题通过后不逐条删低分候选')
   assert.equal(boundary.rerank.injectGatePassed, true)
 
   const off = rerankCfg({ injectMinRelevance: 0 })
@@ -805,54 +843,33 @@ test('本地重排:最小注入阈值只按整题最高重排分拦截，不逐�
   offSearch.rebuild(records, [])
   byDoc = new Map([['候选甲', 0.0005], ['候选乙', 0.0001]])
   assert.deepEqual((await offSearch.search({ query: 'needle question', purpose: 'inject', current, limit: 5, nowMs: NOW })).map((hit) => hit.id), ['m_a', 'm_b'], '0 表示关闭阈值')
-  assert.deepEqual((await offSearch.search({ query: 'needle question', purpose: 'recall', current, limit: 5, nowMs: NOW })).map((hit) => hit.id), ['m_a', 'm_b'], '手动召回不套重排阈值')
+  assert.deepEqual((await offSearch.search({ query: 'needle question', purpose: 'recall', current, limit: 5, nowMs: NOW })).map((hit) => hit.id), ['m_a', 'm_b'], '手动召回同样可关阈值')
 
-  const high = rerankCfg({ injectMinRelevance: 0.99 })
-  const failed = { isReady: () => true, rank: async () => null }
-  const fallback = createSearch({ cfg: high, rankCfg: { ...high.decay, ...high.scoring }, embedder: rerankEmbedder, reranker: failed, logger: { info: () => {} } })
-  fallback.rebuild([semanticMemory('m_high', '稳定的高余弦', 0.8)], [])
-  const fallbackDiag = await fallback.diagnose({ query: 'needle question', purpose: 'inject', current, limit: 5, nowMs: NOW })
-  assert.deepEqual(fallbackDiag.hits.map((hit) => hit.id), ['m_high'], '重排未生效而回退余弦时不拿余弦撞高阈值')
-  assert.equal(fallbackDiag.rerank.reason, 'timeout-or-error')
-  assert.equal(fallbackDiag.rerank.injectTopRelevance, undefined)
-
-  const recallSearch = createSearch({ cfg: high, rankCfg: { ...high.decay, ...high.scoring }, embedder: rerankEmbedder, reranker, logger: { info: () => {} } })
-  recallSearch.rebuild(records, [])
-  byDoc = new Map([['候选甲', 0.0005], ['候选乙', 0.0001]])
-  assert.deepEqual((await recallSearch.search({ query: 'needle question', purpose: 'recall', current, limit: 5, nowMs: NOW })).map((hit) => hit.id), ['m_a', 'm_b'], '手动召回不重排也不被 0.99 阈值拦截')
-
-  // 调用方传入的回合预算起点已耗尽时，连第一次重排都不启动；更不会因为阈值清空后续跑而重新拿到预算。
+  // 预算不足:不启动重排、不回退余弦,诊断给出明确不可用原因。
   let lateCalls = 0
   const budgeted = rerankCfg({ injectMinRelevance: 0.001 })
   budgeted.inlineBudgetMs = 100
   const lateSearch = createSearch({
     cfg: budgeted, rankCfg: { ...budgeted.decay, ...budgeted.scoring }, embedder: rerankEmbedder,
-    reranker: { isReady: () => true, rank: async () => { lateCalls += 1; return { scores: docsScores(), elapsedMs: 1 } } },
+    reranker: { isReady: () => true, rank: async () => { lateCalls += 1; return { scores: [0.9, 0.8], elapsedMs: 1 } } },
     logger: { info: () => {} },
   })
   lateSearch.rebuild(records, [])
   const lateDiag = await lateSearch.diagnose({ query: 'needle question', purpose: 'inject', current, limit: 5, nowMs: NOW, budgetStartedAt: Date.now() - 100 })
-  function docsScores() { return [0.0005, 0.0001] }
-  assert.equal(lateCalls, 0, '共享预算起点已耗尽：不启动本地重排')
+  assert.equal(lateCalls, 0, '共享预算起点已耗尽:不启动本地重排')
   assert.equal(lateDiag.rerank.applied, false)
-  assert.equal(lateDiag.rerank.reason, 'budget')
-  assert.deepEqual(lateDiag.hits.map((hit) => hit.id), ['m_a'], '预算不足回退旧余弦闸门，不套用重排阈值')
+  assert.equal(lateDiag.unavailable.code, 'rerank-budget')
+  assert.deepEqual(lateDiag.hits, [], '预算不足不注入,也不回退余弦')
+  assert.equal(await lateSearch.search({ query: 'needle question', purpose: 'inject', current, limit: 5, nowMs: NOW, budgetStartedAt: Date.now() - 100 }), null)
 })
 
-test('本地重排:返回 null/抛错/预算不足时完整回退原余弦候选、闸门与排序', async () => {
+test('本地重排失败:返回 null/抛错/预算为零都 fail-closed,绝不回退余弦', async () => {
   const c = rerankCfg()
   const current = { workspaceId: '/repo/a', sessionId: 'current' }
   const records = [
     semanticMemory('m_high', '稳定的高余弦', 0.8),
     semanticMemory('m_low', '旧闸门会拦掉', 0.5),
-    semanticMemory('m_drop', '更弱', 0.44),
   ]
-  // 未配置重排的对照：旧路径只放行 m_high（0.5 < 0.55）。
-  const baseline = createSearch({ cfg: rerankCfg({ enabled: false }), rankCfg: { ...c.decay, ...c.scoring }, embedder: rerankEmbedder, logger: { info: () => {} } })
-  baseline.rebuild(records, [])
-  const expected = await baseline.diagnose({ query: 'needle question', purpose: 'inject', current, limit: 5, nowMs: NOW })
-  assert.deepEqual(expected.hits.map((hit) => hit.id), ['m_high'])
-
   for (const mode of ['null', 'throw']) {
     const logs = []
     const calls = []
@@ -867,102 +884,80 @@ test('本地重排:返回 null/抛错/预算不足时完整回退原余弦候选
     const search = createSearch({ cfg: c, rankCfg: { ...c.decay, ...c.scoring }, embedder: rerankEmbedder, reranker, logger: { info: (message) => logs.push(message) } })
     search.rebuild(records, [])
     const diag = await search.diagnose({ query: 'needle question', purpose: 'inject', current, limit: 5, nowMs: NOW })
-    assert.deepEqual(diag.hits.map((hit) => hit.id), expected.hits.map((hit) => hit.id), `${mode}: 回退后结果与旧路径一致`)
-    assert.equal(diag.hits[0].score, expected.hits[0].score, `${mode}: 评分也回到原余弦口径`)
+    assert.deepEqual(diag.hits, [], `${mode}: 重排失败本轮不注入,不拿余弦充数`)
     assert.equal(diag.rerank.active, true)
     assert.equal(diag.rerank.applied, false)
-    assert.equal(diag.rerank.reason, 'timeout-or-error')
-    assert.equal(diag.rerank.candidates, 1, '回退后的候选数按原闸门统计')
-    assert.deepEqual(diag.vectorIds, ['m_high'], '回退不会再泄露宽闸门候选')
+    assert.equal(diag.rerank.reason, 'rerank-failed')
+    assert.equal(diag.unavailable.code, 'rerank-failed')
+    assert.equal(diag.unavailable.kind, 'rerank')
     assert.equal(calls.length, 1)
     assert.ok(calls[0].timeoutMs > 0 && calls[0].timeoutMs <= 1000)
     assert.equal(logs.some((line) => line.includes('SECRET_QUERY_TEXT')), false, '异常日志不记查询正文')
+    assert.equal(await search.search({ query: 'needle question', purpose: 'recall', current, limit: 5, nowMs: NOW }), null, '手动语义召回同样不可用,不返回另一套结果')
   }
 
-  // 总预算不够时不再启动重排，更不可能让注入超时。
+  // 总预算不够时不再启动重排,更不可能让注入超时或回退余弦。
   const zeroCalls = []
   const zeroBudget = rerankCfg({ timeoutMs: 500 })
   zeroBudget.inlineBudgetMs = 1
-  zeroBudget.coldStartMinLocal = 0
   const slowZeroEmbedder = { ...rerankEmbedder, embedQuery: async () => { await new Promise((resolve) => setTimeout(resolve, 8)); return [1, 0] } }
   const zeroSearch = createSearch({
     cfg: zeroBudget, rankCfg: { ...zeroBudget.decay, ...zeroBudget.scoring }, embedder: slowZeroEmbedder,
-    reranker: { isReady: () => true, rank: async (...args) => { zeroCalls.push(args); return { scores: [1], elapsedMs: 0 } } },
+    reranker: { isReady: () => true, rank: async (...args) => { zeroCalls.push(args); return { scores: [0.9, 0.8], elapsedMs: 0 } } },
     logger: { info: () => {} },
   })
   zeroSearch.rebuild(records, [])
   const zeroDiag = await zeroSearch.diagnose({ query: 'needle question', purpose: 'inject', current, limit: 5, nowMs: NOW })
   assert.equal(zeroCalls.length, 0, '无剩余预算不调用重排')
-  assert.deepEqual(zeroDiag.hits.map((hit) => hit.id), ['m_high'])
+  assert.deepEqual(zeroDiag.hits, [], '预算不足不注入')
   assert.equal(zeroDiag.rerank.applied, false)
-  assert.equal(zeroDiag.rerank.reason, 'budget')
+  assert.equal(zeroDiag.unavailable.code, 'rerank-budget')
 })
 
-test('本地重排:关闭开关或手动 recall 不重排、不换宽候选；未就绪的实例也不参与', async () => {
+test('手动语义召回同一路径:经重排打分、受同一门槛;不再有"recall 只看余弦"的第二套', async () => {
   const current = { workspaceId: '/repo/a', sessionId: 'current' }
   const records = [
     semanticMemory('m_high', '高余弦', 0.8),
-    semanticMemory('m_low', '低余弦', 0.5),
-    semanticMemory('m_drop', '更低', 0.44),
+    semanticMemory('m_low', '低余弦但重排最信', 0.3),
   ]
   let rankCalls = 0
-  let readyChecks = 0
   const reranker = {
-    isReady: () => { readyChecks += 1; return true },
-    rank: async (_q, docs) => { rankCalls += 1; return { scores: docs.map(() => 0.9), elapsedMs: 1 } },
+    isReady: () => true,
+    rank: async (_q, docs) => { rankCalls += 1; return { scores: docs.map((doc) => (doc.includes('最信') ? 0.9 : 0.1)), elapsedMs: 2 } },
   }
-  // 手动 recall：即使重排 ready 也走原路径（无注入闸门，余弦从高到低）。
-  const c = rerankCfg()
+  const c = rerankCfg({ injectMinRelevance: 0.5 })
   const search = createSearch({ cfg: c, rankCfg: { ...c.decay, ...c.scoring }, embedder: rerankEmbedder, reranker, logger: { info: () => {} } })
   search.rebuild(records, [])
   const recall = await search.diagnose({ query: 'needle question', purpose: 'recall', current, limit: 5, nowMs: NOW })
-  assert.deepEqual(recall.hits.map((hit) => hit.id), ['m_high', 'm_low', 'm_drop'])
-  assert.equal(rankCalls, 0)
-  assert.equal(recall.rerank, undefined)
-
-  // 重排开关关闭：注入回到旧闸门（0.5 被 0.55 拦住）。
-  const cOff = rerankCfg({ enabled: false })
-  const offSearch = createSearch({ cfg: cOff, rankCfg: { ...cOff.decay, ...cOff.scoring }, embedder: rerankEmbedder, reranker, logger: { info: () => {} } })
-  offSearch.rebuild(records, [])
-  const offDiag = await offSearch.diagnose({ query: 'needle question', purpose: 'inject', current, limit: 5, nowMs: NOW })
-  assert.deepEqual(offDiag.hits.map((hit) => hit.id), ['m_high'])
-  assert.equal(rankCalls, 0)
-  assert.equal(offDiag.rerank, undefined)
-
-  // 实例未就绪（加载中/失败）：不扩大候选，甚至不查询 isReady 之外的接口。
-  let notReadyRankCalls = 0
-  const cNotReady = rerankCfg()
-  const notReady = {
-    isReady: () => false,
-    rank: async () => { notReadyRankCalls += 1; return { scores: [], elapsedMs: 0 } },
-  }
-  const notReadySearch = createSearch({ cfg: cNotReady, rankCfg: { ...cNotReady.decay, ...cNotReady.scoring }, embedder: rerankEmbedder, reranker: notReady, logger: { info: () => {} } })
-  notReadySearch.rebuild(records, [])
-  const notReadyDiag = await notReadySearch.diagnose({ query: 'needle question', purpose: 'inject', current, limit: 5, nowMs: NOW })
-  assert.deepEqual(notReadyDiag.hits.map((hit) => hit.id), ['m_high'])
-  assert.equal(notReadyRankCalls, 0)
-  assert.equal(notReadyDiag.rerank, undefined)
-  assert.equal(readyChecks, 0, '就绪检查只在注入、策略为余弦且开关打开时发生（recall/关闭都不调用）')
+  assert.equal(rankCalls, 1, '手动语义召回也经过重排')
+  assert.deepEqual(recall.hits.map((hit) => hit.id), ['m_low', 'm_high'], '整题过 0.5 门槛后按重排分排序,不再用余弦重排')
+  assert.equal(recall.hits[0].relevance, 0.9, '手动召回相关性也来自重排')
+  assert.equal(recall.rerank.applied, true)
 })
 
-test('本地重排:注入余弦闸门被用户关闭时仍做本机重排，且不额外套回 0.46 闸门', async () => {
-  const c = testConfig({ coldStartMinLocal: 0, inlineBudgetMs: 1000, relevanceGate: { enabled: false }, rerank: { enabled: true, modelPath: '/fake/reranker.gguf', timeoutMs: 500 } })
-  const seen = []
+test('重排关闭/未就绪/只有空候选:显式不可用或无命中,不调用余弦排序', async () => {
+  const current = { workspaceId: '/repo/a', sessionId: 'current' }
+  const records = [semanticMemory('m_high', '高余弦', 0.8), semanticMemory('m_drop', '更低', 0.44)]
+  let rankCalls = 0
   const reranker = {
-    isReady: () => true,
-    rank: async (_q, docs) => { seen.push(docs.length); return { scores: docs.map((doc) => (doc.includes('最弱') ? 0.99 : 0.1)), elapsedMs: 2 } },
+    isReady: () => false,
+    rank: async () => { rankCalls += 1; return { scores: [], elapsedMs: 0 } },
   }
-  const search = createSearch({ cfg: c, rankCfg: { ...c.decay, ...c.scoring }, embedder: rerankEmbedder, reranker, logger: { info: () => {} } })
-  search.rebuild([
-    semanticMemory('m_high', '高余弦', 0.8),
-    semanticMemory('m_mid', '中余弦', 0.5),
-    semanticMemory('m_low', '最弱余弦', 0.3),
-  ], [])
-  const diag = await search.diagnose({ query: 'needle question', purpose: 'inject', current: { workspaceId: '/repo/a', sessionId: 'current' }, limit: 5, nowMs: NOW })
-  assert.deepEqual(seen, [3], '闸门关闭时没有余弦门槛，三条候选都交给重排')
-  assert.equal(diag.rerank.applied, true)
-  assert.equal(diag.rerank.gateSoloCos, null, '没有生效余弦候选中止线时不谎报 0.46')
-  assert.equal(diag.gate, null)
-  assert.equal(diag.hits[0].id, 'm_low')
-  assert.deepEqual(diag.hits.map((hit) => hit.id).sort(), ['m_high', 'm_low', 'm_mid'])
+  const offCfg = rerankCfg({ enabled: false })
+  const offSearch = rawCreateSearch({ cfg: offCfg, rankCfg: { ...offCfg.decay, ...offCfg.scoring }, embedder: rerankEmbedder, reranker, logger: { info: () => {} } })
+  offSearch.rebuild(records, [])
+  const offDiag = await offSearch.diagnose({ query: 'needle question', purpose: 'inject', current, limit: 5, nowMs: NOW })
+  assert.deepEqual(offDiag.hits, [])
+  assert.equal(offDiag.unavailable.code, 'rerank-disabled')
+  assert.equal(await offSearch.search({ query: 'needle question', purpose: 'inject', current, limit: 5, nowMs: NOW }), null)
+  assert.equal(offSearch.lastFailure().includes('重排已关闭'), true)
+
+  const cNotReady = rerankCfg()
+  const notReadySearch = rawCreateSearch({ cfg: cNotReady, rankCfg: { ...cNotReady.decay, ...cNotReady.scoring }, embedder: rerankEmbedder, reranker, logger: { info: () => {} } })
+  notReadySearch.rebuild(records, [])
+  const notReadyDiag = await notReadySearch.diagnose({ query: 'needle question', purpose: 'inject', current, limit: 5, nowMs: NOW })
+  assert.deepEqual(notReadyDiag.hits, [])
+  assert.equal(notReadyDiag.unavailable.code, 'rerank-unavailable')
+  assert.equal(rankCalls, 0, '未就绪不调用重排,也不回退余弦')
+  assert.equal((await notReadySearch.semanticStatus()).reason.includes('未就绪'), true)
 })
