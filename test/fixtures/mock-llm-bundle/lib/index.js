@@ -22,9 +22,9 @@
  *   {type:'finish', reason:{kind:'stop'|'tool-calls'|'max-tokens'}, replayState?}
  * Exactly one terminal finish; `replayState` is optional (BlockAssembler treats it as optional).
  *
- * Behaviour is deterministic and keyed off the LAST real user message:
- *   - contains "remember"/"记住"  -> one tool call `memory_remember` (confirm:true)
- *     so neural-mind persists a memory synchronously inside the turn;
+ * Behaviour is deterministic:
+ *   - current notes-curation prompt -> a valid JSON curation plan for the supplied capture;
+ *   - the LAST real user message contains "remember"/"记住" -> one tool call `memory_remember`;
  *   - the step after a tool result -> plain text (turn completes);
  *   - anything else              -> plain text mentioning BLUE-FALCON-42.
  * Every request/decision is appended as JSONL to $DSH_MOCK_LLM_LOG when set.
@@ -60,6 +60,21 @@ function messageText(message) {
     .join('\n')
 }
 
+/** The system prompt handed to the adapter is either a string or a system-role message. */
+function systemText(options) {
+  if (typeof options?.system === 'string') return options.system
+  if (Array.isArray(options?.messages)) {
+    const message = options.messages.find((candidate) => candidate?.role === 'system')
+    return message === undefined ? '' : messageText(message)
+  }
+  return ''
+}
+
+function allPromptText(options) {
+  const messages = Array.isArray(options?.messages) ? options.messages : []
+  return [systemText(options), ...messages.map((message) => messageText(message))].join('\n')
+}
+
 /** Last user-role message produced by the real user (not a plugin injection). */
 function lastUserTask(messages) {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
@@ -78,43 +93,45 @@ function followedToolResult(messages) {
   return last?.role === 'tool'
 }
 
-/** Plugin extraction request: producer-owned source + the extraction JSON contract. */
-function isExtractionRequest(messages) {
-  const last = messages[messages.length - 1]
-  return last?.role === 'user'
-    && typeof last?.source?.kind === 'string'
-    && last.source.kind.startsWith('plugin:neural-mind')
-    && /输出 JSON|记忆提炼器/.test(messageText(last))
+/**
+ * Current notes curation prompt fixture. Parse the first supplied capture from the prompt and
+ * preserve its text verbatim in a new workspace topic note, satisfying the manual-remember guard.
+ */
+function isCurationRequest(options) {
+  return /你是长期记忆整理编辑/.test(allPromptText(options))
 }
 
-/**
- * §16 事件模型（0.7.0）：提炼器读的是 `events`，旧形状 `facts/lessons/episode/relations`
- * 会被当成"没有值得记的事件"。这里只改返回形状，mock 的其它判定不变。
- */
-function extractionReply() {
-  const fact = process.env.DSH_MOCK_EXTRACT_FACT
+function firstCapture(options) {
+  const prompt = allPromptText(options)
+  const match = /--- capture id=([^\s|]+)[^\n]*\r?\n([\s\S]*?)(?=\r?\n\r?\n--- capture id=|\r?\n<\/新纪要 captures>|$)/.exec(prompt)
+  return match === null ? null : { id: match[1], content: match[2].trim() }
+}
+
+function curationReply(options) {
+  const capture = firstCapture(options)
+  if (capture === null || capture.content === '') return textReply('{"notes":[],"archiveNoteIds":[]}')
   return textReply(JSON.stringify({
-    events: fact === undefined || fact === ''
-      ? []
-      : [{
-          topic: 'n1',
-          content: fact,
-          importance: 6,
-          confidence: 0.9,
-          points: [],
-          pendings: [],
-          ruleHints: [],
-        }],
-    soulSignal: null,
-    soulContent: null,
-    soulSummary: null,
+    notes: [{
+      scope: 'workspace',
+      title: 'E2E remembered secret code',
+      scopeNote: '用户明确要求记住的代码事实(隔离测试夹具)。',
+      blocks: [{ id: 'b1', role: 'summary', text: capture.content }],
+      sourceCaptureIds: [capture.id],
+      importance: 6,
+      confidence: 0.9,
+    }],
+    archiveNoteIds: [],
   }))
 }
 
 function hasInjectedMemory(messages) {
+  const marker = '以下为历史记忆记录'
+  const unavailable = /本轮没有注入记忆|记忆检索暂时不可用|记忆检索需要本地重排模型/
   return messages.some((message) => {
     const kind = message?.source?.kind
-    return typeof kind === 'string' && kind.startsWith('plugin:neural-mind')
+    if (typeof kind !== 'string' || !kind.startsWith('plugin:neural-mind')) return false
+    const text = messageText(message)
+    return text.includes(marker) && !unavailable.test(text)
   })
 }
 
@@ -139,7 +156,7 @@ function decide(options) {
   const messages = Array.isArray(options?.messages) ? options.messages : []
   const task = lastUserTask(messages)
   const injected = hasInjectedMemory(messages)
-  if (isExtractionRequest(messages)) return { reply: extractionReply(), task, injected, reason: 'extract' }
+  if (isCurationRequest(options)) return { reply: curationReply(options), task, injected, reason: 'curate' }
   if (followedToolResult(messages)) return { reply: textReply('Remembered.'), task, injected, reason: 'after-tool-result' }
   if (/remember|记住|記住/i.test(task)) return { reply: rememberReply(), task, injected, reason: 'remember-task' }
   return { reply: textReply(`The secret code is ${SECRET}.`), task, injected, reason: 'answer-task' }

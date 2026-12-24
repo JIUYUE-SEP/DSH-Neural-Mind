@@ -10,11 +10,11 @@
  *     独立数据目录功能起,同时用 NEURAL_MIND_HOME 把插件自己的主目录也钉在这个临时区内,
  *     不让子进程按真实用户家目录解析 `~/.dsh-neural-mind`;两个 home 都随临时区清理。
  *  2. `--from-default-profile headless --dump-config` 建一次性 headless profile;
- *  3. `plugin add` 装两个本地包:`test/fixtures/mock-llm-bundle`(测试专用,注册 provider `mock`/`mock-1`)
- *     和本仓库插件;
- *  4. profile patch:默认模型指向 mock;插件关掉提炼/SOUL(让 mock 调用序列确定);关掉标题 LLM;
+ *  3. `plugin add` 装三个本地包:测试专用 `mock-llm-bundle`(mock/mock-1 与 notes 整理响应)
+ *     、`mock-reranker-bundle`(确定性重排替身)和本仓库插件;
+ *  4. profile patch:默认模型指向 mock;配置外部词袋 embedding 与必需重排(替身);关掉自动提炼/SOUL、标题 LLM;
  *  5. 同一 DSH_HOME / workspace 连跑两次 headless 一次性任务:
- *       run1 让模型 `memory_remember` 一条事实(mock 发出 tool call → 插件同步落盘);
+ *       run1 让模型 `memory_remember` 一条事实(mock 发出 tool call → 落纪要并整理成主题笔记);
  *       run2 问同一事实 → 插件 `agent/pre-step` 召回并注入;
  *  6. 解压两次会话的 Session V4 JSONL.zstd(多帧 zstd,Node 只解第一帧,需自己走帧),
  *     断言:run2 退出 0 + turn/end completed + 日志里有 `source.kind == "plugin:neural-mind"`
@@ -99,6 +99,7 @@ async function startEmbedEndpoint() {
 
 const REPO = resolve(fileURLToPath(new URL('..', import.meta.url)))
 const MOCK_BUNDLE_DIR = join(REPO, 'test', 'fixtures', 'mock-llm-bundle')
+const MOCK_RERANKER_DIR = join(REPO, 'test', 'fixtures', 'mock-reranker-bundle')
 const PROFILE = 'memory-e2e'
 const FACT = 'The secret code is BLUE-FALCON-42.'
 const RUN1_TASK = `Remember this fact: ${FACT}`
@@ -126,6 +127,7 @@ const DSH_CLI_JS = process.env.DSH_E2E_CLI_JS
   ?? join(ASAR, 'dsh', 'node_modules', '@deepseek-ai', 'dsh-desktop-host', 'lib', 'cli.js')
 if (!existsSync(DSH_EXE)) die(`找不到 DSH 可执行文件:${DSH_EXE}(可用 DSH_E2E_EXE 覆盖)`)
 if (!existsSync(MOCK_BUNDLE_DIR)) die(`找不到测试 mock bundle:${MOCK_BUNDLE_DIR}`)
+if (!existsSync(MOCK_RERANKER_DIR)) die(`找不到测试 mock reranker bundle:${MOCK_RERANKER_DIR}`)
 const identity = hostIdentity(ASAR)
 
 // ── 参数 ────────────────────────────────────────────────────────────────
@@ -171,6 +173,7 @@ console.log(`宿主:${identity.name} ${identity.version}(build ${identity.build}
 console.log(`DSH_HOME(隔离):${home}`)
 console.log(`NEURAL_MIND_HOME(隔离):${dataHome}`)
 console.log(`mock bundle:${MOCK_BUNDLE_DIR}`)
+console.log(`mock reranker bundle:${MOCK_RERANKER_DIR}`)
 console.log(`plugin:${pluginPath}`)
 
 // ── 命令执行:直接以 Electron-as-node 跑 asar 内的 CLI 入口(asar 对普通 Node 不可见) ──
@@ -276,9 +279,11 @@ function findSessionLog(sessionId) {
   if (matches.length !== 1) throw new Error(`会话 ${sessionId} 的日志应恰好一个,实际 ${matches.length}:${matches.join(', ')}`)
   return matches[0]
 }
-function memoryRecordFiles() {
-  const dir = join(memoryRoot, 'storages', 'neural_mind', 'memories')
-  return existsSync(dir) ? readdirSync(dir).filter((name) => name.startsWith('m_') && name.endsWith('.json')) : []
+function noteRecordFiles() {
+  const dir = join(memoryRoot, 'storages', 'neural_mind_notes', 'notes')
+  return existsSync(dir)
+    ? readdirSync(dir).filter((name) => name.startsWith('n_') && name.endsWith('.json')).map((name) => join(dir, name))
+    : []
 }
 
 // ── 主流程 ───────────────────────────────────────────────────────────────
@@ -295,27 +300,28 @@ try {
   const addMock = run('02-add-mock-bundle', ['plugin', '--profile', PROFILE, 'add', MOCK_BUNDLE_DIR])
   if (addMock.status !== 0) throw new Error(`装 mock bundle 失败:${addMock.stderr.slice(-3000)}`)
   record('install-mock-bundle', addMock.stdout.includes('neural-mind-test-mock-llm'), addMock.stdout.trim().split('\n').slice(-2).join(' | '))
-  // `node-llama-cpp` 是**可选**依赖(devDependencies,不进发布物),
-  // 所以安装路径上没有任何第三方安装脚本,不需要批准步骤。
+  const addMockReranker = run('02b-add-mock-reranker-bundle', ['plugin', '--profile', PROFILE, 'add', MOCK_RERANKER_DIR])
+  if (addMockReranker.status !== 0) throw new Error(`装 mock reranker bundle 失败:${addMockReranker.stderr.slice(-3000)}`)
+  record('install-mock-reranker-bundle', addMockReranker.stdout.includes('neural-mind-test-mock-reranker'), addMockReranker.stdout.trim().split('\n').slice(-2).join(' | '))
   const addPlugin = run('03-add-plugin', ['plugin', '--profile', PROFILE, 'add', pluginPath])
   if (addPlugin.status !== 0) throw new Error(`装插件失败:${addPlugin.stderr.slice(-3000)}`)
   record('install-plugin', addPlugin.stdout.includes('neural-mind'), addPlugin.stdout.trim().split('\n').slice(-2).join(' | '))
 
-  // 3. profile patch:默认模型指向 mock;关闭后台提炼/SOUL 保持工具调用 E2E 的确定性。
+  // 3. profile patch:默认模型指向 mock;关闭后台自动提炼/SOUL 保持工具调用 E2E 的确定性。
   const pluginConfig = '    extractEnabled: false\n    soulEnabled: false\n'
   // 端点必须在写 profile 之前起来:配置里要写它的真实端口,而 run1 落盘时就要用它算向量。
   embedEndpoint = await startEmbedEndpoint()
-  // 词袋替身的余弦刻度和真实模型不同,注入闸门按替身刻度单独放宽(`BLUE-FALCON-42` 与
-  // "What is the secret code?" 的词面重合度有限);注入闸门本身的标定有独立单测,不在 E2E 里重复。
+  // 现行检索必需本地重排;测试服务 `neuralMindTestReranker` 由 mock-reranker-bundle 提供。
+  // `rerank.modelPath` 仍需非空以通过现行就绪配置检查(注入替身优先,不会加载该假路径)。
   const embedConfig = '    semanticSearch:\n'
     + '      enabled: true\n'
     + `      baseUrl: ${embedEndpoint.url}\n`
     + `      modelId: ${embedEndpoint.model}\n`
     + '      apiKeyOptional: true\n'
     + '      timeoutMs: 3000\n'
-    + '    relevanceGate:\n'
+    + '    rerank:\n'
     + '      enabled: true\n'
-    + '      soloCos: 0.3\n'
+    + '      modelPath: /test/mock-reranker.gguf\n'
   const profilePatchPath = join(home, 'profiles', PROFILE, 'cordis.patch.yml')
   writeFileSync(profilePatchPath, `# E2E profile layer: local mock LLM route + deterministic plugin config.
 - id: agent-default-model
@@ -333,16 +339,17 @@ ${pluginConfig}${embedConfig}
 `, 'utf8')
   // 真读回:文件存在且含本插件的 profile 层(不再把 ok 写死成 true)。
   const patchText = existsSync(profilePatchPath) ? readFileSync(profilePatchPath, 'utf8') : ''
-  record('profile-patch-written', patchText.includes('name: neural-mind') && patchText.includes('extractEnabled:'),
+  record('profile-patch-written', patchText.includes('name: neural-mind') && patchText.includes('extractEnabled:') && patchText.includes('rerank:'),
     profilePatchPath)
 
   const dump = run('04-dump-config', ['--profile', PROFILE, '--dump-config'])
   if (dump.status !== 0) throw new Error(`dump-config 失败:${dump.stderr.slice(-3000)}`)
   record('compose-mock-row', dump.stdout.includes('- id: mock-llm') && dump.stdout.includes('neural-mind-test-mock-llm'))
+  record('compose-mock-reranker-row', dump.stdout.includes('- id: mock-reranker') && dump.stdout.includes('neural-mind-test-mock-reranker'))
   record('compose-agent-default-model', /- id: agent-default-model[\s\S]{0,120}provider: mock/.test(dump.stdout))
   record('compose-memory-config', /- id: neural-mind[\s\S]{0,160}extractEnabled: false/.test(dump.stdout))
 
-  // 4. run1:mock 发一个 memory_remember 工具调用 → 插件在轮内同步落盘
+  // 4. run1:mock 发一个 memory_remember 工具调用 → 插件落纪要并整理成 notes 主题笔记
   const run1 = run('05-run1', ['--profile', PROFILE, '--json', RUN1_TASK], { logFile: mockLog })
   const run1Session = firstJsonLine(run1.stdout)
   record('run1-exit-0', run1.status === 0, `exit=${run1.status}${run1.stderr.trim() === '' ? '' : ` stderr=${run1.stderr.slice(-400)}`}`)
@@ -368,7 +375,9 @@ ${pluginConfig}${embedConfig}
   record('run2-turn-end-completed', turnEnds.includes('completed'), JSON.stringify(turnEnds))
   const toolResults = log1.rows.filter((row) => row.type === 'tool/result')
   record('run1-memory-tool-executed', toolResults.some((row) => row.data?.message?.toolCallId === 'mock-call-memory-remember-1'), `tool/result count=${toolResults.length}`)
-  record('memory-record-persisted', memoryRecordFiles().length > 0, memoryRecordFiles().join(', '))
+  const noteFiles = noteRecordFiles()
+  record('memory-record-persisted', noteFiles.length === 1, noteFiles.join(', '))
+  record('memory-record-content', noteFiles.some((path) => readFileSync(path, 'utf8').includes('BLUE-FALCON-42')), noteFiles.join(', '))
 
   const injected = log2.rows.filter((row) => row.type === 'user/message' && row.data?.source?.kind === 'plugin:neural-mind')
   const injectedText = injected.map((row) => (Array.isArray(row.data?.content)
@@ -388,8 +397,13 @@ ${pluginConfig}${embedConfig}
   record('mock-registered-each-run', groups.length === 2, `runs=${groups.length}`)
   const run1Mock = groups[0]?.requests ?? []
   const run2Mock = groups[1]?.requests ?? []
-  record('mock-run1-tool-call-then-text', run1Mock.map((row) => row.decision).join(',') === 'tool-call,text', run1Mock.map((row) => `${row.decision}:${row.reason}`).join(','))
-  // 不再要求"run2 恰好一次模型调用":提炼(LLM)也会走同一个 mock,它什么时候被触发属于调度细节,
+  const run1Main = run1Mock.filter((row) => row.reason !== 'curate')
+  record(
+    'mock-run1-tool-call-then-text',
+    run1Main.map((row) => row.decision).join(',') === 'tool-call,text' && run1Mock.some((row) => row.reason === 'curate'),
+    run1Mock.map((row) => `${row.decision}:${row.reason}`).join(','),
+  )
+  // 不再要求"run2 恰好一次模型调用":整理(LLM)也会走同一个 mock,它什么时候被触发属于调度细节,
   // 拿调用次数当断言会让"提炼挪了一拍"变成 E2E 红。真正的合同是**每一次请求都看到了注入**。
   record(
     'mock-run2-request-saw-injection',
@@ -414,6 +428,7 @@ ${pluginConfig}${embedConfig}
     dshHome: home,
     workspace,
     mockBundle: MOCK_BUNDLE_DIR,
+    mockReranker: MOCK_RERANKER_DIR,
     plugin: pluginPath,
     runs: {
       run1: { task: RUN1_TASK, sessionId: run1Session.sessionId, exit: run1.status, rows: log1.rows.length, bytes: log1.bytes },

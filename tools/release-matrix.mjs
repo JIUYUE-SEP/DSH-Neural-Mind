@@ -2,7 +2,7 @@
 /**
  * B3 发布门禁:从真实 npm pack 产物安装到隔离 DSH,并跑对话 E2E。
  * - 不读/不写真实 profile;E2E 自己建临时 DSH_HOME。
- * - E2E 保持旧提炼/SOUL 冒烟关闭；`--default-smoke` 已随旧管线退役删除，不再接受或静默忽略。
+ * - E2E 保持自动提炼/SOUL 开关关闭；`--default-smoke` 已随旧管线退役删除，不再接受或静默忽略。
  * - N1:SDK stdio 长驻 profile,默认批次 6,验证后台提炼真的发生。
  * - 升级 smoke 按 §16.14 **清库契约**验收:上一版写在旧域的记录不迁移(旧目录原样保留、新域 0 条),
  *   候选版自己写的新记忆必须落进新域并在下一轮注入;不再断言"旧记忆还在"。
@@ -18,6 +18,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { dirname, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
+import { parseNpmPackJson } from './lib/npm-pack.mjs'
 
 const REPO = resolve(fileURLToPath(new URL('..', import.meta.url)))
 const argv = process.argv.slice(2)
@@ -50,10 +51,12 @@ const pack = existsSync(npmCli)
     shell: process.platform === 'win32',
   })
 if (pack.status !== 0) fail(`npm pack 失败: ${String(pack.stderr ?? '').slice(-1000)}`)
-const start = pack.stdout.indexOf('[')
-const end = pack.stdout.lastIndexOf(']')
-if (start < 0 || end <= start) fail(`npm pack 没有 JSON 输出: ${String(pack.stdout ?? '').slice(-1000)}`)
-const packed = JSON.parse(pack.stdout.slice(start, end + 1))
+let packed
+try {
+  packed = parseNpmPackJson(pack.stdout)
+} catch (error) {
+  fail(error.message)
+}
 const entry = packed.find((item) => item !== null && typeof item.filename === 'string')
 if (entry === undefined) fail(`npm pack 未返回 tarball 名: ${JSON.stringify(packed).slice(0, 500)}`)
 const tarballPath = join(tmp, entry.filename)

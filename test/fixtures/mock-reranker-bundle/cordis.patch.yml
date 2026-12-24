@@ -1,0 +1,4 @@
+# Test-only bundle layer: inserts the deterministic reranker test double before neural-mind.
+- insert:
+    - id: mock-reranker
+      name: neural-mind-test-mock-reranker

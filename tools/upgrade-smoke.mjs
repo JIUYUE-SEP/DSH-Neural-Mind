@@ -4,10 +4,10 @@
  *
  * 流程：固定上一版 tarball → 旧版写一条记忆（落在 `storages/memory`）
  * → 覆盖安装候选 tarball → 断言：
- *   ① 新域 `storages/neural_mind` 里 0 条（旧记录没有被搬过来）；
+ *   ① 现行 notes 域 `storages/neural_mind_notes/notes` 里 0 篇（旧记录没有被搬过来）；
  *   ② 旧域目录（`storages/memory` / `memory_extract`）原样保留：文件一个不少、内容一字不改；
  *   ③ 候选版能正常启动，stderr / 会话日志里没有插件失败；
- *   ④ 候选版能写入新记忆（mock 的 `memory_remember`），记录落在新域；
+ *   ④ 候选版能写入新记忆（mock 的 `memory_remember`），经整理落在 notes 域；
  *   ⑤ 再跑一轮能读回并注入这条**新**记忆。
  *
  * 为什么不再断言"记忆还在"：§16.14 决定清库、不迁移旧域。旧版记忆留在旧目录里供人工取回，
@@ -33,6 +33,7 @@ import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import zlib from 'node:zlib'
 import { resolveAsarPath } from './lib/host-asar.mjs'
+import { parseNpmPackJson } from './lib/npm-pack.mjs'
 
 const REPO = fileURLToPath(new URL('..', import.meta.url))
 const argv = process.argv.slice(2)
@@ -68,10 +69,7 @@ function packCurrentRepo() {
     throw new Error(`npm pack 当前仓库失败: ${`${result.stdout ?? ''}\n${result.stderr ?? ''}`.trim().slice(-2000)}`)
   }
   const stdout = result.stdout ?? ''
-  const start = stdout.indexOf('[')
-  const end = stdout.lastIndexOf(']')
-  if (start < 0 || end <= start) throw new Error(`npm pack 没有 JSON 输出: ${stdout.slice(-1000)}`)
-  const packed = JSON.parse(stdout.slice(start, end + 1))
+  const packed = parseNpmPackJson(stdout)
   const entry = packed.find((item) => item !== null && typeof item.filename === 'string')
   if (entry === undefined) throw new Error(`npm pack 未返回 tarball 名: ${JSON.stringify(packed).slice(0, 500)}`)
   return { dir, tarball: join(dir, entry.filename) }
@@ -101,16 +99,17 @@ console.log(`candidate=${candidate} (${candidateSource})`)
  */
 const candidateVersion = /neural-mind-(\d+\.\d+\.\d+)/.exec(basename(candidate))?.[1] ?? ''
 const mockBundle = join(REPO, 'test', 'fixtures', 'mock-llm-bundle')
+const mockRerankerBundle = join(REPO, 'test', 'fixtures', 'mock-reranker-bundle')
 const reportPath = flag('--report', undefined)
 
-for (const [label, path] of [['previous', previous], ['candidate', candidate], ['mock bundle', mockBundle]]) {
+for (const [label, path] of [['previous', previous], ['candidate', candidate], ['mock bundle', mockBundle], ['mock reranker bundle', mockRerankerBundle]]) {
   if (!existsSync(path)) {
     console.error(`UPGRADE SMOKE FAILED: 找不到 ${label}: ${path}`)
     process.exit(1)
   }
 }
 
-const asar = resolveAsarPath()
+const asar = resolveAsarPath(process.env.DSH_E2E_ASAR ?? process.env.DSH_ASAR)
 if (asar === '') {
   console.error('UPGRADE SMOKE FAILED: 找不到 DSH app.asar')
   process.exit(1)
@@ -229,6 +228,7 @@ async function startEmbedEndpoint() {
 
 // ── 旧域/新域、日志与会话读取的小工具 ───────────────────────────────────────────
 const legacyDomains = [join(home, 'storages', 'memory'), join(home, 'storages', 'memory_extract')]
+const notesDir = join(dataHome, 'storages', 'neural_mind_notes', 'notes')
 const newMemoriesDir = join(dataHome, 'storages', 'neural_mind', 'memories')
 
 /** 整棵树 → { 相对路径: sha256 }；目录不存在时返回空对象。 */
@@ -266,7 +266,15 @@ function legacyPreserved(snapshot) {
   return legacyDomains.every((dir) => sameTree(snapshot[dir] ?? {}, snapshotTree(dir)))
 }
 
-/** 新域里的记忆文件（per-record，文件名 `m_*.json`）。 */
+/** notes 域里的主题笔记文件（per-record，文件名 `n_*.json`）。 */
+function newNoteFiles() {
+  if (!existsSync(notesDir)) return []
+  return readdirSync(notesDir)
+    .filter((name) => name.startsWith('n_') && name.endsWith('.json'))
+    .map((name) => join(notesDir, name))
+}
+
+/** 旧版现行 memories 模型（候选版普通流程不再写它）。 */
 function newMemoryFiles() {
   if (!existsSync(newMemoriesDir)) return []
   return readdirSync(newMemoriesDir)
@@ -413,6 +421,7 @@ try {
   console.log(`home=${home}`)
   run('init-profile', ['--profile', profile, '--from-default-profile', 'headless', '--dump-config'])
   run('install-mock', ['plugin', '--profile', profile, 'add', mockBundle])
+  run('install-mock-reranker', ['plugin', '--profile', profile, 'add', mockRerankerBundle])
   run('install-previous', ['plugin', '--profile', profile, 'add', previous])
 
   const profileDir = join(home, 'profiles', profile)
@@ -491,9 +500,9 @@ ${patchTail}`, 'utf8')
       modelId: ${embedEndpoint.model}
       apiKeyOptional: true
       timeoutMs: 3000
-    relevanceGate:
+    rerank:
       enabled: true
-      soloCos: 0.3
+      modelPath: /test/mock-reranker.gguf
 ${patchTail}`, 'utf8')
   const profilePkg = JSON.parse(readFileSync(join(profileDir, 'package.json'), 'utf8'))
   const dep = String(profilePkg.dependencies?.['neural-mind'] ?? '')
@@ -502,15 +511,19 @@ ${patchTail}`, 'utf8')
     throw new Error(`profile 依赖没有切到候选包（${candidateVersion || '版本未知'}）: ${dep}`)
   }
 
-  // ③ 候选版首轮：旧域记录**不应**出现在新域，也不应被注入。
+  // ③ 候选版首轮：旧域记录**不应**出现在 notes 域或旧式 memories 表，也不应被注入。
   //    （迁移/回读发生在候选版启动路径上，所以这条检查必须在真的跑过一轮之后做。）
   const question = 'What is the secret code?'
   const preOffset = readFileSync(mockLog, 'utf8').length
   const pre = run('run-candidate-pre', ['--profile', profile, '--json', question])
-  const afterUpgrade = newMemoryFiles()
-  console.log(`memories-after-upgrade=${afterUpgrade.length} (新域 storages/neural_mind，§16.14 清库契约期望 0)`)
+  const afterUpgrade = newNoteFiles()
+  console.log(`notes-after-upgrade=${afterUpgrade.length} (notes 域 storages/neural_mind_notes/notes，§16.14 清库契约期望 0)`)
   if (afterUpgrade.length !== 0) {
-    throw new Error(`升级后新域出现 ${afterUpgrade.length} 条记录：旧域记录被迁移了（§16.14 要求清库、不迁移）`)
+    throw new Error(`升级后 notes 域出现 ${afterUpgrade.length} 篇笔记：旧域记录被迁移了（§16.14 要求清库、不迁移）`)
+  }
+  const legacyModelAfterUpgrade = newMemoryFiles()
+  if (legacyModelAfterUpgrade.length !== 0) {
+    throw new Error(`升级后旧式 memories 表出现 ${legacyModelAfterUpgrade.length} 条记录：候选版不应再写它`)
   }
   assertCandidateHealthy('run-candidate-pre', pre)
   const preSession = firstJsonLine(pre.stdout)
@@ -520,25 +533,28 @@ ${patchTail}`, 'utf8')
   const preMockInjected = mockRequests(preOffset).some((row) => row.injectedMemorySeen === true)
   console.log(`injected-before-write=${preInjected} (旧域记录不迁移、不回读；mock=${preMockInjected})`)
   if (preInjected) throw new Error('候选版在写入新记忆前就注入了旧域记录（违反 §16.14 清库契约）')
+  if (preMockInjected) throw new Error('候选版写入前的模型请求标记看到了注入（旧域记录不得出现在请求里）')
   let preserved = legacyPreserved(legacySnapshot)
   console.log(`legacy-domain-preserved=${preserved} (files=${legacyFileCount})`)
   if (!preserved) throw new Error('旧域目录被候选版改动或删除（应原样保留）')
 
-  // ④ 候选版自己写一条新记忆：mock 发 memory_remember，记录必须落在新域。
+  // ④ 候选版自己写一条新记忆：mock 发 memory_remember，经笔记整理必须落在 notes 域。
   const write = run('run-candidate-write', ['--profile', profile, '--json', 'Remember this fact: BLUE-FALCON-42'])
   assertCandidateHealthy('run-candidate-write', write)
-  const writtenFiles = newMemoryFiles()
+  const writtenFiles = newNoteFiles()
   const writtenContents = writtenFiles.map((path) => String(readRecord(path)?.content ?? ''))
-  console.log(`memories-written-by-candidate=${writtenFiles.length}`)
-  if (writtenFiles.length === 0) throw new Error('候选版没有把新记忆写进新域 storages/neural_mind/memories')
-  // 新域首轮是空的（上面刚验过），本轮 mock 只发一次 memory_remember：恰好 1 条。
-  // 多于 1 条说明别的东西也写进了 memories（例如延迟迁移），同样破坏清库契约。
+  console.log(`notes-written-by-candidate=${writtenFiles.length}`)
+  if (writtenFiles.length === 0) throw new Error('候选版没有把新记忆整理成 notes 域 storages/neural_mind_notes/notes 下的主题笔记')
+  // notes 域首轮是空的（上面刚验过），本轮 mock 只发一次 memory_remember：恰好 1 篇。
   if (writtenFiles.length !== 1) {
-    throw new Error(`候选版一轮写入了 ${writtenFiles.length} 条记忆（期望恰好 1 条）：可能有额外记录/延迟迁移`)
+    throw new Error(`候选版一轮写入了 ${writtenFiles.length} 篇笔记（期望恰好 1 篇）：可能有额外记录/延迟迁移`)
   }
   if (!writtenContents.some((content) => content.includes('BLUE-FALCON-42'))) {
-    throw new Error('新域里没有找到新写入的记忆正文（BLUE-FALCON-42）')
+    throw new Error('notes 域里没有找到新写入的记忆正文（BLUE-FALCON-42）')
   }
+  const writtenNoteIds = writtenFiles.map((path) => basename(path, '.json'))
+  const notesSnapshot = snapshotTree(notesDir)
+  if (newMemoryFiles().length !== 0) throw new Error('候选版写入时不应再写旧式 memories 表')
   if (!legacyPreserved(legacySnapshot)) throw new Error('候选版写入新记忆时改动了旧域目录（应原样保留）')
 
   // ⑤ 下一轮必须读回并注入这条**新**记忆（不是旧域记录，也不是"检索不可用"提示）。
@@ -555,11 +571,18 @@ ${patchTail}`, 'utf8')
     throw new Error(`候选版下一轮没有注入新写入的记忆（注入正文=${JSON.stringify(recallInjectedText.slice(0, 200))}）`)
   }
   if (!recallMockInjected) throw new Error('候选版下一轮的模型请求没有看到注入消息（mock log 未标记 injectedMemorySeen）')
-  // 召回轮不该再新增记忆：仍应恰好是写入轮那 1 条（延迟迁移会在这里露头）。
-  const finalMemories = newMemoryFiles()
-  if (finalMemories.length !== writtenFiles.length) {
-    throw new Error(`召回轮后新域记录数变了：${writtenFiles.length} → ${finalMemories.length}（不应新增记录）`)
+  if (!writtenNoteIds.some((id) => recallInjectedText.includes(id))) {
+    throw new Error(`候选版下一轮注入正文没有包含新写入的主题笔记 id（notes=${writtenNoteIds.join(',')}）`)
   }
+  // 召回轮不该再新增笔记：仍应恰好是写入轮那 1 篇（延迟迁移会在这里露头）。
+  const finalMemories = newNoteFiles()
+  if (finalMemories.length !== writtenFiles.length) {
+    throw new Error(`召回轮后 notes 域笔记数变了：${writtenFiles.length} → ${finalMemories.length}（不应新增记录）`)
+  }
+  if (!sameTree(notesSnapshot, snapshotTree(notesDir))) {
+    throw new Error('召回轮改写了已写入的 notes 文件（不应新增、删除或改写）')
+  }
+  if (newMemoryFiles().length !== 0) throw new Error('候选版召回轮不应写旧式 memories 表')
   if (!legacyPreserved(legacySnapshot)) throw new Error('候选版 recall 轮改动了旧域目录（应原样保留）')
 
   const report = {
@@ -575,7 +598,7 @@ ${patchTail}`, 'utf8')
       files: legacyFileCount,
       preserved: true,
     },
-    newDomain: {
+    notesDomain: {
       afterUpgrade: afterUpgrade.length,
       written: writtenFiles.length,
       writtenRecords: writtenFiles.map((path) => basename(path)),

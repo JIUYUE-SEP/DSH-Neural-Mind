@@ -2,7 +2,7 @@
   "name": "neural-mind-test-mock-llm",
   "version": "0.0.0",
   "private": true,
-  "description": "Test-only DSH bundle (fixture for tools/e2e-conversation.mjs): registers a deterministic local mock LLM provider (mock/mock-1) for scripted headless E2E. Not for production, not published.",
+  "description": "Test-only DSH bundle (fixture for E2E and upgrade smoke): registers a deterministic local mock LLM provider (mock/mock-1) that also answers current notes-curation prompts. Not for production, not published.",
   "type": "module",
   "main": "lib/index.js",
   "exports": {
@@ -15,4 +15,3 @@
     }
   }
 }
-

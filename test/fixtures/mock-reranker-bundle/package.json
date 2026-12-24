@@ -1,0 +1,17 @@
+{
+  "name": "neural-mind-test-mock-reranker",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Test-only DSH bundle (fixture for tools/e2e-conversation.mjs and upgrade-smoke.mjs): provides a deterministic lexical neuralMindTestReranker service. Not for production, not published.",
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}
