@@ -164,7 +164,7 @@ test('recallPreview:热缓冲按真实 budgetAdmission 计单轮预算,超限标
   assert.equal(body.preview.lines.length, 1, 'preview.lines 只含真正 included 的行')
   assert.match(body.preview.lines[0], /^- \[a · \d{4}-\d{2}-\d{2} \d{2}:\d{2} \(UTC[+-][^)]+\)\] 就在刚才\(另一个会话里\):「A」$/)
   assert.equal(body.preview.lines.some((line) => line.includes('「B」')), false)
-  assert.equal(body.preview.chars, body.preview.header.length + 2 + body.timeLegend.length + 1 + body.preview.lines.reduce((sum, line) => sum + line.length + 1, 0))
+  assert.equal(body.preview.chars, body.preview.header.length + 2 + body.timeLegend.length + body.preview.lines.reduce((sum, line) => sum + line.length + 1, 0))
   assert.equal(body.timeLegend, TIME_LEGEND_LINE)
   assert.equal(body.fallback.attempted, false, '第一遍已有可注入命中 → 不回退全池')
   assert.equal(env.calls.length, 1)

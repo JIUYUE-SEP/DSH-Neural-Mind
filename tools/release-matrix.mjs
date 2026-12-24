@@ -2,7 +2,7 @@
 /**
  * B3 发布门禁:从真实 npm pack 产物安装到隔离 DSH,并跑对话 E2E。
  * - 不读/不写真实 profile;E2E 自己建临时 DSH_HOME。
- * - 普通 E2E 保持 extract/SOUL 关闭;--default-smoke 额外跑一次开启二者的冒烟。
+ * - E2E 保持旧提炼/SOUL 冒烟关闭；`--default-smoke` 已随旧管线退役删除，不再接受或静默忽略。
  * - N1:SDK stdio 长驻 profile,默认批次 6,验证后台提炼真的发生。
  * - 升级 smoke 按 §16.14 **清库契约**验收:上一版写在旧域的记录不迁移(旧目录原样保留、新域 0 条),
  *   候选版自己写的新记忆必须落进新域并在下一轮注入;不再断言"旧记忆还在"。
@@ -10,7 +10,7 @@
  * - 校验和默认**只读比对**：`bench-results/artifacts/SHA256SUMS` 是受控文件，矩阵不覆盖它。
  *   同名行哈希不一致或缺失即失败；只有在确认发布物要登记时由人显式传 `--update-sums` 才写。
  *
- * 用法:node tools/release-matrix.mjs [--keep] [--skip-default-smoke] [--update-sums]
+ * 用法:node tools/release-matrix.mjs [--keep] [--update-sums]
  */
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'

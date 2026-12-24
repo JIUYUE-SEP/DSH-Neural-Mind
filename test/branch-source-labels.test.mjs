@@ -18,6 +18,7 @@ import { createHotBuffer } from '../lib/hotbuffer.js'
 import { createOutbox } from '../lib/outbox.js'
 import { createNoteCapture } from '../lib/notes-capture.js'
 import { createNoteCurator } from '../lib/notes-curate.js'
+import { composeNoteContent } from '../lib/notes-common.js'
 import { computeFinalScore, BRANCH_BOOST_FACTOR } from '../lib/rank.js'
 import { TurnTracker } from '../lib/turns.js'
 import { createRememberTool } from '../lib/tools/remember.js'
@@ -333,7 +334,7 @@ test('持久计划与重放：noteOp.branchNames 不被 schema strip；旧版无
     assert.equal(result.replayed, true)
     assert.equal(modelCalls, 0, '重放已准备批次不调用模型')
     const replayed = store.notes.get('n_replayed_branch')
-    assert.deepEqual(replayed.branchNames, ['fix/a', 'legacy/main', 'main'], '旧版 prepared 计划缺字段时由实际引用纪要补出并集')
+    assert.deepEqual(replayed.branchNames, ['fix/a', 'legacy/main', 'main', 'old/archive'], '旧版 prepared 计划缺字段时由实际引用纪要补出并集，并继承同批被归档旧笔记的来源分支')
     assert.equal(store.captures.get('c2').status, 'done')
     const archivedAfter = store.notes.get('n_keep_archive')
     assert.equal(archivedAfter.status, 'archived')
@@ -588,6 +589,145 @@ test('并发多篇整理：note1 已先落盘，note2 嵌入等待期间另一�
     barrier.release()
     await runPromise?.catch(() => {})
     curator?.dispose?.()
+    await store.close()
+  }
+})
+
+test('合并/拆分归档：本批写出笔记继承被归档旧笔记的来源分支，旧笔记归档保留自身标签', async () => {
+  const store = await openStore({ get: () => undefined }, logger)
+  const cfg = testConfig({ llm: { extract: 'fake/model', overview: 'fake/model' } })
+  const noteA = { ...noteOf({ id: 'n_merge_a', title: '旧主题甲', content: '甲来源结论。', branchNames: ['feat/a'] }), scopeNote: '范围甲' }
+  const noteB = { ...noteOf({ id: 'n_merge_b', title: '合并目标乙', content: '乙既有结论。', branchNames: ['feat/b'] }), scopeNote: '范围乙' }
+  await store.notes.put(noteA.id, noteA)
+  await store.notes.put(noteB.id, noteB)
+  await store.captures.put('c_merge_new', {
+    id: 'c_merge_new', workspaceId: '/repo/a', workspaceLabel: 'a', sessionId: 's1', partIndex: 0, turnStart: 3, turnEnd: 3,
+    startSeq: 21, endSeq: 25, content: '新结论合并甲乙。', status: 'pending', attempts: 0, createdAt: NOW, updatedAt: NOW, branchNames: ['feat/new'],
+  })
+  const reply = {
+    notes: [{
+      id: noteB.id, baseRevision: 1, scope: 'workspace', title: noteB.title, scopeNote: noteB.scopeNote,
+      blocks: noteB.blocks, sourceCaptureIds: ['c_merge_new'],
+    }],
+    archiveNoteIds: [noteA.id],
+  }
+  const llm = {
+    listProviders: () => [{ id: 'fake' }],
+    stream: () => (async function* () {
+      yield { type: 'text-delta', index: 0, text: JSON.stringify(reply) }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    })(),
+  }
+  const embed = {
+    model: 'lex-test', available: () => true,
+    embedChunksFor: async (_ws, text) => [{ model: 'lex-test', chunks: [{ text, embedding: lexicalVector(text) }] }],
+  }
+  const curator = createNoteCurator({
+    ctx: { get: (name) => (name === 'llm' ? llm : name === 'agentDefaultModel' ? { currentSelection: () => ({ provider: 'fake', model: 'fake-chat' }) } : undefined), on: () => () => {} },
+    store, cfg, embedder: embed, search: null, audit, logger,
+  })
+  try {
+    const result = await curator.runNow()
+    assert.equal(result.ok, true, JSON.stringify(result))
+    const merged = store.notes.get(noteB.id)
+    assert.equal(merged.status, 'active')
+    assert.deepEqual(merged.branchNames, ['feat/a', 'feat/b', 'feat/new'], '被合并旧笔记的来源分支随知识并入目标笔记，且不覆盖目标/新纪要来源')
+    assert.deepEqual(merged.sourceCaptureIds, ['c_merge_new'], '不改既有 sourceCaptureIds 语义，只补来源分支并集')
+    const archivedSource = store.notes.get(noteA.id)
+    assert.equal(archivedSource.status, 'archived')
+    assert.deepEqual(archivedSource.branchNames, ['feat/a'], '被归档旧笔记仍保留自身来源标签')
+    const appliedPlan = [...store.noteBatches.entries()].map(([, batch]) => batch).find((batch) => batch.status === 'applied')
+    assert.deepEqual(appliedPlan.notes[0].branchNames, ['feat/a', 'feat/b', 'feat/new'], '新计划冻结合并后的分支并集')
+  } finally {
+    curator.dispose()
+    await store.close()
+  }
+})
+
+test('prepared 部分应用重放：created 新笔记仅来源分支落后于最新纪要时同 revision 刷新并收尾，不误删批次', async () => {
+  const store = await openStore({ get: () => undefined }, logger)
+  store.notesPersisted = true
+  const cfg = testConfig({ llm: { extract: 'fake/model', overview: 'fake/model' } })
+  let branch = 'feat/a'
+  const tool = createRememberTool({
+    cfg, store, rankCfg: { ...cfg.decay, ...cfg.scoring }, search: { upsertMemory: () => {} }, embedder: {},
+    workspace: { resolve: async () => ({ id: 'A:/demo', label: 'demo' }), branchOf: async () => branch },
+    audit, logger, isDisabledHere: () => false, disabledText: '', curator: { request: () => {} },
+  })
+  const content = '发布前必须运行全部测试(重放分支补齐)。'
+  const exec = { agent: { session: fakeSession('s-replay-branch', { cwd: '/repo/a' }) } }
+  const noteId = 'n_abcdef0123456789abcd'
+  let curator
+  try {
+    assert.match((await tool.execute({ content, topic: '重放检查' }, exec)).text, /已记下/)
+    const captureId = [...store.captures.entries()][0][0]
+    const op = {
+      id: noteId, scope: 'workspace', title: '重放检查', scopeNote: '手动记住的发布检查约定',
+      blocks: [{ id: 'b1', role: 'summary', text: content }], sourceCaptureIds: [captureId], branchNames: ['feat/a'], created: true,
+    }
+    const plan = {
+      id: 'batch_replay_created_branch', workspaceId: 'A:/demo', captureIds: [captureId], notes: [op], archiveNoteIds: [],
+      status: 'prepared', createdAt: NOW, updatedAt: NOW,
+    }
+    await store.notes.put(noteId, {
+      id: noteId, kind: 'note', scope: 'workspace', scopeId: 'A:/demo', workspaceId: 'A:/demo', workspaceLabel: 'demo',
+      title: op.title, scopeNote: op.scopeNote, blocks: op.blocks, content: composeNoteContent(op), topic: op.title,
+      sourceCaptureIds: [captureId], branchNames: ['feat/a'], revision: 1, status: 'active', source: 'unknown', importance: 6, confidence: 0.8,
+      eventTime: NOW, createdAt: NOW, updatedAt: NOW, evidence: [], sessionId: '',
+    })
+    await store.noteBatches.put(plan.id, plan)
+    branch = 'feat/b'
+    assert.match((await tool.execute({ content, topic: '重放检查' }, exec)).text, /未重复写入/)
+    assert.deepEqual(store.captures.get(captureId).branchNames, ['feat/a', 'feat/b'], '部分应用后新分支确实进入尚未 done 的纪要')
+    const upserted = []
+    const embed = {
+      model: 'lex-test', available: () => true,
+      embedChunksFor: async (_ws, text) => [{ model: 'lex-test', chunks: [{ text, embedding: lexicalVector(text) }] }],
+    }
+    curator = createNoteCurator({
+      ctx: { get: () => undefined }, store, cfg, embedder: embed, search: { upsertMemory: (note) => upserted.push(note) }, audit, logger,
+    })
+    const result = await curator.runNow()
+    assert.equal(result.ok, true, JSON.stringify(result))
+    assert.equal(result.replayed, true)
+    assert.equal(result.status, 'applied')
+    const note = store.notes.get(noteId)
+    assert.deepEqual(note.branchNames, ['feat/a', 'feat/b'], '重放按最新纪要刷新既有 created 笔记的并集')
+    assert.equal(note.revision, 1, '仅来源分支落后的自写笔记刷新不虚增 revision')
+    assert.equal(store.captures.get(captureId).status, 'done')
+    assert.equal(store.captures.get(captureId).attempts, 0, '不误记失败重试')
+    assert.equal(store.noteBatches.get(plan.id).status, 'applied', '批次正常收尾而非删除')
+    assert.deepEqual(upserted.at(-1).branchNames, ['feat/a', 'feat/b'], '检索索引同步刷新后的并集')
+  } finally {
+    curator?.dispose?.()
+    await store.close()
+  }
+})
+
+test('并发手动记住：两个会话同工作区同内容同时调用，锁内查重只创建一条纪要并并入各自真实来源分支', async () => {
+  const store = await openStore({ get: () => undefined }, logger)
+  store.notesPersisted = true
+  const cfg = testConfig()
+  const tool = createRememberTool({
+    cfg, store, rankCfg: { ...cfg.decay, ...cfg.scoring }, search: { upsertMemory: () => {} }, embedder: {},
+    workspace: {
+      resolve: async () => ({ id: 'A:/demo', label: 'demo' }),
+      branchOf: async (cwd) => (String(cwd).endsWith('/repo/b') ? 'feat/b' : 'feat/a'),
+    },
+    audit, logger, isDisabledHere: () => false, disabledText: '', curator: { request: () => {} },
+  })
+  const content = '并发记住同一件事只应留一条待整理纪要。'
+  const execA = { agent: { session: fakeSession('s-manual-race-a', { cwd: '/repo/a' }) } }
+  const execB = { agent: { session: fakeSession('s-manual-race-b', { cwd: '/repo/b' }) } }
+  try {
+    const replies = await Promise.all([tool.execute({ content, topic: '并发约定' }, execA), tool.execute({ content, topic: '并发约定' }, execB)])
+    assert.equal(store.captures.size, 1, '并发查重与新建在同一写锁内，不得产生两条同内容纪要')
+    const capture = [...store.captures.entries()][0][1]
+    assert.deepEqual(capture.branchNames, ['feat/a', 'feat/b'], '只留一条纪要且保留两个会话写入时所在分支')
+    assert.equal(capture.content, content)
+    assert.equal(replies.filter((r) => r.text.includes('未重复写入')).length, 1, '恰有一个调用回未重复写入')
+    assert.equal(replies.filter((r) => r.text.includes('已记下')).length, 1, '只有创建者回执已记下并触发整理')
+  } finally {
     await store.close()
   }
 })

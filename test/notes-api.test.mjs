@@ -618,7 +618,7 @@ test('recallPreview:短主题笔记整条预览含标题/范围/当前结论;长
   assert.equal(longLine.includes('LONGDETAIL'), false, '节选不塞未命中的超长历史块')
 
   assert.equal(preview.preview.lines.some((line) => line.includes('[mem_1]') || line.includes('旧事件正文')), false, '旧事件不进入预览行')
-  assert.equal(preview.preview.chars, preview.preview.header.length + 2 + preview.timeLegend.length + 1 + preview.preview.lines.reduce((sum, line) => sum + line.length + 1, 0))
+  assert.equal(preview.preview.chars, preview.preview.header.length + 2 + preview.timeLegend.length + preview.preview.lines.reduce((sum, line) => sum + line.length + 1, 0))
 
   // 预算收紧:整条放不下且节选也超出单轮上限 → 不进 preview.lines,但命中仍如实标 included:false
   const tight = previewHandlers({ hits: [shortHit], cfgOver: { injectMaxChars: 60 } })

@@ -190,6 +190,47 @@ test('条件标注与预算：先为标注预留再选整篇/节选，放得下�
   }
 })
 
+test('多行注入预算：行间换行与当前分支标注都计入上限，两篇恰好容纳、少 1 字符只纳入第一篇且不超限', async () => {
+  const notes = [
+    note({ id: 'n_multi_branch', content: BRANCH_CONTENT, branchNames: ['feat/multi'] }),
+    note({ id: 'n_multi_plain', content: PLAIN_CONTENT }),
+  ]
+  const branchOf = async () => 'feat/multi'
+  const roomy = buildInjection({ notes, branchOf })
+  let fullText
+  try {
+    const decision = await roomy.run('s-multi-roomy')
+    assert.equal(decision.messages.length, 2)
+    fullText = roomy.textOf(decision)
+    assert.ok(fullText.includes('blue theme') && fullText.includes('standard release notes'), '两篇不同来源命中都纳入')
+    assert.equal((fullText.match(/^- /gm) ?? []).length, 2, '两行之间有一个额外换行')
+    assert.match(fullText, /^当前分支：feat\/multi$/m)
+  } finally {
+    roomy.dispose()
+  }
+  const exact = buildInjection({ notes, branchOf, config: { injectMaxChars: fullText.length } })
+  const tight = buildInjection({ notes, branchOf, config: { injectMaxChars: fullText.length - 1 } })
+  try {
+    const exactDecision = await exact.run('s-multi-exact')
+    const exactText = exact.textOf(exactDecision)
+    assert.equal(exactDecision.messages.length, 2)
+    assert.equal(exactText, fullText, '字符上限恰好等于两行+标注最终文本时两篇都能注入')
+    assert.equal(exactText.length, fullText.length)
+    assert.equal(exact.log.find((e) => e.sessionId === 's-multi-exact' && e.mode === 'inject')?.chars, exactText.length, '日志 chars 等于实际最终文本长度')
+
+    const tightDecision = await tight.run('s-multi-tight')
+    const tightText = tight.textOf(tightDecision)
+    assert.equal(tightDecision.messages.length, 2, '差 1 字符仍可纳入第一篇及标注')
+    assert.ok(tightText.length <= fullText.length - 1, '最终注入文本严格不超过上限，不因漏计行间换行超出 1 字')
+    assert.ok(tightText.includes('blue theme') && tightText.includes('当前分支：feat/multi'))
+    assert.equal(tightText.includes('standard release notes'), false, '第二篇放不下时按既有预算舍弃')
+    assert.equal(tight.log.find((e) => e.sessionId === 's-multi-tight' && e.mode === 'inject')?.chars, tightText.length)
+  } finally {
+    exact.dispose()
+    tight.dispose()
+  }
+})
+
 test('memory_recall：分支相关命中带来源分支与当前分支；普通/旧命中不带当前分支；按 id 展开沿用同一规则', async () => {
   const cfg = testConfig({ injectMaxChars: 2000 })
   const rankCfg = { ...cfg.decay, ...cfg.scoring }
