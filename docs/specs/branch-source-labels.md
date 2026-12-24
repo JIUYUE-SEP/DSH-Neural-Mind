@@ -1,6 +1,6 @@
 # 记忆来源分支标签与当前分支软优先
 
-- 阶段：实现、确定性验证与独立只读复核完成，**待用户验收**（2026-12-24；未提交、未推送、未在真实宿主/真实记忆库实测）
+- 阶段：实现、确定性验证、提交后复核修复与复审完成，**待用户验收**（2026-12-24；已本地提交初始 `bd67e0c`、复核修复 `24a9b12`、`97b8610`、`095db61`，未推送、未在真实宿主/真实记忆库实测）
 - 档位：L2（新增持久字段、主域与纪要域升版、自动注入文本与排序变化、记忆页与召回输出变更；已做独立复核与客户端构建）
 - 日期：2026-12-23 立项，2026-12-24 收尾
 - 用户确认依据：用户同意“分支来源标签 + 当前分支软优先”方向并说“3准备做一下？”；三选一口径确认：**每条来源都记、主题笔记汇总所有来源分支；当前分支轻微加分且只作用于同工作区；标签显示在记忆页、召回结果和自动注入中**。随后用户补充“当注入的记忆和分支相关时，标注当前分支是什么，别的时候不用带”，确认**只在本次实际成功纳入自动注入（或实际返回的召回命中）至少有一条带来源分支信息时，额外给模型标当前分支**，不做每轮常驻。完整 Brief 获用户回复“可以，没问题。”后开工。
@@ -29,10 +29,10 @@
 ### AC2 写入链透传、持久化、汇总与并发
 
 - 主域 `hotEntry` / `outboxItem` 新增可选有界 `branchName`；`lib/index.js` 回合处理实时取分支传给新 L0/outbox；`lib/hotbuffer.js`、`lib/outbox.js` 写入时归一，无分支或异常值省略。重复投递/孤儿补登记沿用已存 L0 的原始分支；`workspaceFromStoredL0` 不再把当前解析对象的 `branchName` 经 spread 混入旧记录，旧 L0 无分支不从当前检出回填。
-- 纪要域 `captureRecord` 新增可选 `branchNames`（数组，稳定排序去重、最多 64 个）。`lib/notes-capture.js` 对一批 outbox 各原始 `branchName` 求并集后写入纪要；空信号派生纪要沿用同批来源分支。`lib/tools/remember.js` 手动记住也实时读取调用时分支写入新纪要，不新增工具参数；同一内容仍在等待整理时，在写锁内把新分支并入原纪要而不重复建纪要。
-- 主题笔记 `noteRecord` 新增可选 `branchNames`，`noteOp` 也声明以便 `noteBatchRecord` 落盘/重启解析不 strip。`lib/notes-curate.js` 新建时取所引用来源纪要并集；更新时合并旧标签 + 新引用来源；即使正文/块完全相同、只有来源分支并集变化也会落新 revision。归档/恢复沿用记录原有标签。
-- 整理计划落盘 `branchNames` 冻结来源；旧版没有该字段的 `prepared` 批次重放时由仍存活的来源纪要并集补出。手动兜底笔记继承纪要来源分支。
-- 并发一致性：整理/兜底写入前在 `withMemoryWrite` 锁内按刚重读的纪要/当前落盘笔记重算并集，不把嵌入等待前快照写回；多篇整理在收尾锁内、标纪要 done 前对账本批已落盘且仍 active 的笔记并同步检索索引。仅并发来源元数据对账沿用 revision，保持幂等与 prepared 重放；`search.upsertMemory` 收到最终落盘对象。
+- 纪要域 `captureRecord` 新增可选 `branchNames`（数组，稳定排序去重、最多 64 个）。`lib/notes-capture.js` 对一批 outbox 各原始 `branchName` 求并集后写入纪要；空信号派生纪要沿用同批来源分支。`lib/tools/remember.js` 手动记住也实时读取调用时分支写入新纪要，不新增工具参数；同内容仍在等待整理时把新分支并入原纪要。**查重、分支并入与首次新建都在同一 `withMemoryWrite` 锁内原子完成**：两个会话同工作区同内容并发只创建一条纪要并收全两个来源分支；等待锁期间原纪要已被整理为 done 时会在锁内重新判断并正常新建，不丢本次分支。
+- 主题笔记 `noteRecord` 新增可选 `branchNames`，`noteOp` 也声明以便 `noteBatchRecord` 落盘/重启解析不 strip；`noteOp` 另新增可选 `inheritsFrom`（只可引用本批归档旧笔记 id）记录“哪篇写出笔记承接哪篇归档旧笔记的知识”。`lib/notes-curate.js` 新建时取所引用来源纪要并集；更新时合并旧标签 + 新引用来源；即使正文/块完全相同、只有来源分支并集变化也会落新 revision。归档/恢复沿用记录原有标签。**合并/拆分时只向明确承接的写出笔记传播来源分支**：模型提示词要求在保留/拆出的对应笔记上给 `inheritsFrom`，新计划冻结该映射与对应归档标签，应用时 `targetBranchNames(note, op, plan)` 只读该 op 的映射；同批独立更新/新建的无关主题不继承归档分支，不伪造来源、不错误获得分支软优先或当前分支标注。旧响应**未出现** `inheritsFrom` 时只在无歧义拓扑（本批仅一篇写出笔记：多篇/单篇并入它；或本批仅一篇归档且写出全是新建：一篇拆成子篇）推断；多篇更新未声明、多篇归档对多篇新建未声明时保守暂不继承，绝不全局笛卡尔积串来源。模型显式 `inheritsFrom: []` 被尊重为无承接，不触发旧响应回退。A 归档后仍保留自身标签，不改变 `sourceCaptureIds` 既有语义。
+- 整理计划落盘 `branchNames` 冻结来源；旧版没有该字段的 `prepared` 批次重放时由仍存活的来源纪要并集补出（并继承同批被归档旧笔记的来源分支）。手动兜底笔记继承纪要来源分支。
+- 并发与重放一致性：整理/兜底写入前在 `withMemoryWrite` 锁内按刚重读的纪要/当前落盘笔记重算并集，不把嵌入等待前快照写回；多篇整理在收尾锁内、标纪要 done 前对账本批已落盘且仍 active 的笔记并同步检索索引。仅并发来源元数据对账沿用 revision，保持幂等与 prepared 重放；`search.upsertMemory` 收到最终落盘对象。prepared 部分应用后若 `created` 新笔记（或自己上一轮已写入的更新 `revision === baseRevision + 1`）正文/来源完全一致、只是 `branchNames` 落后于最新纪要：重放按当前来源刷新同 revision 标签并完成收尾，不误判正文冲突、不删 prepared 批次、不增加失败重试；更新刷新沿用 `existing.revision`（base+1）作为统一有效 revision，重嵌入的 `vectorsRevision`、最终落盘与索引都一致，语义召回立即可用不等后台重嵌入。若 `baseRevision+1` 的已落盘正文/块/来源其实不匹配本计划（别的批次更新），预检与写锁内均按真正冲突拒绝，不改原文/旧分支、不把本批纪要标 done 或补入分支。
 
 ### AC3 存储版本纪律与旧数据
 
@@ -49,7 +49,7 @@
 ### AC5 自动注入、召回与记忆页展示
 
 - `lib/notes-render.js` 的笔记头与 `lib/inject-render.js` 的热缓冲行仅在存储存在来源分支时追加“来源分支：…”，旧输出逐字不变。
-- `lib/inject.js`：来源标签进入实际命中行；条件当前分支行只在实际纳入分支相关命中后由 `assembleInjectionText` 插入时间图例后。其“文字+换行”长度的附加费随第一条实际纳入的分支相关命中计入 `acc.used`；对主题笔记在 `renderNoteHit` 决策**之前**预留该费用，预算紧张时先按既有规则退回更短节选保留正文，节选+标注仍放不下才舍弃候选；差 1 字符也不会超限或静默去掉标注，全部被过滤/拒绝时无孤立标注。注入日志 `chars`、会话额度、压缩回冲按最终文本长度。
+- `lib/inject.js`：来源标签进入实际命中行；条件当前分支行只在实际纳入分支相关命中后由 `assembleInjectionText` 插入时间图例后。其“文字+换行”长度的附加费随第一条实际纳入的分支相关命中计入 `acc.used`；对主题笔记在 `renderNoteHit` 决策**之前**预留该费用，预算紧张时先按既有规则退回更短节选保留正文，节选+标注仍放不下才舍弃候选；差 1 字符也不会超限或静默去掉标注，全部被过滤/拒绝时无孤立标注。注入日志 `chars`、会话额度、压缩回冲按最终文本长度。**多行账法精确**：累加器初始已含首行前换行，其后每条新增命中行另计行间换行 `\n` 再送入 `budgetAdmission`；两行+标注的最终文本恰好等于上限时可全纳入，少 1 字符只纳入第一篇且实际长度严格不超限。召回试验台复用同一多行账法，`chars` 报实际拼装长度（不再多算尾随换行）。
 - `lib/tools/recall.js`：按 id 展开、语义/字面列表的结果文本带来源后缀；仅实际返回命中含来源分支时在开头附当前分支行。`resolveCurrent` 实时读当前分支用于语义排序与标注，不写存储。`memory_forget` 共用解析不受影响。
 - `lib/api/memories.js`：工作区笔记列表/详情、语义搜索行下发 `branchNames`；热缓冲列表/详情及 owner 搜索/预览热缓冲行下发 `branchName`；旧记录不出现字段。`lib/api/notes.js`：全局主题笔记下发 `branchNames`。试验台预览的主题笔记行经 `renderNoteHit` 显示存储来源标签。
 - `lib/client/browse-card.js`、`browse-detail.js`、`about-card.js`、`i18n/memories.js`、`i18n/about.js`、`css/memories.js` 加来源分支展示与中英文案；重建 `lib/client.js` 生成 bundle，不手改 bundle。
@@ -66,11 +66,11 @@
 
 ## 验证证据
 
-- 最新全量 `npm test` exit 0：**1033 tests / 1028 pass / 0 fail / 5 skipped**。`pretest` 客户端 bundle 最新：**690892 字节 / 609058 字符 / 13734 行**；memory 接缝对账 12 项通过；静态文本约束 36 条、未满足 0（只证源码文本，不替代运行时测试）。`git diff --check` exit 0。
-- 相对开工前基线 1016 项，本批净增 17 条确定性测试（均为运行时/API/客户端断言，不是只靠静态检查）：
-  - 新 `test/branch-source-labels.test.mjs` 9 条：实时分支切换与缓存隔离/异常名；schema v8/v5、旧记录缺省、越界拒绝、L0/outbox/孤儿透传与异常省略；outbox 多分支→纪要并集→新笔记/更新保留并集（含仅来源变化仍落新 revision）；prepared 计划字段不被 strip、旧计划重放补并集、归档保留；评分矩阵/排序翻转/阈值不绕过；手动记住实时分支、重复跨分支并入、兜底继承；三条 barrier embedder 并发回归（兜底、单篇 applyPlan、多篇收尾对账）。
-  - 新 `test/branch-display.test.mjs` 4 条：自动注入分支笔记/旧无分支笔记逐字不带当前标注；热缓冲来源与当前分支分开、detached 标未检测到；预算先预留后改选节选保留正文、节选恰好上限允许、少 1 字符舍弃、日志字符数含标注、全被过滤无孤立标注；`memory_recall` 语义/按 id/热缓冲/普通旧命中条件标注。
-  - 更新并新增回归：`test/schema.test.mjs`、`test/notes-curation-fixes.test.mjs` 版本与新字段期望；`test/api-console.test.mjs` 诊断 parts 增分支因子并新增记忆页/热缓冲 API 分支字段契约；`test/client-memories.test.mjs` 新增长期笔记列表/详情分支标签；`test/notes-api.test.mjs`、`test/notes-console.test.mjs` 各新增全局主题笔记 API/【关于用户】分支标签展示；`test/manual-remember.test.mjs` 原套件随改随跑通过。
+- 提交后复核修复的最新全量 `npm test` exit 0：**1041 tests / 1036 pass / 0 fail / 5 skipped**（初始提交时为 1033/1028/0/5）。`pretest` 客户端 bundle 最新：**690892 字节 / 609058 字符 / 13734 行**；memory 接缝对账 12 项通过；静态文本约束 36 条、未满足 0（只证源码文本，不替代运行时测试）。`git diff --check` exit 0。
+- 相对开工前基线 1016 项，本批净增 25 条确定性测试（均为运行时/API/客户端断言，不是只靠静态检查）：
+  - 新 `test/branch-source-labels.test.mjs` 16 条：实时分支切换与缓存隔离/异常名；schema v8/v5、旧记录缺省、越界拒绝、L0/outbox/孤儿透传与异常省略；outbox 多分支→纪要并集→新笔记/更新保留并集（含仅来源变化仍落新 revision）；prepared 计划字段（branchNames/inheritsFrom）不被 strip、旧计划重放补并集、归档保留；评分矩阵/排序翻转/阈值不绕过；手动记住实时分支、重复跨分支并入、兜底继承、两会话并发同内容原子去重；三条 barrier embedder 并发回归（兜底、单篇 applyPlan、多篇收尾对账）；提交后复核新增：单篇合并归档继承、created prepared 部分应用重放同 revision 刷新、update prepared base+1 分支落后刷新成功（含 vectorsRevision 一致与真实语义检索命中）、update base+1 真正文冲突拒绝且纪要保持 pending、多主题显式 inheritsFrom 精准继承与旧响应歧义不猜测、两篇归档对两篇新建旧响应不串来源及显式空继承被尊重。
+  - 新 `test/branch-display.test.mjs` 5 条：自动注入分支笔记/旧无分支笔记逐字不带当前标注；热缓冲来源与当前分支分开、detached 标未检测到；预算先预留后改选节选保留正文、节选恰好上限允许、少 1 字符舍弃、日志字符数含标注、全被过滤无孤立标注；提交后新增两行+标注恰好上限全纳入、少 1 字符只纳入第一篇且实际/日志严格不超限的多行换行回归；`memory_recall` 语义/按 id/热缓冲/普通旧命中条件标注。
+  - 更新并新增回归：`test/schema.test.mjs`、`test/notes-curation-fixes.test.mjs` 版本与新字段期望；`test/api-console.test.mjs` 诊断 parts 增分支因子并新增记忆页/热缓冲 API 分支字段契约；`test/client-memories.test.mjs` 新增长期笔记列表/详情分支标签；`test/notes-api.test.mjs`、`test/notes-console.test.mjs` 各新增全局主题笔记 API/【关于用户】分支标签展示；`test/recall-preview.test.mjs`、`test/notes-api.test.mjs` 按实际拼装长度校正试验台 `chars` 断言并随 `injection-session-fixes` 等套件验证预算改动；`test/manual-remember.test.mjs` 原套件随改随跑通过。
 - 开发中回归实际抓出并修复的缺陷：`workspaceFromStoredL0` spread 当前分支污染旧记录；手动记住路径漏记分支；预算先渲染后计标注导致可保留的节选被整条丢弃；全局【关于用户】页漏展示；Unicode 换行/bidi 可穿透标签；并发重复投递与整理落盘交错丢来源分支。
 
 ## 独立复核
@@ -84,10 +84,17 @@
   5. 重要：手动记住重复同内容跨分支不并入纪要 → 写锁内合并有效新分支并回归；reviewer 复核写锁正确。
   6. 重要并发：兜底/单篇整理嵌入等待期间另一分支并入来源纪要，旧快照写回会丢标签 → 锁内按最新纪要重算并同步索引；barrier 回归及 reviewer 原复现均关闭。
   7. 重要并发：多篇计划中先落盘的笔记不会随后续笔记嵌入期间的新分支刷新 → 收尾锁内对账全部本批 active 笔记并同步索引；reviewer 多篇复现关闭。
+- **提交后独立复核**：
+  - 初始提交 `bd67e0c` 的只读 reviewer `post-commit-integrity-reviewer` 实测核心 `npm test` 全绿（1033/1028/0/5）、提交卫生/引用/生成物一致；指出 docs 的“未提交”状态已过期（本文与 STATE 已更新）、工具债及既有换行预算边界。`post-commit-branch-reviewer` 对提交快照做新一轮对抗复核，发现：合并/拆分归档丢来源、created prepared 部分应用重放被误判冲突并删批次、手动同内容并发可建两条纪要；另报告注入多行少计行间换行（既有边界，位于本功能预算路径，已一并修）。
+  - `24a9b12` 修复：归档继承、created/update 分支落后重放、手动记住查重+并入+新建单锁原子化、注入/试验台精确多行换行账法；reviewer 复跑确认 created/并发/预算原复现关闭，但指出 update `base+1` 条件写反及归档全局并集过宽。
+  - `97b8610` 修复：update `base+1` 真正文冲突拒绝、仅自己正文一致刷新分支；引入 `inheritsFrom` 显式承接映射、旧响应仅无歧义拓扑推断。reviewer 复跑确认冲突/精准继承主路径关闭，但指出刷新路径 `vectorsRevision` 多 1、旧响应多归档多新建仍串来源及显式空数组未区分。
+  - `095db61` 修复：刷新有效 revision 与向量版本统一并加真实语义检索回归；区分缺失/显式空映射；旧响应回退收紧为单篇写出或单篇归档且全部新建。`post-commit-branch-reviewer` 对 `095db61` 终审：**前两轮 findings 均已关闭，未发现新的阻塞或重要问题，可接受**；定向 16/16 与全量 1041/1036/0/5 通过。
 
 ## 残余风险与非目标
 
-- 未做真实 DSH 重启、真实磁盘域升级、真实 git 仓库端到端或桌面手测：分支读取用注入 git 替身覆盖，真实 `git symbolic-ref` 依赖标准 git 行为；schema/测试使用内存表与领域校验。升级后旧插件回滚兼容、真实旧库首次打开仍需用户重启验收；本批未触碰真实配置/数据、未提交/推送。
+- 未做真实 DSH 重启、真实磁盘域升级、真实 git 仓库端到端或桌面手测：分支读取用注入 git 替身覆盖，真实 `git symbolic-ref` 依赖标准 git 行为；schema/测试使用内存表与领域校验。升级后旧插件回滚兼容、真实旧库首次打开仍需用户重启验收；本批未触碰真实配置/数据；改动已本地提交但未推送。
 - 召回试验台 `recallPreview` 仍定位为 owner 只读诊断（不得读取任意 cwd）：不读取当前分支，故其 `parts.branch` 为 1、不预览当前分支标注，仅主题笔记来源标签随 `renderNoteHit` 展示、热缓冲 raw row 下发 `branchName`；临近预算时诊断页“可纳入”可能与真实注入改选节选/舍弃不同，不把它当精确实时注入复现。真实注入与 `memory_recall` 已接实时分支和预算。
-- 极低概率恢复边界（reviewer 记录、不阻塞）：兜底笔记已存在但纪要仍 pending/dead 的崩溃恢复路径目前只补标 done，不会把之后新并入的分支回写既有兜底笔记；重复投递若外层扫描见 pending、等写锁期间该纪要恰好被收尾标 done，可能回“未重复写入”而未保存本次分支。正常非崩溃路径与已覆盖并发窗口不受影响。
+- 极低概率恢复边界（reviewer 记录、不阻塞）：兜底笔记已存在但纪要仍 pending/dead 的崩溃恢复路径目前只补标 done，不会把之后新并入的分支回写既有兜底笔记。原“外层扫描见 pending、等锁期间已 done 仍误回未重复”的窗口已随手动记住查重/新建整体移入同一写锁而关闭。正常非崩溃路径与已覆盖并发窗口不受影响。
+- 旧响应缺少 `inheritsFrom` 的兼容推断局限：仅一篇归档且全部新建时，回退假设整批新笔记都是该旧笔记拆分出的子篇；若旧模型在同批还独立新建了与该归档无关的主题，旧兼容路径仍可能把归档来源带给它。新提示词显式映射路径与显式 `inheritsFrom: []` 不受影响；多篇归档对应多篇新建的旧响应已保守不传播。真实旧模型忽略新字段时建议重试或升级模型遵从提示词，不应把旧兼容推断当成精确映射。
+- 提交后完整性复核另发现的**非核心门禁工具债（未在本功能修复提交中解决，需另批处理）**：`npm run test:e2e` 的脚本仍写已删除的 `relevanceGate/soloCos`、未提供必需重排替身，且持久化断言仍找旧 `memories/m_*.json`，在隔离宿主实测 21/26 断言后失败；`tools/upgrade-smoke.mjs` 同样未适配必需重排与 notes 纪要域，`npm run test:upgrade` 本次还在 harness 的 `npm pack --json` 输出解析处受阻、未进入插件断言；`tools/inject-eval.mjs`/`gate-sweep.mjs`/`eval-ablate.mjs`/`eval-fixtures.mjs` 等未列 npm scripts 的旧研究工具仍带已撤余弦/旧域口径；`package-lock.json` 根依赖清单较 `package.json` 多列既有 `node-llama-cpp`。这些不影响当前核心 `npm test`、已构建 bundle 或本功能运行逻辑，但在发布前必须另行更新或明确退役，不能把失败归为通过。
 - 不做分支隔离/过滤、不改 git 状态/分支、不迁移或回填旧分支、不做重命名别名或存在性校验、不加配置项、不改模型/embedding/阈值/隐私与预算硬规则；分支来源标签会随原本记忆文本走同一模型/控制台通道，只展示已有可见记录。
