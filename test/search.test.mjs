@@ -78,7 +78,6 @@ function memory(over) {
     workspaceId,
     workspaceLabel: over.workspaceLabel ?? (workspaceId === '/repo/a' ? 'a' : workspaceId),
     sessionId: 's1',
-    evidence: [],
     status: 'active',
     createdAt,
     updatedAt: over.updatedAt ?? eventTime,
@@ -659,24 +658,33 @@ test('段即片段精修:只有多段长文本的命中段直出;未分段长条
   assert.ok(clipped.length < longContent.length)
 })
 
-test('entity 加权:cwd 子路径重合或近 N 轮提及 → ×entityBoost(§5.4,V1.1)', async () => {
-  const turns = { recentTexts: (sessionId) => (sessionId === 's1' ? ['我们在聊 web 包的构建'] : []) }
+test('旧 entity 加权已移除:entity 字段、路径重合与近期对话都不改变最终分', async () => {
+  // 传一个仍会被调用但不应再影响排序的 turns 替身:旧 entity 窗口及 recentTexts 已删除。
+  let recentReads = 0
+  const turns = { recentTexts: () => { recentReads += 1; return ['我们在聊 web 包的构建'] } }
   const search = createSearch({ cfg: cfgNoGate, rankCfg: rankNoGate, embedder, logger: { info: () => {} }, turns })
-  search.rebuild([
-    memory({ id: 'm_entity', content: '构建相关的约定 pnpm', entity: 'web', scope: 'global', workspaceId: '/repo/a' }),
-    memory({ id: 'm_plain', content: '构建相关的约定 pnpm 二号', scope: 'global', workspaceId: '/repo/a' }),
-  ], [])
+  const withEntity = memory({ id: 'm_entity', content: '构建相关的约定 pnpm 甲', entity: 'web', scope: 'global', workspaceId: '/repo/a' })
+  const plain = memory({ id: 'm_plain', content: '构建相关的约定 pnpm 乙', scope: 'global', workspaceId: '/repo/a' })
+  // 两条同分同源,避免内容/重排差干扰;若旧 entity 加权仍在,m_entity 会被抬高。
+  rerankFixtures.set(withEntity.content, 0.8)
+  rerankFixtures.set(plain.content, 0.8)
+  search.rebuild([withEntity, plain], [])
   const find = (hits, id) => hits.find((h) => h.id === id)
-  // 通道 1:cwd 子路径重合(workspaceId 含 'web')
-  const hit1 = await search.search({ query: '构建 约定', current: { workspaceId: '/repo/a/packages/web', sessionId: 's9' }, purpose: 'inject', limit: 5 })
-  assert.equal(find(hit1, 'm_entity').parts.entity, 1.1, 'cwd 重合 → entityBoost')
-  assert.equal(find(hit1, 'm_plain').parts.entity, 1, '无 entity 字段不受影响')
-  // 通道 2:近 N 轮提及(s1 近期文本含 'web')
-  const hit2 = await search.search({ query: '构建 约定', current: { workspaceId: '/repo/a', sessionId: 's1' }, purpose: 'inject', limit: 5 })
-  assert.equal(find(hit2, 'm_entity').parts.entity, 1.1, '近 N 轮提及 → entityBoost')
-  // 未命中:无重合无提及
-  const hit3 = await search.search({ query: '构建 约定', current: { workspaceId: '/repo/a', sessionId: 's2' }, purpose: 'inject', limit: 5 })
-  assert.equal(find(hit3, 'm_entity').parts.entity, 1, '未命中 → ×1')
+  for (const current of [
+    { workspaceId: '/repo/a/packages/web', sessionId: 's1' },
+    { workspaceId: '/repo/a', sessionId: 's1' },
+    { workspaceId: '/repo/a', sessionId: 's9' },
+  ]) {
+    const hits = await search.search({ query: '构建 约定', current, purpose: 'inject', limit: 5 })
+    const a = find(hits, 'm_entity')
+    const b = find(hits, 'm_plain')
+    assert.equal(a.parts.entity, undefined)
+    assert.deepEqual(Object.keys(a.parts).sort(), ['branch', 'relevance', 'time', 'workspace'])
+    assert.equal('entity' in a.parts, false, '排序明细不再有 entity')
+    assert.equal(a.score, b.score, '带 entity 字段不改变最终分')
+    assert.equal(a.parts.workspace, 1, '路径只是 workspaceId 的普通组成部分,不再额外按 entity 重合加权')
+  }
+  assert.equal(recentReads, 0, '排序不读取近期对话做实体匹配')
 })
 
 test('单一路径:不再按冷启动收紧异地候选;跨域热缓冲取决于重排,不设余弦及格线', async () => {
@@ -735,7 +743,7 @@ function semanticMemory(id, content, cos, over = {}) {
     topic: '依赖管理', sourceCaptureIds: [], revision: 1, vectorsRevision: 1,
     source: 'user', importance: 5, confidence: 0.9,
     eventTime: isoDaysAgo(2), workspaceId: '/repo/a', workspaceLabel: 'a',
-    sessionId: `s-${id}`, evidence: [], status: 'active', createdAt: isoDaysAgo(2), updatedAt: isoDaysAgo(2),
+    sessionId: `s-${id}`, status: 'active', createdAt: isoDaysAgo(2), updatedAt: isoDaysAgo(2),
     ...over,
   }
   return withVectors(base, rerankEmbedder.model, [{ text: content, embedding: [cos, Math.sqrt(1 - cos * cos)] }])
@@ -796,7 +804,7 @@ test('本地重排:embedding 粗召回的候选全部送重排,重排分决定�
     title: '长笔记', scopeNote: '范围', blocks: [{ id: 'summary', role: 'summary', text: '整条很长的正文' }],
     topic: 'chunk', sourceCaptureIds: [], revision: 1, vectorsRevision: 1,
     source: 'user', importance: 5, confidence: 0.9, workspaceLabel: 'a',
-    eventTime: isoDaysAgo(2), workspaceId: '/repo/a', sessionId: 's-chunk', evidence: [], status: 'active',
+    eventTime: isoDaysAgo(2), workspaceId: '/repo/a', sessionId: 's-chunk', status: 'active',
     createdAt: isoDaysAgo(2), updatedAt: isoDaysAgo(2),
   }, rerankEmbedder.model, [
     { text: '第一段命中片段 HIT_CHUNK', embedding: [0.8, 0.6] },

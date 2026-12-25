@@ -36,7 +36,7 @@ const cfg = resolveConfig(Config['~standard'].validate({ inlineBudgetMs: 300 }).
 const rankCfg = { ...cfg.decay, ...cfg.scoring }
 const base = {
   kind: 'fact', source: 'user', importance: 6, confidence: 0.9, temporal: 'pattern',
-  eventTime: now, workspaceId: '/bench/a', sessionId: 's-bench', evidence: [], status: 'active', createdAt: now,
+  eventTime: now, workspaceId: '/bench/a', sessionId: 's-bench', status: 'active', createdAt: now,
 }
 const terms = ['pnpm', '记忆', '缓存', '部署', 'typescript', 'sqlite', '向量', '检索', '会议', '图像', '工作流', '配置']
 const queries = Array.from({ length: queryCount }, (_, i) => `${terms[i % terms.length]} ${terms[(i * 3 + 2) % terms.length]}`)

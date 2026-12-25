@@ -123,7 +123,6 @@ function record(overrides = {}) {
     workspaceId: 'ws-a',
     workspaceLabel: 'proj-a',
     sessionId: 'sess-a',
-    evidence: [],
     status: 'active',
     createdAt: '2026-11-05T08:00:00.000Z',
     ...overrides,
@@ -658,7 +657,7 @@ test('/neural-mind/api recallPreview:按注入路径只读返回主题笔记候�
     assert.ok(body.hits.length > 0, '能召回到相关主题笔记')
     assert.equal(body.hits[0].id, 'n_1')
     assert.equal(body.hits[0].kind, 'note')
-    assert.deepEqual(Object.keys(body.hits[0].parts).sort(), ['E', 'branch', 'evidence', 'entity', 'relevance', 'status', 'time', 'workspace'].sort())
+    assert.deepEqual(Object.keys(body.hits[0].parts).sort(), ['branch', 'relevance', 'time', 'workspace'])
     assert.equal(typeof body.hits[0].cos, 'number')
     assert.equal(body.hits[0].relevance > 0.001, true)
     assert.equal(typeof body.hits[0].notePreview?.mode, 'string')
@@ -1056,7 +1055,7 @@ test('行为律法:ruleAdopt / ruleIgnore 独立于记忆 confirm/reject,不进�
     const storedAdopted = booted.fake.tables.memories.get('mem_rule_staged')
     assert.equal(storedAdopted.status, 'active')
     // §16.9:用户再次采纳算一次活动 → 刷新 lastActiveAt(律法不写 evidence、不参与打分)。
-    assert.equal(storedAdopted.evidence.length, 0, '律法不写 evidence')
+    assert.equal(Object.hasOwn(storedAdopted, 'evidence'), false, '律法不再写已废弃的 evidence 字段')
     assert.equal(typeof storedAdopted.lastActiveAt, 'string', '采纳刷新活动时钟')
     assert.ok(Date.parse(storedAdopted.lastActiveAt) > 0)
     assert.equal(storedAdopted.expiresAt, undefined, '没有 TTL 字段')

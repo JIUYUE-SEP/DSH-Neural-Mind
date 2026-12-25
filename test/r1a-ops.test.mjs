@@ -3,7 +3,7 @@
  *  - 后台 `archive` / `restore` 只服务主题笔记;历史 event/pending、纪要、热缓冲不适用;
  *  - `hide`(彻底隐藏)服务 notes / captures / hot,保留级联隐藏派生 rule/SOUL、来源纪要、
  *    同源主题笔记、终止同源 outbox 与审计打码;旧 setSensitive / confirm / reject 通道已退役;
- *  - `detail` / `expandSource`:笔记与热缓冲只读详情、热缓冲来源展开(过滤 hard forget 区间);
+ *  - `detail` / `expandSource`:笔记与热缓冲只读详情、主题笔记按来源纪要回查原文、热缓冲来源展开(过滤 hard forget 区间);
  *  - 通用记忆页操作拒绝 rule/SOUL 专用通道,被拒时不改记录也不写审计。
  *
  * 与 `test/api-console.test.mjs` 一样走 `/neural-mind/api` 的真实路由;`extractEnabled:false`
@@ -51,7 +51,6 @@ function noteRecord(overrides = {}) {
     eventTime: T0,
     createdAt: T0,
     updatedAt: '2026-11-05T08:10:00.000Z',
-    evidence: [],
     sessionId: 'sess-a',
     tz: 'Asia/Shanghai',
     ...overrides,
@@ -90,7 +89,6 @@ function ruleRecord(overrides = {}) {
     workspaceId: 'ws-a',
     sessionId: 'sess-a',
     sourceCaptureIds: ['c_src'],
-    evidence: [],
     status: 'staged',
     stagedBy: 'model',
     createdAt: T0,
@@ -111,7 +109,6 @@ function soulRecord(overrides = {}) {
     workspaceId: 'ws-a',
     sessionId: 'sess-a',
     sourceCaptureIds: ['c_src'],
-    evidence: [],
     status: 'staged',
     stagedBy: 'model',
     soulMode: 'replace',
@@ -133,7 +130,6 @@ function legacyRecord(overrides = {}) {
     workspaceLabel: 'proj-a',
     sessionId: 'sess-a',
     sourceRange: { startSeq: 0, endSeq: 3 },
-    evidence: [],
     status: 'active',
     createdAt: T0,
     ...overrides,
@@ -494,7 +490,10 @@ test('R1a:detail —— 主题笔记与热缓冲只读详情;历史 event/pendin
   const env = await boot({
     notes: [noteRecord({ id: 'n_detail' }), noteRecord({ id: 'n_hidden', hidden: true, status: 'archived' })],
     hot: [hotRecord()],
-    memories: [legacyRecord({ id: 'm_old_event' }), legacyRecord({ id: 'm_old_pending', kind: 'pending' })],
+    memories: [
+      legacyRecord({ id: 'm_old_event' }), legacyRecord({ id: 'm_old_pending', kind: 'pending' }),
+      soulRecord({ id: 'm_soul_detail', status: 'active' }),
+    ],
   })
   try {
     const note = await env.call({ action: 'detail', id: 'n_detail' })
@@ -503,7 +502,8 @@ test('R1a:detail —— 主题笔记与热缓冲只读详情;历史 event/pendin
     assert.equal(note.row.title, '依赖管理')
     assert.deepEqual(note.row.sourceCaptureIds, ['c_src'])
     assert.equal(note.row.sessionId, '', '主题笔记是整篇级来源,不冒充单会话范围')
-    assert.equal(note.row.sourceExpandable, false)
+    assert.equal(note.row.sourceExpandable, true, '有来源纪要的主题笔记可展开原文')
+    assert.equal(Object.hasOwn(note.row, 'evidence'), false, '主题笔记详情不再下发已废弃的 evidence')
 
     const hot = await env.call({ action: 'detail', id: 'hb_aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' })
     assert.equal(hot.ok, true, JSON.stringify(hot))
@@ -513,6 +513,12 @@ test('R1a:detail —— 主题笔记与热缓冲只读详情;历史 event/pendin
     assert.equal(hot.row.sessionId, 'sess-a')
     assert.deepEqual(hot.row.sourceRange, { startSeq: 0, endSeq: 3 })
     assert.equal(hot.row.sourceExpandable, true)
+    assert.equal(Object.hasOwn(hot.row, 'evidence'), false, '热缓冲详情不再下发已废弃的 evidence')
+
+    const memory = await env.call({ action: 'detail', id: 'm_soul_detail' })
+    assert.equal(memory.ok, true, JSON.stringify(memory))
+    assert.equal(memory.row.kind, 'soul')
+    assert.equal(Object.hasOwn(memory.row, 'evidence'), false, '控制记录详情也不再下发已废弃的 evidence')
 
     for (const id of ['n_hidden', 'm_old_event', 'm_old_pending', 'm_missing']) {
       const res = await env.call({ action: 'detail', id })
@@ -578,6 +584,65 @@ test('R1a:expandSource —— 只展开热缓冲来源轮次;hard forget 区间/
     const missing = await env.call({ action: 'expandSource', id: 'm_missing' })
     assert.equal(missing.ok, false)
     assert.equal(missing.error, '记忆不存在')
+  } finally {
+    await env.fake.dispose()
+  }
+})
+
+test('R1a:expandSource —— 主题笔记逐条回查来源纪要原文;缺失/隐藏/不可读来源不泄露正文,隐藏笔记不展开', async () => {
+  const env = await boot({
+    notes: [
+      noteRecord({
+        id: 'n_source_expand',
+        sourceCaptureIds: ['c_src', 'c_missing', 'c_hidden', 'c_nosession'],
+      }),
+      noteRecord({ id: 'n_source_covered', sourceCaptureIds: ['c_covered'] }),
+      noteRecord({ id: 'n_source_hidden', hidden: true, status: 'archived', sourceCaptureIds: ['c_src'] }),
+      noteRecord({ id: 'n_source_none', sourceCaptureIds: [] }),
+    ],
+    captures: [
+      captureRecord({ id: 'c_src', sessionId: 'sess-a', turnStart: 1, turnEnd: 2, startSeq: 0, endSeq: 3 }),
+      captureRecord({ id: 'c_hidden', hidden: true, status: 'hidden', content: 'HIDDEN_CAPTURE_SECRET', sessionId: 'sess-a' }),
+      captureRecord({ id: 'c_nosession', sessionId: '', startSeq: 0, endSeq: 3 }),
+      captureRecord({ id: 'c_covered', sessionId: 'sess-covered', turnStart: 1, turnEnd: 1, startSeq: 0, endSeq: 3 }),
+    ],
+    hot: [hotRecord({ id: 'hb_source_covered', sessionId: 'sess-covered', hidden: true, content: 'COVERED_NOTE_SECRET' })],
+    sessions: {
+      'sess-a': {
+        session: { cwd: '/repo/a' },
+        events: turnEvents(1, 0, 'SOURCE_NOTE_ORIGINAL 这句来自会话原文', '好的,记下了。'),
+      },
+      'sess-covered': {
+        session: { cwd: '/repo/a' },
+        events: turnEvents(1, 0, 'COVERED_NOTE_SECRET 这段已彻底隐藏', '不应出现。'),
+      },
+    },
+  })
+  try {
+    const expanded = await env.call({ action: 'expandSource', id: 'n_source_expand' })
+    assert.equal(expanded.ok, true, JSON.stringify(expanded))
+    assert.equal(expanded.kind, 'note')
+    assert.deepEqual(expanded.sourceCaptureIds, ['c_src', 'c_missing', 'c_hidden', 'c_nosession'])
+    assert.ok(expanded.text.includes('[c_src] 会话 sess-a · 回合 1~2 · 序号 0~3 · 工作区 proj-a'))
+    assert.ok(expanded.text.includes('SOURCE_NOTE_ORIGINAL 这句来自会话原文'), '读回来源会话原文')
+    assert.ok(expanded.text.includes('好的,记下了。'), '助手原文一并读回')
+    assert.ok(expanded.text.includes('[c_missing] 来源纪要已不存在或不可查'))
+    assert.ok(expanded.text.includes('[c_hidden] 来源纪要已彻底隐藏'))
+    assert.equal(expanded.text.includes('HIDDEN_CAPTURE_SECRET'), false, '已隐藏纪要正文不得泄露')
+    assert.ok(expanded.text.includes('[c_nosession]') && expanded.text.includes('来源缺少会话或序号区间'))
+
+    const covered = await env.call({ action: 'expandSource', id: 'n_source_covered' })
+    assert.equal(covered.ok, true)
+    assert.ok(covered.text.includes('[c_covered]') && covered.text.includes('原文片段：无法展开'))
+    assert.equal(covered.text.includes('COVERED_NOTE_SECRET'), false, 'hard forget 区间内的原文不得展开')
+
+    const hidden = await env.call({ action: 'expandSource', id: 'n_source_hidden' })
+    assert.equal(hidden.ok, false)
+    assert.equal(hidden.error, '记忆不存在')
+
+    const none = await env.call({ action: 'expandSource', id: 'n_source_none' })
+    assert.equal(none.ok, false)
+    assert.match(none.error, /没有可回查的来源纪要/)
   } finally {
     await env.fake.dispose()
   }

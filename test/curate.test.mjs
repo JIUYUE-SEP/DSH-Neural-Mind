@@ -62,7 +62,6 @@ function ruleRecord(over = {}) {
     createdAt: iso(NOW - DAY),
     workspaceId,
     sessionId: over.sessionId ?? 'sess-a',
-    evidence: [],
     status: 'active',
     stagedBy: 'model',
     ...over,
@@ -82,7 +81,6 @@ function legacyRecord(over = {}) {
     createdAt: iso(NOW - DAY),
     workspaceId,
     sessionId: 'sess-a',
-    evidence: [],
     status: 'active',
     topic: '旧主题',
     ...over,
@@ -118,7 +116,7 @@ test('律法候选:同一 ruleHints 在会话纪要出现 2 次 → rule/staged/
     assert.equal(rule.kind, 'rule')
     assert.equal(rule.importance, 6)
     assert.equal(rule.confidence, 0.7)
-    assert.deepEqual(rule.evidence, [], '律法不靠 evidence 打分')
+    assert.equal(Object.hasOwn(rule, 'evidence'), false, '新律法候选不写已废弃的 evidence 字段')
     assert.equal(rule.vectors, undefined, '行为律法不参与检索,不补向量')
     assert.deepEqual(rule.sourceCaptureIds, ['c_1', 'c_2'], '候选记录来源纪要,供硬遗忘级联撤销')
     assert.equal(rule.eventTime, iso(NOW - 2 * DAY), '沿用首个来源记录的时间')
@@ -139,6 +137,7 @@ test('律法重提:已有同义 active 律法只刷新 lastActiveAt 与来源,�
   const env = await makeEnv()
   try {
     const old = iso(NOW - 120 * DAY)
+    // 模拟旧数据仍带已废弃字段:重提刷新时也必须清掉,而不是原样续写。
     await env.store.memories.put('r_old', ruleRecord({
       id: 'r_old', workspaceId: '/repo/a', status: 'active', content: '动手前先给方案确认',
       createdAt: old, eventTime: old, lastActiveAt: old, evidence: [],
@@ -157,7 +156,7 @@ test('律法重提:已有同义 active 律法只刷新 lastActiveAt 与来源,�
 
     const rule = env.store.memories.get('r_old')
     assert.equal(rule.lastActiveAt, iso(NOW), '再次提到刷新活动时钟')
-    assert.deepEqual(rule.evidence, [], '律法不写 evidence(不参与打分)')
+    assert.equal(Object.hasOwn(rule, 'evidence'), false, '重提不写已废弃的 evidence 字段(不参与打分)')
     assert.equal(rule.status, 'active', '重提不改变状态')
     assert.deepEqual(rule.sourceCaptureIds, ['c_1', 'c_2'], '把新来源纪要并入既有律法')
     assert.equal(rule.content, '动手前先给方案确认')
@@ -201,7 +200,7 @@ test('律法去重按工作区分桶:A 的 active/archived 同文律法不挡 B 
     const recentActive = iso(NOW - 10 * DAY)
     await env.store.memories.put('r_a_active', ruleRecord({
       id: 'r_a_active', workspaceId: '/repo/a', status: 'active', content: '先跑测试再提交',
-      createdAt: OLD, eventTime: OLD, lastActiveAt: recentActive, evidence: [],
+      createdAt: OLD, eventTime: OLD, lastActiveAt: recentActive,
     }))
     await env.store.memories.put('r_a_archived', ruleRecord({
       id: 'r_a_archived', workspaceId: '/repo/a', status: 'archived', content: '提交信息写清原因',

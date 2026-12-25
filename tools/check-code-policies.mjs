@@ -220,18 +220,19 @@ check('§3.2 纪要采集过程可见(旧提炼移除后迁移)', 'notes-capture
 
 // ── R1a 记忆管理操作与来源追溯(v1.26)────────────────────────────────────
 // 控制台与工具共用 lib/ops.js(同一套状态/级联/审计)与 lib/replay.js(来源展开/回放),
-// 详情页真有按钮,"展开来源轮次"真接了接口。
+// 详情页真有按钮,"展开来源轮次"真接了接口(主题笔记逐条回查来源纪要,热缓冲展开单段原文区间)。
 // v1.27 结构重构后 expandOriginal 搬到 replay.js:断言按**取文件名单**跟着走,语义不变
 // (状态变更仍在 ops.js、展开仍在唯一实现处;replay.js 已进上面的自检名单)。
 const opsCode = raw['ops.js'] ?? fileByBase('ops.js')
 const replayCode = raw['replay.js'] ?? fileByBase('replay.js')
-check('§4.3 现行记忆管理操作与热缓冲来源追溯', 'ops.js 有 archive/restore/hardForget;replay.js 有 expandOriginal;api.js 有 action 分发;api/memories.js 只给热缓冲展开来源;browse-detail 有归档按钮;tools 复用 ops',
+check('§4.3 现行记忆管理操作与来源追溯', 'ops.js 有 archive/restore/hardForget;replay.js 有 expandOriginal;api.js 有 action 分发;api/memories.js 支持主题笔记与热缓冲展开来源;browse-detail 有归档按钮;tools 复用 ops',
   ['archive', 'restore', 'hardForget']
     .every((name) => new RegExp(`function ${name}\\(`).test(opsCode))
   && /function expandOriginal\(/.test(replayCode)
   && /case 'archive'/.test(fileByBase('api.js'))
   && /case 'expandSource'/.test(fileByBase('api.js'))
-  // 来源展开只服务 L0 热缓冲(旧事件/未决的存储级来源区间已退役)。
+  // 来源展开服务主题笔记(逐条回查来源纪要)与 L0 热缓冲(单段原文区间);旧事件/未决已退役。
+  && /sourceCaptureIds/.test(fileByBase('memories.js'))
   && /sessionId/.test(fileByBase('memories.js'))
   && !/setSensitive/.test(fileByBase('memories.js') + '\n' + fileByBase('browse-detail.js') + '\n' + opsCode)
   // 客户端拆分后,详情页按钮在 browse-card.js(列表)或 browse-detail.js(详情视图)里;

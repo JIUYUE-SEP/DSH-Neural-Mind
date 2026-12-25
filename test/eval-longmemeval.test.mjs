@@ -153,7 +153,7 @@ test('LongMemEval 回合建库建成现行主题笔记且不把证据标签写�
   assert.equal(first.content.includes('ANSWER_OLD'), true, '正文仍是原始回合内容')
   assert.equal(first.updatedAt, first.createdAt, '更新时间和会话时间一致')
   assert.equal(first.revision, first.vectorsRevision, '向量版本戳与笔记 revision 一致,否则检索会当成缺向量')
-  assert.deepEqual(first.evidence, [])
+  assert.equal(Object.hasOwn(first, 'evidence'), false, '现行笔记不再写已废弃的 evidence 字段')
   assert.equal(first.workspaceId, 'longmemeval:q_ku')
   assert.equal(first.scopeId, 'longmemeval:q_ku')
   assert.equal(first.sessionId, 'q_ku_s1')

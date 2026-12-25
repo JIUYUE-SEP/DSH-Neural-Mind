@@ -20,14 +20,14 @@ const audit = { write: async (kind, text) => { auditLogs.push({ kind, text }) } 
 
 // ── 0. schema / 旧域兼容 ─────────────────────────────────────────────────────
 
-test('schema:notes 域为 v5、兼容当前 v4 且不放行已退役旧格式;旧批次缺 rotationCursor 仍可校验,新批次游标/时区/来源分支不被剥离', () => {
+test('schema:notes 域为 v6、兼容 v4/v5 且不放行已退役旧格式;旧批次缺 rotationCursor 仍可校验,新批次游标/时区/来源分支不被剥离', () => {
   const spec = notesDomainSpec()
   assert.equal(spec.name, NOTES_DOMAIN_NAME)
   assert.equal(spec.name, 'neural_mind_notes')
   assert.match(spec.name, /^[a-z][a-z0-9_]*$/)
   assert.equal(spec.version, NOTES_DOMAIN_VERSION)
-  assert.equal(spec.version, 5, 'capture/note 新增可选 branchNames 按存储版本纪律升到 v5')
-  assert.deepEqual(spec.compatibleVersions, [4], '保留当前 v4 数据兼容打开,不回填旧分支也不放行更早已退役格式')
+  assert.equal(spec.version, 6, '移除 processing 与废弃 evidence 按存储版本纪律升到 v6')
+  assert.deepEqual(spec.compatibleVersions, [4, 5], '保留 v4/v5 数据兼容打开,不放行更早已退役格式')
   assert.ok(spec.compatibleVersions.every((v) => Number.isInteger(v) && v < spec.version))
   assert.equal(spec.layout, 'per-record')
   assert.equal(spec.invalidRecords, 'backup-and-skip')
@@ -51,7 +51,7 @@ test('schema:notes 域为 v5、兼容当前 v4 且不放行已退役旧格式;�
     topic: '时区', sourceCaptureIds: [], revision: 1, status: 'active', source: 'unknown',
     importance: 6, confidence: 0.8, eventTime: '2026-12-20T11:45:00.000Z',
     createdAt: '2026-12-20T11:45:00.000Z', updatedAt: '2026-12-20T11:45:00.000Z',
-    evidence: [], sessionId: '', tz: 'Asia/Shanghai',
+    sessionId: '', tz: 'Asia/Shanghai',
   }
   const parsedNote = notesDomainSpec().tables.notes.valueSchema.parse(noteWithTz)
   assert.equal(parsedNote.tz, 'Asia/Shanghai', '笔记 tz 字段已在 schema 声明,不会被 zod strip')
@@ -141,7 +141,6 @@ function makeNote(id, { updatedAt = '2026-12-19T01:00:00.000Z', chars = 1000 } =
     eventTime: updatedAt,
     createdAt: updatedAt,
     updatedAt,
-    evidence: [],
     sessionId: '',
   }
 }
@@ -517,7 +516,7 @@ test('崩溃重放:prepared 新建计划对应的新笔记已落盘且一致时�
     content: `【${op.title}】\n范围：${op.scopeNote}\n已落盘结论。`,
     topic: op.title, sourceCaptureIds: ['c_1'], revision: 1, status: 'active', source: 'unknown',
     importance: 6, confidence: 0.8, eventTime: '2026-12-19T01:00:00.000Z',
-    createdAt: '2026-12-19T01:00:00.000Z', updatedAt: '2026-12-19T01:00:00.000Z', evidence: [], sessionId: '',
+    createdAt: '2026-12-19T01:00:00.000Z', updatedAt: '2026-12-19T01:00:00.000Z', sessionId: '',
   })
   const llm = responderLlm(() => ({ notes: [], archiveNoteIds: [] }))
   const embedder = fakeEmbedder()
@@ -559,7 +558,7 @@ test('崩溃重放安全:预分配新笔记已被用户归档时不覆盖回 act
     content: `【${op.title}】\n范围：${op.scopeNote}\n结论。`,
     topic: op.title, sourceCaptureIds: ['c_1'], revision: 1, status: 'archived', archiveReason: 'user-archived',
     source: 'unknown', importance: 6, confidence: 0.8, eventTime: '2026-12-19T01:00:00.000Z',
-    createdAt: '2026-12-19T01:00:00.000Z', updatedAt: '2026-12-19T01:00:00.000Z', evidence: [], sessionId: '',
+    createdAt: '2026-12-19T01:00:00.000Z', updatedAt: '2026-12-19T01:00:00.000Z', sessionId: '',
   })
   const llm = responderLlm(() => ({ notes: [], archiveNoteIds: [] }))
   const embedder = fakeEmbedder()
@@ -674,7 +673,7 @@ test('整理提示词接线:每成功一批推进旧笔记轮转,旧笔记不会
       blocks: [{ id: 'b1', role: 'summary', text: content }],
       content: `【旧主题${i}】\n范围：旧范围说明\n${content}`,
       topic: `旧主题${i}`, sourceCaptureIds: [`c_seed_${i}`], revision: 1, status: 'active', source: 'unknown',
-      importance: 6, confidence: 0.8, eventTime: updatedAt, createdAt: updatedAt, updatedAt, evidence: [], sessionId: '',
+      importance: 6, confidence: 0.8, eventTime: updatedAt, createdAt: updatedAt, updatedAt, sessionId: '',
     }
     await store.notes.put(id, record)
     original.push(record)
@@ -731,7 +730,7 @@ test('整理提示词接线:轮转游标随批次持久化,跨整理器重建和
       blocks: [{ id: 'b1', role: 'summary', text: content }],
       content: `【旧主题${i}】\n范围：旧范围说明\n${content}`,
       topic: `旧主题${i}`, sourceCaptureIds: [`c_seed_${i}`], revision: 1, status: 'active', source: 'unknown',
-      importance: 6, confidence: 0.8, eventTime: updatedAt, createdAt: updatedAt, updatedAt, evidence: [], sessionId: '',
+      importance: 6, confidence: 0.8, eventTime: updatedAt, createdAt: updatedAt, updatedAt, sessionId: '',
     }
     await store.notes.put(id, record)
     original.push(record)

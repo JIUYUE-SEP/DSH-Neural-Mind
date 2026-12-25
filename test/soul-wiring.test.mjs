@@ -248,7 +248,7 @@ test('提示词段:四段都关掉变量插值,且序位落在官方未占用的
 function activeRule(id, content) {
   return {
     id, content, kind: 'rule', source: 'assistant', stagedBy: 'model', importance: 6, confidence: 0.7,
-    eventTime: '2026-12-01T00:00:00.000Z', workspaceId: '(unknown)', sessionId: 's-rule', evidence: [],
+    eventTime: '2026-12-01T00:00:00.000Z', workspaceId: '(unknown)', sessionId: 's-rule',
     status: 'active', createdAt: '2026-12-01T00:00:00.000Z',
   }
 }
@@ -392,7 +392,7 @@ test('行为律法段:只有 active 常驻;staged 不注入;超预算时标未�
   })
   const ruleRecord = (id, content, status, createdAt) => ({
     id, content, kind: 'rule', source: 'assistant', stagedBy: 'model', importance: 6, confidence: 0.7,
-    eventTime: createdAt, workspaceId: '(unknown)', sessionId: 's-rule', evidence: [], status, createdAt,
+    eventTime: createdAt, workspaceId: '(unknown)', sessionId: 's-rule', status, createdAt,
   })
   try {
     assert.ok(await waitFor(() => hostSections.some((def) => def.name === 'memory:rules')), '律法段已注册')
@@ -570,7 +570,7 @@ test('soul_propose:有被忽略史 → 先看回执;ackIgnoredId 有效才落盘
       id, content, kind: 'soul', source: 'assistant', entity: 'soul', stagedBy: 'model',
       soulDecision: 'ignored', ...(note === undefined ? {} : { soulNote: note }),
       importance: 6, confidence: 0.7, eventTime: createdAt,
-      workspaceId: '(unknown)', sessionId: 's-old', evidence: [], status: 'archived', createdAt,
+      workspaceId: '(unknown)', sessionId: 's-old', status: 'archived', createdAt,
     })
     await fake.tables.memories.put('m_ignored1', ignoredRecord('m_ignored1', '2026-11-03T08:00:00.000Z', '我说话总像在泼冷水。', '太像自我贬低'))
     await fake.tables.memories.put('m_ignored2', ignoredRecord('m_ignored2', '2026-11-02T08:00:00.000Z', '我回复一律先给结论。'))

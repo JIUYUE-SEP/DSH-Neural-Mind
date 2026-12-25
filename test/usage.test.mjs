@@ -9,6 +9,7 @@ import {
   createUsage, localDay, isLowTrust, summarizeQuality,
   USAGE_RECENT_DAYS, USAGE_RECENT_MAX, USAGE_RECENT_NO_HITS_DAILY_MAX,
 } from '../lib/usage.js'
+import { qualityItemsOf } from '../lib/inject-assemble.js'
 
 const DAY = 86_400_000
 const NOW = Date.parse('2026-11-10T12:00:00.000Z')
@@ -58,9 +59,9 @@ test('使用观测:注入成功累加计数、写明细并带质量聚合', asyn
   const { usage } = makeUsage(store)
   await usage.start({ scheduleTrim: false })
   const items = [
-    { id: 'm_1', r: 0.72, s: 0.41, c: 0.8, e: 1.3, src: 'user', k: 'event', v: true },
-    { id: 'm_2', r: 0.3, s: 0.2, c: 0.4, e: -0.5, src: 'assistant', k: 'pending' },
-    { id: 'm_3', r: 0.55, s: 0.3, c: 0.7, e: 0.2, src: 'code', k: 'event', v: false },
+    { id: 'm_1', r: 0.72, s: 0.41, c: 0.8, src: 'user', k: 'event', v: true },
+    { id: 'm_2', r: 0.3, s: 0.2, c: 0.4, src: 'assistant', k: 'pending' },
+    { id: 'm_3', r: 0.55, s: 0.3, c: 0.7, src: 'code', k: 'event', v: false },
   ]
   usage.recordInjection(injectRow({ hitIds: ['m_1', 'm_2', 'm_3'], items, quality: summarizeQuality(items) }))
   const snap = usage.snapshot()
@@ -70,7 +71,7 @@ test('使用观测:注入成功累加计数、写明细并带质量聚合', asyn
   assert.equal(counters['inject.chars'], 420)
   assert.equal(counters['inject.relevanceCount'], 3)
   assert.equal(counters['inject.confCount'], 3)
-  assert.equal(counters['inject.lowTrust'], 1, 'assistant 来源 / c<0.5 / e<0 任一条即低可信')
+  assert.equal(counters['inject.lowTrust'], 1, 'assistant 来源 / c<0.5 任一条即低可信')
   assert.equal(counters['inject.unverified'], 1, 'v=false 计一次未核验')
   assert.equal(snap.totals.quality.rAvg, 0.52)
   assert.equal(snap.totals.quality.cAvg, 0.63)
@@ -78,6 +79,8 @@ test('使用观测:注入成功累加计数、写明细并带质量聚合', asyn
   assert.equal(snap.recent[0].quality.n, 3)
   assert.equal(snap.recent[0].items.length, 3)
   assert.equal(snap.recent[0].hitIds.length, 3)
+  assert.equal(Object.hasOwn(snap.recent[0].items[0], 'e'), false, '新观测明细不再写废弃的证据净值 e')
+  assert.equal(Object.hasOwn(snap.recent[0].quality, 'eAvg'), false, '新质量聚合不再写 eAvg')
   await usage.dispose()
 })
 
@@ -187,36 +190,36 @@ test('使用观测:R9 只读统计(笔记/控制记录/重复/队列/体积)与 
   const audit = memoryTable()
   await memories.put('m_1', {
     id: 'm_1', kind: 'event', entity: 'Dsh', content: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA1',
-    status: 'active', workspaceId: 'w', sessionId: 's', evidence: [],
+    status: 'active', workspaceId: 'w', sessionId: 's',
   })
   await memories.put('m_2', {
     id: 'm_2', kind: 'event', entity: 'dsh', content: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA2',
-    status: 'active', workspaceId: 'w', sessionId: 's', evidence: [],
+    status: 'active', workspaceId: 'w', sessionId: 's',
   })
-  await memories.put('m_3', { id: 'm_3', kind: 'rule', content: 'bbb', status: 'staged', workspaceId: 'w', sessionId: 's', evidence: [] })
-  await memories.put('m_4', { id: 'm_4', kind: 'soul', content: 'ccc', status: 'archived', hidden: true, workspaceId: 'w', sessionId: 's', evidence: [] })
+  await memories.put('m_3', { id: 'm_3', kind: 'rule', content: 'bbb', status: 'staged', workspaceId: 'w', sessionId: 's' })
+  await memories.put('m_4', { id: 'm_4', kind: 'soul', content: 'ccc', status: 'archived', hidden: true, workspaceId: 'w', sessionId: 's' })
   // 历史旧行仍可能留在旧表中:带旧过期字段也不得进入现行 counts、重复组或体积估算。
   await memories.put('m_6', {
     id: 'm_6', kind: 'pending', entity: 'dsh-future', content: 'DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD6',
     status: 'active', expiresAt: iso(NOW + 30 * DAY), validUntil: iso(NOW - 30 * DAY),
-    workspaceId: 'w', sessionId: 's', evidence: [],
+    workspaceId: 'w', sessionId: 's',
   })
   // 保留的控制类记录:两条同 kind + 规范化 entity + 正文前 40 字符的律法,形成重复候选组。
   const duplicateHead = '重复候选规则正文-ABCDEFGHIJKLMNOPQRSTUVWXYZ-0123456789'
   await memories.put('m_7', {
     id: 'm_7', kind: 'rule', entity: 'Dsh', content: duplicateHead,
-    status: 'active', workspaceId: 'w', sessionId: 's', evidence: [],
+    status: 'active', workspaceId: 'w', sessionId: 's',
   })
   await memories.put('m_8', {
     id: 'm_8', kind: 'rule', entity: 'dsh', content: duplicateHead,
-    status: 'active', workspaceId: 'w', sessionId: 's', evidence: [],
+    status: 'active', workspaceId: 'w', sessionId: 's',
   })
   const noteRow = (id, overrides = {}) => ({
     id, kind: 'note', scope: 'workspace', scopeId: 'w', workspaceId: 'w', workspaceLabel: 'w',
     title: `主题 ${id}`, scopeNote: '范围', blocks: [{ id: 'b1', role: 'summary', text: `正文 ${id}` }],
     content: `【主题 ${id}】\n范围：范围\n正文 ${id}`, topic: `主题 ${id}`, sourceCaptureIds: [`c_${id}`],
     revision: 1, status: 'active', source: 'unknown', importance: 6, confidence: 0.8,
-    eventTime: iso(NOW), createdAt: iso(NOW), updatedAt: iso(NOW), evidence: [], sessionId: '', ...overrides,
+    eventTime: iso(NOW), createdAt: iso(NOW), updatedAt: iso(NOW), sessionId: '', ...overrides,
   })
   // 主题笔记:active/archived/hidden 各自计数;hidden 不再算可用的 active 笔记。
   await notes.put('n_1', noteRow('n_1'))
@@ -280,17 +283,17 @@ test('使用观测:体积估算跳过 vectors(主题笔记与控制记录),退�
     blocks: [{ id: 'b1', role: 'summary', text: '带向量的记忆正文' }],
     content: '【带向量的主题笔记】\n范围：范围\n带向量的记忆正文', topic: '带向量的主题笔记',
     sourceCaptureIds: ['c_1'], revision: 1, status: 'active', source: 'unknown', importance: 6, confidence: 0.8,
-    eventTime: iso(NOW), createdAt: iso(NOW), updatedAt: iso(NOW), evidence: [], sessionId: '',
+    eventTime: iso(NOW), createdAt: iso(NOW), updatedAt: iso(NOW), sessionId: '',
     tz: 'UTC', vectors: vectorsOf(1024),
   }
   const rule = {
     id: 'm_rule', kind: 'rule', entity: 'dsh', content: '带向量的行为律法正文',
-    status: 'active', workspaceId: 'w', sessionId: 's', evidence: [], createdAt: iso(NOW),
+    status: 'active', workspaceId: 'w', sessionId: 's', createdAt: iso(NOW),
     vectors: vectorsOf(2048),
   }
   const retired = {
     id: 'm_retired_vectors', kind: 'event', entity: 'dsh', content: '已退役旧事件带更大向量',
-    status: 'active', workspaceId: 'w', sessionId: 's', evidence: [], createdAt: iso(NOW),
+    status: 'active', workspaceId: 'w', sessionId: 's', createdAt: iso(NOW),
     vectors: vectorsOf(4096),
   }
   const memories = memoryTable()
@@ -325,24 +328,30 @@ test('使用观测:体积估算跳过 vectors(主题笔记与控制记录),退�
 })
 
 test('使用观测:质量分档与聚合函数的边界', () => {
-  assert.equal(isLowTrust({ src: 'assistant', c: 0.9, e: 1 }), true)
-  assert.equal(isLowTrust({ src: 'user', c: 0.8, e: 1 }), false)
-  assert.equal(isLowTrust({ src: 'user', c: 0.4, e: 1 }), true)
-  assert.equal(isLowTrust({ src: 'user', c: 0.9, e: -0.1 }), true)
+  assert.equal(isLowTrust({ src: 'assistant', c: 0.9 }), true)
+  assert.equal(isLowTrust({ src: 'user', c: 0.8 }), false)
+  assert.equal(isLowTrust({ src: 'user', c: 0.4 }), true)
+  assert.equal(isLowTrust({ src: 'user', c: 0.9, e: -0.1 }), false, '旧证据净值即使混入也不再影响分档')
   assert.equal(isLowTrust(null), false)
   assert.equal(summarizeQuality([]), undefined)
   const q = summarizeQuality([
-    { r: 0.5, s: 0.3, c: 0.7, e: 1, src: 'user', k: 'event', v: true },
-    { r: 0.2, s: 0.1, c: 0.3, e: -0.2, src: 'quote', k: 'pending', v: false },
+    { r: 0.5, s: 0.3, c: 0.7, src: 'user', k: 'event', v: true },
+    { r: 0.2, s: 0.1, c: 0.3, src: 'quote', k: 'pending', v: false },
   ])
   assert.equal(q.n, 2)
   assert.equal(q.rAvg, 0.35)
   assert.equal(q.rMin, 0.2)
   assert.equal(q.cAvg, 0.5)
   assert.equal(q.cMin, 0.3)
-  assert.equal(q.eAvg, 0.4)
   assert.equal(q.lowTrust, 1)
   assert.equal(q.unverified, 1)
+  assert.equal(Object.hasOwn(q, 'eAvg'), false)
+  // 注入口的质量采集同样不再读取旧 parts.E;即使旧命中形状混入也不落 e。
+  const items = qualityItemsOf({ injectedHits: [{ hit: {
+    record: { id: 'n_q', confidence: 0.8, source: 'user', kind: 'note' }, relevance: 0.6, score: 0.5,
+    parts: { evidence: 2, E: 1.9 },
+  } }] })
+  assert.deepEqual(items, [{ id: 'n_q', r: 0.6, s: 0.5, c: 0.8, src: 'user', k: 'note' }])
 })
 
 test('使用观测:关停期域已被宿主关闭时静默跳过(不写 stderr、不谎报)', async () => {

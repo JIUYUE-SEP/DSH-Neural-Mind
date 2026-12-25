@@ -47,7 +47,7 @@ function noteOf(over = {}) {
     id: over.id ?? 'n_1', kind: 'note', scope: 'workspace', scopeId: ws, workspaceId: ws, workspaceLabel: 'a',
     title: over.title ?? '主题', scopeNote: '测试范围', blocks: [{ id: 'b1', role: 'summary', text: over.content ?? '正文内容' }],
     content: over.content ?? '正文内容', topic: over.title ?? '主题', sourceCaptureIds: [], revision: 1, status: 'active',
-    source: 'user', importance: 5, confidence: 0.9, eventTime: NOW, createdAt: NOW, updatedAt: NOW, evidence: [],
+    source: 'user', importance: 5, confidence: 0.9, eventTime: NOW, createdAt: NOW, updatedAt: NOW,
     sessionId: 's-source', hidden: false, vectorsRevision: 1, ...over,
   }
 }
@@ -102,10 +102,10 @@ test('分支解析实时反映 checkout，不进工作区身份缓存；归一/�
 })
 
 test('schema 升版与写入链：主域 v8、纪要域 v5 兼容 v4；L0/outbox/孤儿保留原分支，异常与旧记录省略', async () => {
-  assert.equal(DOMAIN_VERSION, 8)
-  assert.deepEqual(domainSpec().compatibleVersions, [1, 2, 3, 4, 5, 6, 7])
-  assert.equal(NOTES_DOMAIN_VERSION, 5)
-  assert.deepEqual(notesDomainSpec().compatibleVersions, [4])
+  assert.equal(DOMAIN_VERSION, 9)
+  assert.deepEqual(domainSpec().compatibleVersions, [1, 2, 3, 4, 5, 6, 7, 8])
+  assert.equal(NOTES_DOMAIN_VERSION, 6)
+  assert.deepEqual(notesDomainSpec().compatibleVersions, [4, 5])
   const hotBase = { id: 'hb_s', sessionId: 's', workspaceId: '/a', turn: 1, startSeq: 1, endSeq: 2, content: 'x', digested: false, createdAt: NOW }
   assert.equal(hotEntry.parse({ ...hotBase, branchName: 'feat/x' }).branchName, 'feat/x', 'hot 新字段不被 strip')
   assert.equal(Object.hasOwn(hotEntry.parse(hotBase), 'branchName'), false, '旧 hot 缺字段合法')
@@ -119,7 +119,7 @@ test('schema 升版与写入链：主域 v8、纪要域 v5 兼容 v4；L0/outbox
   const noteBase = {
     id: 'n_s', kind: 'note', scope: 'workspace', scopeId: '/a', workspaceId: '/a', workspaceLabel: 'a', title: 't', scopeNote: 's',
     blocks: [{ id: 'b1', role: 'summary', text: '正文' }], content: '正文', topic: 't', sourceCaptureIds: [], revision: 1,
-    status: 'active', source: 'user', importance: 5, confidence: 0.9, eventTime: NOW, createdAt: NOW, updatedAt: NOW, evidence: [], sessionId: '',
+    status: 'active', source: 'user', importance: 5, confidence: 0.9, eventTime: NOW, createdAt: NOW, updatedAt: NOW, sessionId: '',
   }
   assert.deepEqual(noteRecord.parse({ ...noteBase, branchNames: ['main', 'fix/x'] }).branchNames, ['main', 'fix/x'], 'note 新字段不被 strip')
   assert.equal(Object.hasOwn(noteRecord.parse(noteBase), 'branchNames'), false, '旧 note 缺字段合法')
@@ -674,7 +674,7 @@ test('prepared 部分应用重放：created 新笔记仅来源分支落后于最
       id: noteId, kind: 'note', scope: 'workspace', scopeId: 'A:/demo', workspaceId: 'A:/demo', workspaceLabel: 'demo',
       title: op.title, scopeNote: op.scopeNote, blocks: op.blocks, content: composeNoteContent(op), topic: op.title,
       sourceCaptureIds: [captureId], branchNames: ['feat/a'], revision: 1, status: 'active', source: 'unknown', importance: 6, confidence: 0.8,
-      eventTime: NOW, createdAt: NOW, updatedAt: NOW, evidence: [], sessionId: '',
+      eventTime: NOW, createdAt: NOW, updatedAt: NOW, sessionId: '',
     })
     await store.noteBatches.put(plan.id, plan)
     branch = 'feat/b'
@@ -752,7 +752,7 @@ test('prepared 更新重放：baseRevision+1 且正文一致仅来源分支落�
     id: noteId, kind: 'note', scope: 'workspace', scopeId: '/repo/a', workspaceId: '/repo/a', workspaceLabel: 'a',
     title: op.title, scopeNote: op.scopeNote, blocks: op.blocks, content: composeNoteContent(op), topic: op.title,
     sourceCaptureIds: [...op.sourceCaptureIds], branchNames: [...oldBranch], revision: 2, status: 'active', source: 'unknown', importance: 6, confidence: 0.8,
-    eventTime: now, createdAt: now, updatedAt: now, evidence: [], sessionId: '',
+    eventTime: now, createdAt: now, updatedAt: now, sessionId: '',
   })
   const plan = {
     id: 'batch_replay_update_branch', workspaceId: '/repo/a', captureIds: [newCap.id], notes: [op], archiveNoteIds: [],
@@ -810,7 +810,7 @@ test('prepared 更新冲突：baseRevision+1 但正文是别的批次时真正�
     title: '另一个批次的主题', scopeNote: '另一范围', blocks: [{ id: 'b9', role: 'summary', text: '其他批次已经写入的正文。' }],
     content: '【另一个批次的主题】\n范围：另一范围\n其他批次已经写入的正文。', topic: '另一个批次的主题',
     sourceCaptureIds: ['c_foreign'], branchNames: ['feat/foreign'], revision: 2, status: 'active', source: 'unknown', importance: 6, confidence: 0.8,
-    eventTime: now, createdAt: now, updatedAt: now, evidence: [], sessionId: '',
+    eventTime: now, createdAt: now, updatedAt: now, sessionId: '',
   }
   await store.notes.put(noteId, foreignNote)
   const plan = { id: 'batch_replay_update_conflict', workspaceId: '/repo/a', captureIds: [cap.id], notes: [op], archiveNoteIds: [], status: 'prepared', createdAt: now, updatedAt: now }

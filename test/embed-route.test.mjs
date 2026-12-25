@@ -80,7 +80,6 @@ function record(id, workspaceId, content, model, embedding) {
     confidence: 0.9,
     eventTime: at,
     sessionId: 's1',
-    evidence: [],
     status: 'active',
     createdAt: at,
     updatedAt: at,

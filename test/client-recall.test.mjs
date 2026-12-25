@@ -161,7 +161,7 @@ function recallResult(overrides = {}) {
         relevance: 0.032,
         cos: 0.211,
         lanes: { vector: true },
-        parts: { relevance: 0.032, time: 1.1, evidence: 1.2, workspace: 1, entity: 1, status: 1, E: 1.2 },
+        parts: { relevance: 0.032, time: 1.1, workspace: 1, branch: 1.05 },
         chunk: 'scripts/deploy.ps1 -Env staging',
       },
       {
@@ -176,7 +176,7 @@ function recallResult(overrides = {}) {
         relevance: 0.016,
         cos: 0.18,
         lanes: { vector: false },
-        parts: { relevance: 0.016, time: 1, evidence: 1, workspace: 1, entity: 1, status: 1, E: 0.5 },
+        parts: { relevance: 0.016, time: 1, workspace: 1, branch: 1 },
         chunk: null,
       },
     ],
@@ -370,7 +370,7 @@ test('召回:ok:false(检索不可用)与「没有命中」区分,重试可恢�
   }
 })
 
-test('召回:点击命中展开 7 项排序系数与命中 chunk;键盘也能展开', async () => {
+test('召回:点击命中展开 4 项现行排序系数与命中 chunk;键盘也能展开', async () => {
   const mgr = mountCard(RecallCard, {
     payloads: { workspaces: WORKSPACES, recallPreview: recallResult() },
   })
@@ -383,8 +383,8 @@ test('召回:点击命中展开 7 项排序系数与命中 chunk;键盘也能展
     assert.equal(mgr.nodes('data-hit-id', 'mem_1')[0].props['aria-expanded'], true, '展开态写入 aria-expanded')
     assert.deepEqual(
       mgr.nodes('data-part').map((node) => node.props['data-part']),
-      ['relevance', 'time', 'evidence', 'workspace', 'entity', 'status', 'E'],
-      '7 个系数一排',
+      ['relevance', 'time', 'workspace', 'branch'],
+      '4 个现行系数一排,旧证据/实体/暂态项不再显示',
     )
     assert.ok(hasText(mgr, 'scripts/deploy.ps1 -Env staging'), '展开后显示命中 chunk')
     assert.ok(hasText(mgr, 'rcPartsTitle'))
@@ -1284,10 +1284,11 @@ test('词典:召回/审计源码里的 t("key") 中英文都有,片段内 key �
   // 不允许无声覆盖共享 base 词(同名 key 会让一种语言"看起来有、其实是旧文案")
   assert.deepEqual(Object.keys(rcZh).filter((key) => key in baseZh), [], '与 base 重复的 key')
   // 控制台重构后:召回(上下文/过期提示/诊断/预算/隐私拦截)与审计(双视图/日期分组/
-  // 常见 kind 标签/运行日志)的文案都收在本片段;每语言 138 条(含本地重排降级标签;已删旧冷启动收紧 2 条)。
+  // 常见 kind 标签/运行日志)的文案都收在本片段;每语言 135 条(含本地重排降级标签;已删旧冷启动收紧 2 条;
+  // 旧证据/实体/暂态系数 4 条移除,补「来源分支加分」1 条)。
   // 按**实际条数**锁:新增文案要同时改这个数,删文案不会被"不少于 N 条"悄悄放过。
-  assert.equal(Object.keys(rcZh).length, 138, '召回/审计词条数量(zh)')
-  assert.equal(Object.keys(rcEn).length, 138, '召回/审计词条数量(en)')
+  assert.equal(Object.keys(rcZh).length, 135, '召回/审计词条数量(zh)')
+  assert.equal(Object.keys(rcEn).length, 135, '召回/审计词条数量(en)')
   // 单路口径与本次新增的关键文案必须在两种语言里都到位(删旧档时最容易漏掉一种)
   for (const key of [
     'rcGateInject', 'rcRuleInject', 'rcGateInjectHint',

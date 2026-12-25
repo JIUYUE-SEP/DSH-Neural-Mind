@@ -48,7 +48,6 @@ function memory(id, content, over = {}) {
     workspaceId: '/repo/a',
     workspaceLabel: 'a',
     sessionId: 's-x',
-    evidence: [],
     status: 'active',
     createdAt,
     updatedAt: over.updatedAt ?? createdAt,
@@ -114,7 +113,7 @@ test('R22 查询构造:短查询/指代词拼最近一轮用户文本,长查询�
   assert.equal(truncated.query.length, '继续'.length + 1 + QUERY_CONTEXT_MAX_CHARS, '上一轮只保留 200 字符')
 })
 
-test('R22 recentUserTexts:只收用户文本;recentTexts 仍保持用户+助手混排(§3.0/§4.2)', () => {
+test('R22 recentUserTexts:只收用户文本,不混入助手文本(§3.0/§4.2)', () => {
   const tracker = new TurnTracker()
   const session = { id: 's-r22', header: { id: 's-r22', cwd: '/repo/a' }, requestHeader: () => ({ config: {} }) }
   const userEvent = (turn, seq, text) => ({
@@ -142,8 +141,7 @@ test('R22 recentUserTexts:只收用户文本;recentTexts 仍保持用户+助手�
   assert.deepEqual(tracker.recentUserTexts('s-r22', 1), ['第二轮用户'])
   assert.deepEqual(tracker.recentUserTexts('s-r22', 2), ['第一轮用户', '第二轮用户'])
   assert.deepEqual(tracker.recentUserTexts('missing', 1), [])
-  // 旧视图必须保持不变:entity 加权仍把助手提及算进去
-  assert.deepEqual(tracker.recentTexts('s-r22', 1), ['第二轮用户', '第二轮助手'])
+  assert.equal(typeof tracker.recentTexts, 'undefined', '仅服务旧 entity 加权的混排视图已删除')
 })
 
 test('R22 时间指代:本地日界/周一为一周起点;认不出返回 null 且不抛错(§4.2)', () => {

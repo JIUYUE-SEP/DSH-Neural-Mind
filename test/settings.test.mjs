@@ -191,7 +191,6 @@ function noteRecord(over = {}) {
     eventTime: '2026-12-19T01:00:00.000Z',
     createdAt: '2026-12-19T01:00:00.000Z',
     updatedAt: '2026-12-19T03:00:00.000Z',
-    evidence: [],
     sessionId: 's-note',
     hidden: false,
     ...over,
@@ -211,7 +210,6 @@ function controlRecord(over = {}) {
     createdAt: '2026-12-19T01:00:00.000Z',
     workspaceId: '/repo/a',
     sessionId: 's-api',
-    evidence: [],
     status: 'staged',
     stagedBy: 'model',
     ...over,
@@ -272,7 +270,7 @@ test('/neural-mind/api:stats/list/audit + 同源校验(现行 notes/规则样本
     const target = staged.body.rows[0]
     assert.equal(target.content, '暂存的律法候选')
     assert.equal(target.kind, 'rule')
-    assert.deepEqual(fake.tables.memories.get(target.id).evidence, [], '暂存律法证据恒从 0 起步')
+    assert.equal(Object.hasOwn(fake.tables.memories.get(target.id), 'evidence'), false, '律法候选不再写已废弃的 evidence 字段')
 
     const retired = await call({ action: 'list', kind: 'event' })
     assert.equal(retired.body.total, 0, '旧事件历史行不再出现在列表')
@@ -851,7 +849,7 @@ test('/neural-mind/api:SOUL 提议 采纳追加进 SOUL / 忽略归档 / 已处�
     const propRecord = (id) => ({
       id, content: '我回复倾向于简短,先给结论。', kind: 'soul', source: 'assistant', entity: 'soul',
       stagedBy: 'model', importance: 6, confidence: 0.7, eventTime: now,
-      workspaceId: '(unknown)', sessionId: 's-x', evidence: [], status: 'staged', createdAt: now,
+      workspaceId: '(unknown)', sessionId: 's-x', status: 'staged', createdAt: now,
     })
     await fake.tables.memories.put('m_prop1', propRecord('m_prop1'))
     const call = async (payload) => {
@@ -932,7 +930,7 @@ test('/neural-mind/api:整篇提议(replace)采纳 = 整篇替换,不是追加(0
     await fake.tables.memories.put('m_full1', {
       id: 'm_full1', content: '# Vector\n\n新人格:整篇替换。', kind: 'soul', source: 'assistant', entity: 'soul', stagedBy: 'model', soulMode: 'replace', soulBaseHash: sha1('# Vector\n\n旧人格,整段会被替换掉。'), soulReason: '语气太像通用助手',
       importance: 6, confidence: 0.7, eventTime: now,
-      workspaceId: '(unknown)', sessionId: 's-x', evidence: [], status: 'staged', createdAt: now,
+      workspaceId: '(unknown)', sessionId: 's-x', status: 'staged', createdAt: now,
     })
     const call = async (payload) => {
       const { req, res } = fakeReqRes(payload)

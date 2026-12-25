@@ -108,17 +108,25 @@ test('配置账本:§16 移除的键不得长回来(顶层 + decay + scoring 键
   // decay / scoring 是嵌套对象:用键集合锁住,加回任意一个退役键都会红。
   assert.deepEqual(
     Object.keys(cfg.decay).sort(),
-    [
-      'archiveDurationDays', 'archiveThreshold', 'challengeHalfLifeDays', 'evidenceLogisticSlope',
-      'evidenceMaxEntries', 'evidenceWeights', 'reinforceHalfLifeDays', 'timeDecayBands',
-    ],
-    'state TTL / 高重要度豁免 / 配额三组键都已移除',
+    ['timeDecayBands'],
+    '只保留现行时间衰减阶梯;旧证据半衰期/旧自动归档字段均已移除',
   )
   assert.deepEqual(
     Object.keys(cfg.scoring).sort(),
-    ['entityBoost', 'entityWindowTurns', 'remoteFactor', 'stagedFactor', 'workspaceBoost'],
-    'supersededFactor / validUntilFactor 随关系与有效期退役',
+    ['remoteFactor', 'workspaceBoost'],
+    '只保留工作区与异地系数;实体、暂存、证据与旧融合系数均已移除',
   )
+  assert.equal(Object.hasOwn(cfg, 'rrfK'), false, '旧 RRF 常数已从默认配置移除')
+  assert.equal(Object.hasOwn(Config.dict, 'rrfK'), false)
+  for (const key of [
+    'reinforceHalfLifeDays', 'challengeHalfLifeDays', 'evidenceLogisticSlope',
+    'evidenceWeights', 'evidenceMaxEntries', 'archiveThreshold', 'archiveDurationDays',
+  ]) {
+    assert.equal(Object.hasOwn(Config.dict.decay.dict, key), false, `decay.${key} 不应再定义`)
+  }
+  for (const key of ['stagedFactor', 'entityBoost', 'entityWindowTurns']) {
+    assert.equal(Object.hasOwn(Config.dict.scoring.dict, key), false, `scoring.${key} 不应再定义`)
+  }
   for (const key of ['stateTtlDays', 'stateTtlNumericDays', 'highImportanceMin', 'highQuotaRatio']) {
     assert.equal(Object.hasOwn(cfg.decay, key), false, `decay.${key} 已移除(§16.12.3)`)
   }
@@ -151,6 +159,13 @@ test('旧保存配置兼容:memoryPipeline:"legacy" 与其它已撤键仍被接�
     relationCandidateTopK: 8,
     stagingAutoArchiveDays: 30,
     curation: { enabled: true, idleDays: 90, ruleBudgetChars: 600 },
+    rrfK: 60,
+    scoring: { workspaceBoost: 1.5, stagedFactor: 0.7, entityBoost: 1.1, entityWindowTurns: 3 },
+    decay: {
+      timeDecayBands: [[7, 1], [30, 0.8]], reinforceHalfLifeDays: 30, challengeHalfLifeDays: 180,
+      evidenceWeights: { user: 1, system: 0.5 }, evidenceLogisticSlope: 1, evidenceMaxEntries: 64,
+      archiveThreshold: -2, archiveDurationDays: 14,
+    },
   }
   const result = Config['~standard'].validate(legacy)
   assert.equal(result.issues, undefined, `旧配置不得校验失败:${JSON.stringify(result.issues ?? [])}`)
@@ -162,6 +177,17 @@ test('旧保存配置兼容:memoryPipeline:"legacy" 与其它已撤键仍被接�
   assert.equal(cfg.curation.ruleBudgetChars, 600)
   assert.equal(cfg.autoRecall, true)
   assert.equal(cfg.inlineBudgetMs, 600)
+  assert.equal(cfg.scoring.workspaceBoost, 1.5, '仍保留的现行排序项照常读入')
+  assert.deepEqual(cfg.decay.timeDecayBands, [[7, 1], [30, 0.8]], '仍保留的时间阶梯照常读入')
+  assert.equal(Object.hasOwn(Config.dict, 'rrfK'), false, '旧键仅被校验器宽容透传,不在现行配置面定义')
+  for (const [group, key] of [
+    ['scoring', 'stagedFactor'], ['scoring', 'entityBoost'], ['scoring', 'entityWindowTurns'],
+    ['decay', 'reinforceHalfLifeDays'], ['decay', 'challengeHalfLifeDays'], ['decay', 'evidenceWeights'],
+    ['decay', 'evidenceLogisticSlope'], ['decay', 'evidenceMaxEntries'], ['decay', 'archiveThreshold'],
+    ['decay', 'archiveDurationDays'],
+  ]) {
+    assert.equal(Object.hasOwn(Config.dict[group].dict, key), false, `${group}.${key} 不再定义`)
+  }
   for (const key of ['memoryPipeline', 'extractBatchTurns', 'verifyBeforeInject', 'verifyIntervalDays', 'nonTextExts', 'verifyContentReserveMs', 'relationCandidateTopK', 'stagingAutoArchiveDays']) {
     assert.equal(Object.hasOwn(defaults(), key), false, `${key} 已从现行默认配置剔除`)
     assert.equal(Object.hasOwn(Config.dict, key), false, `${key} 已从配置 schema 剔除`)

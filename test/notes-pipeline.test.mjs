@@ -403,7 +403,7 @@ test('硬遗忘主题笔记:先下架受影响笔记并清空来源纪要,不牵
   const baseCapture = { workspaceId: 'A:/demo', workspaceLabel: 'demo', sessionId: 's1', turnStart: 1, turnEnd: 2, startSeq: 1, endSeq: 2, status: 'pending', attempts: 0, createdAt: '2026-12-19T01:00:00.000Z', updatedAt: '2026-12-19T01:00:00.000Z' }
   await store.captures.put('c_1', { ...baseCapture, id: 'c_1', partIndex: 0, content: '来源一秘密' })
   await store.captures.put('c_2', { ...baseCapture, id: 'c_2', partIndex: 1, turnStart: 3, turnEnd: 4, startSeq: 3, endSeq: 4, content: '来源二普通事实' })
-  const baseNote = { kind: 'note', scope: 'workspace', scopeId: 'A:/demo', workspaceId: 'A:/demo', workspaceLabel: 'demo', title: '主题', scopeNote: '范围', blocks: [{ id: 'b1', role: 'summary', text: '结论' }], content: '【主题】\n范围：范围\n结论', topic: '主题', revision: 1, status: 'active', source: 'unknown', importance: 6, confidence: 0.8, eventTime: '2026-12-19T01:00:00.000Z', createdAt: '2026-12-19T01:00:00.000Z', updatedAt: '2026-12-19T01:00:00.000Z', evidence: [], sessionId: '', vectorsRevision: 1, vectors: { 'lex-test': { dim: 1, at: '2026-12-19T01:00:00.000Z', chunks: [{ text: 'x', embedding: [1] }] } } }
+  const baseNote = { kind: 'note', scope: 'workspace', scopeId: 'A:/demo', workspaceId: 'A:/demo', workspaceLabel: 'demo', title: '主题', scopeNote: '范围', blocks: [{ id: 'b1', role: 'summary', text: '结论' }], content: '【主题】\n范围：范围\n结论', topic: '主题', revision: 1, status: 'active', source: 'unknown', importance: 6, confidence: 0.8, eventTime: '2026-12-19T01:00:00.000Z', createdAt: '2026-12-19T01:00:00.000Z', updatedAt: '2026-12-19T01:00:00.000Z', sessionId: '', vectorsRevision: 1, vectors: { 'lex-test': { dim: 1, at: '2026-12-19T01:00:00.000Z', chunks: [{ text: 'x', embedding: [1] }] } } }
   await store.notes.put('n_1', { ...baseNote, id: 'n_1', sourceCaptureIds: ['c_1'] })
   await store.notes.put('n_2', { ...baseNote, id: 'n_2', sourceCaptureIds: ['c_1', 'c_2'] })
   await store.notes.put('n_3', { ...baseNote, id: 'n_3', sourceCaptureIds: ['c_2'] })
@@ -477,7 +477,7 @@ test('缺向量补嵌:只按当前 revision 回写;旧 revision 迟到的向量�
     title: '旧标题', scopeNote: '范围', blocks: [{ id: 'b1', role: 'summary', text: '旧结论alpha' }],
     content: '【旧标题】\n范围：范围\n旧结论alpha', topic: '旧标题', sourceCaptureIds: ['c_1'], revision: 1,
     status: 'active', source: 'unknown', importance: 6, confidence: 0.8, eventTime: '2026-12-19T01:00:00.000Z',
-    createdAt: '2026-12-19T01:00:00.000Z', updatedAt: '2026-12-19T01:00:00.000Z', evidence: [], sessionId: '',
+    createdAt: '2026-12-19T01:00:00.000Z', updatedAt: '2026-12-19T01:00:00.000Z', sessionId: '',
   }
   await store.notes.put('n_1', baseNote)
   let release
@@ -581,7 +581,7 @@ test('硬遗忘纪要:由它派生的暂存律法候选、SOUL 信号与暂存�
   await stageRuleCandidates({ store, cfg, audit, logger, nowMs: Date.now() })
   await store.soulSignals.put('ss_1', { id: 'ss_1', ts: '2026-12-19T01:00:00.000Z', sessionId: 's1', quote: '用户原话秘密', status: 'open', sourceCaptureId: 'c_1' })
   await store.soulSignals.put('ss_2', { id: 'ss_2', ts: '2026-12-19T01:00:00.000Z', sessionId: 's1', quote: '另一条', status: 'open', sourceCaptureId: 'c_2' })
-  const soul = { id: 'm_soul', kind: 'soul', entity: 'soul', status: 'staged', hidden: false, content: '由遗忘内容归纳的 SOUL', sourceCaptureIds: ['c_1'], workspaceId: 'A:/demo', workspaceLabel: 'demo', sessionId: 's1', source: 'assistant', importance: 6, confidence: 0.7, eventTime: '2026-12-19T01:00:00.000Z', createdAt: '2026-12-19T01:00:00.000Z', evidence: [] }
+  const soul = { id: 'm_soul', kind: 'soul', entity: 'soul', status: 'staged', hidden: false, content: '由遗忘内容归纳的 SOUL', sourceCaptureIds: ['c_1'], workspaceId: 'A:/demo', workspaceLabel: 'demo', sessionId: 's1', source: 'assistant', importance: 6, confidence: 0.7, eventTime: '2026-12-19T01:00:00.000Z', createdAt: '2026-12-19T01:00:00.000Z' }
   await store.memories.put('m_soul', soul)
   const ops = createMemoryOps({
     ctx: {}, cfg, rankCfg: {}, store,
@@ -608,7 +608,7 @@ test('整理与用户归档竞态:嵌入等待期间归档的笔记不得被旧�
   const cfg = testConfig({ llm: { extract: 'fake/model', overview: 'fake/model' } })
   const baseCapture = { workspaceId: 'A:/demo', workspaceLabel: 'demo', sessionId: 's1', turnStart: 1, turnEnd: 2, startSeq: 1, endSeq: 2, status: 'pending', attempts: 0, createdAt: '2026-12-19T01:00:00.000Z', updatedAt: '2026-12-19T01:00:00.000Z' }
   await store.captures.put('c_1', { ...baseCapture, id: 'c_1', partIndex: 0, content: '用户更新了结论。' })
-  const baseNote = { id: 'n_1', kind: 'note', scope: 'workspace', scopeId: 'A:/demo', workspaceId: 'A:/demo', workspaceLabel: 'demo', title: '旧主题', scopeNote: '范围', blocks: [{ id: 'b1', role: 'summary', text: '旧结论' }], content: '【旧主题】\n范围：范围\n旧结论', topic: '旧主题', sourceCaptureIds: ['c_0'], revision: 1, status: 'active', source: 'unknown', importance: 6, confidence: 0.8, eventTime: '2026-12-19T01:00:00.000Z', createdAt: '2026-12-19T01:00:00.000Z', updatedAt: '2026-12-19T01:00:00.000Z', evidence: [], sessionId: '' }
+  const baseNote = { id: 'n_1', kind: 'note', scope: 'workspace', scopeId: 'A:/demo', workspaceId: 'A:/demo', workspaceLabel: 'demo', title: '旧主题', scopeNote: '范围', blocks: [{ id: 'b1', role: 'summary', text: '旧结论' }], content: '【旧主题】\n范围：范围\n旧结论', topic: '旧主题', sourceCaptureIds: ['c_0'], revision: 1, status: 'active', source: 'unknown', importance: 6, confidence: 0.8, eventTime: '2026-12-19T01:00:00.000Z', createdAt: '2026-12-19T01:00:00.000Z', updatedAt: '2026-12-19T01:00:00.000Z', sessionId: '' }
   await store.notes.put('n_1', baseNote)
   let releaseEmbed
   const embedGate = new Promise((resolve) => { releaseEmbed = resolve })

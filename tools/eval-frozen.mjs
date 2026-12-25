@@ -126,7 +126,6 @@ export function loadFrozen(dataset = DEFAULT_DATASET) {
       eventTime: record.eventTime ?? created,
       createdAt: created,
       updatedAt,
-      evidence: [],
       sessionId: typeof record.sessionId === 'string' ? record.sessionId : '',
     }
   }

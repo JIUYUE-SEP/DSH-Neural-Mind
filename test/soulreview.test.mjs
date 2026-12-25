@@ -233,7 +233,6 @@ function soulRecord(id, over = {}) {
     eventTime: createdAt,
     workspaceId: '(unknown)',
     sessionId: 's-review',
-    evidence: [],
     status: 'archived',
     createdAt,
     ...over,

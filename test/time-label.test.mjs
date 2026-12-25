@@ -88,7 +88,7 @@ test('注入渲染:热缓冲行与主题笔记统一带绝对时间与换算说�
     title: '主题', scopeNote: '范围', blocks: [{ id: 'b1', role: 'summary', text: '当前结论' }],
     content: '【主题】\n范围：范围\n当前结论', topic: '主题', sourceCaptureIds: [], revision: 1, status: 'active',
     source: 'unknown', importance: 6, confidence: 0.8, eventTime: iso, createdAt: iso, updatedAt: iso,
-    evidence: [], sessionId: '', tz: shanghai,
+    sessionId: '', tz: shanghai,
   }
   const noteText = renderNoteHit({ record: note }, { currentTimeZone: sydney }).text
   assert.ok(noteText.startsWith('[n_tz] [proj · 更新于 2026-12-20 19:45 (UTC+8)〔当前时区：2026-12-20 22:45 (UTC+11)〕]\n'), noteText)
@@ -99,7 +99,7 @@ test('注入渲染:热缓冲行与主题笔记统一带绝对时间与换算说�
 test('schema:memoryRecord/hotEntry/noteRecord 保留可选 tz;旧记录没有 tz 仍合法', () => {
   const mem = {
     id: 'm_1', content: '内容', kind: 'event', source: 'user', importance: 5, confidence: 0.8,
-    eventTime: '2026-12-20T11:45:00.000Z', workspaceId: 'ws', sessionId: 's', evidence: [], status: 'active',
+    eventTime: '2026-12-20T11:45:00.000Z', workspaceId: 'ws', sessionId: 's', status: 'active',
     createdAt: '2026-12-20T11:45:00.000Z', tz: 'Asia/Shanghai',
   }
   assert.equal(memoryRecord.parse(mem).tz, 'Asia/Shanghai')
@@ -115,7 +115,7 @@ test('schema:memoryRecord/hotEntry/noteRecord 保留可选 tz;旧记录没有 tz
     id: 'n_1', kind: 'note', scope: 'workspace', scopeId: 'ws', workspaceId: 'ws', title: '题', scopeNote: '范围',
     blocks: [{ id: 'b1', role: 'summary', text: '正文' }], content: '正文', topic: '题', sourceCaptureIds: [],
     revision: 1, status: 'active', source: 'unknown', importance: 6, confidence: 0.8,
-    eventTime: mem.createdAt, createdAt: mem.createdAt, updatedAt: mem.createdAt, evidence: [], sessionId: '', tz: 'Australia/Sydney',
+    eventTime: mem.createdAt, createdAt: mem.createdAt, updatedAt: mem.createdAt, sessionId: '', tz: 'Australia/Sydney',
   }
   assert.equal(noteRecord.parse(note).tz, 'Australia/Sydney')
   const { tz: _tz3, ...noteNoTz } = note

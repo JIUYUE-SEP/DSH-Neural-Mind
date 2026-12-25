@@ -194,7 +194,6 @@ export async function buildTurnRecords(instance, { embedder, nowIso }) {
         createdAt: date.iso,
         updatedAt: date.iso,
         sessionId: ids[i],
-        evidence: [],
         vectors: {
           [embedder.model]: { dim: chunks[0].embedding.length, at: nowIso, chunks },
         },

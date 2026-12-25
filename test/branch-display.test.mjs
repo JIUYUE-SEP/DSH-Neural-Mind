@@ -26,7 +26,7 @@ function note({ id, content, branchNames }) {
     id, kind: 'note', scope: 'workspace', scopeId: '/repo/a', workspaceId: '/repo/a', workspaceLabel: 'a',
     title: content, scopeNote: '测试范围', blocks: [{ id: 'b1', role: 'summary', text: content }], content,
     topic: content, sourceCaptureIds: [], revision: 1, status: 'active', source: 'user', importance: 5, confidence: 0.9,
-    eventTime: NOW, createdAt: NOW, updatedAt: NOW, evidence: [], sessionId: 's-source', hidden: false,
+    eventTime: NOW, createdAt: NOW, updatedAt: NOW, sessionId: 's-source', hidden: false,
     vectorsRevision: 1, ...(branchNames !== undefined ? { branchNames } : {}),
   }, embedder)
 }

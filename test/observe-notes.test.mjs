@@ -40,7 +40,6 @@ function noteRecord(id, over = {}) {
     eventTime: '2026-12-19T01:00:00.000Z',
     createdAt: '2026-12-19T01:00:00.000Z',
     updatedAt: '2026-12-19T02:00:00.000Z',
-    evidence: [],
     sessionId: '',
     hidden: false,
     ...over,

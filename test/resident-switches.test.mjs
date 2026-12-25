@@ -42,7 +42,7 @@ function captureCtx() {
 
 const ruleRecord = (id, content) => ({
   id, content, kind: 'rule', source: 'assistant', stagedBy: 'model', importance: 6, confidence: 0.7,
-  eventTime: '2026-12-01T00:00:00.000Z', workspaceId: '(unknown)', sessionId: 's-rule', evidence: [], status: 'active',
+  eventTime: '2026-12-01T00:00:00.000Z', workspaceId: '(unknown)', sessionId: 's-rule', status: 'active',
   createdAt: '2026-12-01T00:00:00.000Z',
 })
 

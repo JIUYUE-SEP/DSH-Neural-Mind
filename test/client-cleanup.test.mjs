@@ -116,7 +116,6 @@ test('真实卡片 BrowseCard:彻底隐藏确认态挂上的 document keydown �
     updatedAt: '2026-01-02T00:00:00.000Z',
     source: 'user',
     sourceTier: 'user',
-    evidence: [],
     sourceExpandable: false,
     points: [],
   }

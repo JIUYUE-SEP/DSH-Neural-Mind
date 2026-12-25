@@ -81,7 +81,6 @@ function note(id, over = {}) {
     eventTime: '2026-12-19T01:00:00.000Z',
     createdAt: '2026-12-19T01:00:00.000Z',
     updatedAt: '2026-12-19T03:00:00.000Z',
-    evidence: [],
     sessionId: '',
     hidden: false,
     ...over,
@@ -351,7 +350,7 @@ function legacyMemory(id, over = {}) {
   return {
     id, content: '项目统一用 pnpm 管理依赖', kind: 'event', source: 'user', importance: 5, confidence: 0.8,
     eventTime: '2026-12-19T02:00:00.000Z', workspaceId: 'A:/repo/a', workspaceLabel: 'repo-a', sessionId: 'sess-m',
-    evidence: [], status: 'active', createdAt: '2026-12-19T02:00:00.000Z', ...over,
+    status: 'active', createdAt: '2026-12-19T02:00:00.000Z', ...over,
   }
 }
 
@@ -419,7 +418,7 @@ test('记忆页 API:工作区主题笔记进入 list(scope=memory)/query/workspa
     assert.deepEqual(detail.body.row.blocks.map((b) => b.id), ['b1', 'b2'])
     assert.equal(detail.body.row.revision, 2)
     assert.equal(detail.body.row.updatedAt, '2026-12-19T06:00:00.000Z')
-    assert.equal(detail.body.row.sourceExpandable, false)
+    assert.equal(detail.body.row.sourceExpandable, true, '带来源纪要的主题笔记在记忆页可直接展开')
     assert.equal((await booted.call({ action: 'detail', id: 'n_archived' })).body.row.status, 'archived')
     assert.deepEqual((await booted.call({ action: 'detail', id: 'n_hidden' })).body, { ok: false, error: '记忆不存在' }, 'hidden 笔记按 id 也读不出')
     const globalDetail = await booted.call({ action: 'detail', id: 'n_global' })
@@ -587,7 +586,7 @@ test('recallPreview:短主题笔记整条预览含标题/范围/当前结论;长
     hidden: true, title: '秘密笔记', content: 'SECRET_NOTE_BODY 不应出现',
   })
   const hitOf = (record, over = {}) => ({
-    id: record.id, ref: 'mem', record, score: 0.9, relevance: 0.9, parts: { evidence: 1, E: 1 }, ...over,
+    id: record.id, ref: 'mem', record, score: 0.9, relevance: 0.9, parts: { relevance: 0.9, time: 1, workspace: 1, branch: 1 }, ...over,
   })
   const shortHit = hitOf(shortNote, { hitChunkBlockId: 'b1', hitChunkRole: 'summary', hitChunkText: shortNote.content, hitChunkCount: 1 })
   const longHit = hitOf(longNote, { hitChunkBlockId: 'b2', hitChunkRole: 'detail', hitChunkText: longDetail, hitChunkCount: 2 })

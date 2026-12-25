@@ -12,8 +12,8 @@ import { test } from 'node:test'
 import {
   domainSpec, DOMAIN_NAME, DOMAIN_VERSION, batchDomainSpec, BATCH_DOMAIN_NAME, globalState,
   digestDomainSpec, DIGEST_DOMAIN_NAME, DIGEST_DOMAIN_VERSION, topicRecord, runRecord,
-  usageDomainSpec, USAGE_DOMAIN_NAME, usageDayRecord, usageRecentRecord,
-  memoryRecord, hotEntry,
+  usageDomainSpec, USAGE_DOMAIN_NAME, USAGE_DOMAIN_VERSION, usageDayRecord, usageRecentRecord,
+  memoryRecord, hotEntry, noteRecord, captureRecord, notesDomainSpec, NOTES_DOMAIN_VERSION,
 } from '../lib/schema.js'
 
 /** 与 @deepseek-ai/dsh-storage 的 UNIT_NAME_RE 保持一致(域名与表名共用同一条规则)。 */
@@ -41,9 +41,10 @@ test('domain spec:声明了本次用到的六张表,版本纪律按 §1/§16.3.2
   // v5 → v6(2026-12-21):memoryRecord / hotEntry 新增可选 tz(写入时区),旧记录缺省合法。
   // v6 → v7(2026-12-22):hotEntry / outboxItem 新增可选 workspacePath(实际工作目录),旧记录缺省合法。
   // v7 → v8(2026-12-23):hotEntry / outboxItem 新增可选 branchName(来源 git 分支),旧记录缺省合法。
-  assert.equal(spec.version, 8, '新增可选 branchName 字段按存储版本纪律升到 v8')
-  assert.equal(DOMAIN_VERSION, 8)
-  assert.deepEqual(spec.compatibleVersions, [1, 2, 3, 4, 5, 6, 7], '旧版本号保留,旧域可照常打开读取')
+  // v8 → v9(2026-12-25):移除已废弃的 evidence/evidenceEvent 与 negativeSince,旧域仍可打开读取。
+  assert.equal(spec.version, 9, '移除已废弃字段按存储版本纪律升到 v9')
+  assert.equal(DOMAIN_VERSION, 9)
+  assert.deepEqual(spec.compatibleVersions, [1, 2, 3, 4, 5, 6, 7, 8], '旧版本号保留,旧域可照常打开读取')
   assert.equal(spec.layout, 'per-record')
   assert.equal(spec.invalidRecords, 'backup-and-skip')
 })
@@ -73,12 +74,13 @@ test('batch domain spec:独立 neural_mind_extract 域,不改主域版本', () =
  * §14 使用观测域(0.6.7):独立短命域 + 两表。与 batch 域同一裁决——不升主域版本,
  * 旧插件回滚时忽略它即可。
  */
-test('usage domain spec:独立 neural_mind_usage 域,两表合法且不跟主域升版', () => {
+test('usage domain spec:独立 neural_mind_usage 域升级自身版本,兼容读 v1 且不跟主域升版', () => {
   const spec = usageDomainSpec()
   assert.equal(spec.name, USAGE_DOMAIN_NAME)
   assert.equal(spec.name, 'neural_mind_usage')
   assert.match(spec.name, UNIT_NAME_RE)
-  assert.equal(spec.version, 1)
+  assert.equal(spec.version, 2, '移除旧评分观测字段按存储版本纪律升到 v2')
+  assert.deepEqual(spec.compatibleVersions, [1], 'v1 使用观测记录仍可打开读取')
   assert.equal(spec.layout, 'per-record')
   assert.equal(spec.invalidRecords, 'backup-and-skip')
   assert.deepEqual(Object.keys(spec.tables).sort(), ['days', 'recent'])
@@ -88,9 +90,10 @@ test('usage domain spec:独立 neural_mind_usage 域,两表合法且不跟主域
   assert.equal(usageDayRecord.parse({ id: 'u_2026-11-10', date: '2026-11-10', counters: { 'inject.inject': 1 }, updatedAt: '2026-11-10T00:00:00.000Z' }).date, '2026-11-10')
   const recent = usageRecentRecord.parse({
     id: 'r_1794238785501_1', ts: '2026-11-10T00:19:45.000Z', mode: 'inject', records: 3, chars: 420, sessionId: 'sess',
-    items: [{ id: 'm_1', r: 0.72, s: 0.41, c: 0.8, e: 1.3, src: 'user', k: 'event', v: true }],
+    items: [{ id: 'm_1', r: 0.72, s: 0.41, c: 0.8, src: 'user', k: 'event', v: true }],
   })
   assert.equal(recent.items[0].src, 'user')
+  assert.equal(Object.hasOwn(recent.items[0], 'e'), false)
   assert.throws(() => usageRecentRecord.parse({ id: 'x', ts: 't', mode: 'nope', records: 0, chars: 0, sessionId: '' }), /mode/)
 })
 
@@ -178,7 +181,6 @@ test('记录 schema:vectors 按模型保留(不被 strip);旧 chunks/embeddingMo
     eventTime: '2026-11-24T00:00:00.000Z',
     workspaceId: '/repo/a',
     sessionId: 's',
-    evidence: [],
     status: 'active',
     createdAt: '2026-11-24T00:00:00.000Z',
   }
@@ -220,7 +222,6 @@ function eventRecord(over = {}) {
     eventTime: '2026-12-03T00:00:00.000Z',
     workspaceId: '/repo/a',
     sessionId: 's',
-    evidence: [],
     status: 'active',
     createdAt: '2026-12-03T00:00:00.000Z',
     ...over,
@@ -292,9 +293,68 @@ test('记录 schema:退役字段不再被保留(temporal / supersededBy / expire
   }
   assert.equal(parsed.temporal, undefined)
   // 事件记录的最小必填面:少一个必填字段,下次 open 会把整条当坏数据搬进备份并跳过。
-  for (const field of ['kind', 'content', 'source', 'importance', 'confidence', 'eventTime', 'workspaceId', 'sessionId', 'evidence', 'status', 'createdAt']) {
+  for (const field of ['kind', 'content', 'source', 'importance', 'confidence', 'eventTime', 'workspaceId', 'sessionId', 'status', 'createdAt']) {
     const broken = eventRecord()
     delete broken[field]
     assert.throws(() => memoryRecord.parse(broken), undefined, `缺 ${field} 必须判非法(否则 open 时被 backup-and-skip)`)
   }
+})
+
+test('v9 清理旧评分存储:主域/notes 域升版兼容旧库,旧 evidence 与负分计时被剥离,notes 拒绝 processing', async () => {
+  const schema = await import('../lib/schema.js')
+  assert.equal(Object.hasOwn(schema, 'evidenceEvent'), false, 'evidenceEvent 定义已随 v9 移除')
+  assert.equal(DOMAIN_VERSION, 9)
+  assert.deepEqual(domainSpec().compatibleVersions, [1, 2, 3, 4, 5, 6, 7, 8])
+  // 主域:旧库记录可继续解析打开,但废弃字段不再进入现行记录。
+  const legacyMemory = memoryRecord.parse(eventRecord({
+    evidence: [{ ts: '2026-12-03T00:00:00.000Z', weight: 1, kind: 'reinforce', targetId: 'm_other' }],
+    negativeSince: '2026-12-03T00:00:00.000Z',
+  }))
+  assert.equal(Object.hasOwn(legacyMemory, 'evidence'), false, '读取旧记录后 evidence 被 schema 剥离')
+  assert.equal(Object.hasOwn(legacyMemory, 'negativeSince'), false, '读取旧记录后 negativeSince 被 schema 剥离')
+  assert.equal(legacyMemory.content, eventRecord().content, '正文等现行字段保持原样')
+  assert.equal('evidence' in eventRecord(), false)
+
+  const notesSpec = notesDomainSpec()
+  assert.equal(notesSpec.version, NOTES_DOMAIN_VERSION)
+  assert.equal(notesSpec.version, 6)
+  assert.deepEqual(notesSpec.compatibleVersions, [4, 5], 'v4/v5 旧笔记与纪要可打开')
+  const now = '2026-12-25T00:00:00.000Z'
+  const note = noteRecord.parse({
+    id: 'n_v6', kind: 'note', scope: 'workspace', scopeId: 'ws-a', workspaceId: 'ws-a', title: '现行笔记',
+    scopeNote: '范围', blocks: [{ id: 'b1', role: 'summary', text: '正文' }], content: '正文', topic: '主题',
+    sourceCaptureIds: [], revision: 1, status: 'active', source: 'unknown', importance: 6, confidence: 0.8,
+    eventTime: now, createdAt: now, updatedAt: now, sessionId: '',
+  })
+  assert.equal(Object.hasOwn(note, 'evidence'), false, '现行笔记无需写 evidence')
+  const legacyNote = notesSpec.tables.notes.valueSchema.parse({
+    ...note, tz: 'Asia/Shanghai', evidence: [{ ts: now, weight: 1, kind: 'challenge' }],
+  })
+  assert.equal(legacyNote.tz, 'Asia/Shanghai', 'v5 旧笔记其他字段照常保留')
+  assert.equal(Object.hasOwn(legacyNote, 'evidence'), false, 'v5 旧笔记的空/旧 evidence 数组在 v6 被剥离')
+  assert.equal(Object.hasOwn(legacyNote, 'branchNames'), false, '旧记录缺可选分支字段仍合法')
+
+  const captureBase = {
+    id: 'c_v6', workspaceId: 'ws-a', sessionId: 's-a', partIndex: 0, turnStart: 1, turnEnd: 1,
+    startSeq: 1, endSeq: 2, content: '纪要正文', attempts: 0, createdAt: now, updatedAt: now,
+  }
+  for (const status of ['pending', 'done', 'dead', 'hidden']) {
+    assert.equal(notesSpec.tables.captures.valueSchema.parse({ ...captureBase, status }).status, status, `${status} 仍是现行纪要状态`)
+  }
+  assert.throws(
+    () => notesSpec.tables.captures.valueSchema.parse({ ...captureBase, status: 'processing' }),
+    /status/,
+    '从未写入过的 processing 已从 v6 状态枚举移除',
+  )
+  // 使用观测域 v2:v1 旧明细（带 e/eAvg）仍可解析,已废弃的评分观测字段被剥离。
+  assert.equal(USAGE_DOMAIN_VERSION, 2)
+  const legacyUsage = usageRecentRecord.parse({
+    id: 'r_old_1', ts: now, mode: 'inject', records: 1, chars: 42, sessionId: 's',
+    items: [{ id: 'm_old', r: 0.72, s: 0.41, c: 0.8, e: 1.3, src: 'user', k: 'event', v: true }],
+    quality: { n: 1, rAvg: 0.72, rMin: 0.72, sAvg: 0.41, cAvg: 0.8, cMin: 0.8, eAvg: 1.3, lowTrust: 0, unverified: 0 },
+  })
+  assert.equal(Object.hasOwn(legacyUsage.items[0], 'e'), false, '旧观测明细的 e 被剥离')
+  assert.equal(Object.hasOwn(legacyUsage.quality, 'eAvg'), false, '旧观测聚合的 eAvg 被剥离')
+  assert.equal(legacyUsage.items[0].r, 0.72)
+  assert.equal(legacyUsage.quality.cAvg, 0.8)
 })

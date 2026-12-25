@@ -57,7 +57,6 @@ function memory(over) {
     confidence: 0.9,
     eventTime: createdAt,
     sessionId: 's1',
-    evidence: [],
     status: 'active',
     createdAt,
     updatedAt: createdAt,

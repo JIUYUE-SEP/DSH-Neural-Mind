@@ -59,7 +59,7 @@ test('记忆页:工作区主题笔记可列出/看详情,并归档、恢复、�
         return {
           ok: true,
           row: {
-            ...row, evidence: [], filePaths: [], confidence: 0.8, suspect: false, vectors: { current: 'lex-test', currentHasVectors: true, count: 1, models: [] },
+            ...row, filePaths: [], confidence: 0.8, suspect: false, vectors: { current: 'lex-test', currentHasVectors: true, count: 1, models: [] },
             chunkCount: 2, embeddingModel: 'lex-test', sessionId: '', sourceRange: null, sourceExpandable: false,
           },
         }

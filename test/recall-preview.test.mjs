@@ -3,7 +3,7 @@
  *  - 现行语料只有主题笔记与未消化 L0 热缓冲:笔记走 renderNoteHit,热缓冲按 inject-render.js
  *    真实 renderHit 渲染;budgetAdmission 单轮/会话上限逐条生效并标 included / previewSkip;
  *    preview.lines 只收 included;旧事件/未决/律法/SOUL 即使混进诊断也不出现;
- *  - notes 分支复用同一 budgetAdmission,高证据/staged 仅会话上限豁免;
+ *  - notes 分支复用同一 budgetAdmission,单轮或会话上限用尽都丢整条,旧高证据/暂存值不豁免;
  *  - 只读诊断只判定不写库(notes / hotbuffer 内容不变);
  *  - 无时间窗第一遍 workspaceOnly 同域优先,可注入集合为空才回退全池;重排阈值整题拦截不回退;
  *    时间窗查询传 timeWindowLane 且不走同域优先;
@@ -67,7 +67,6 @@ function noteRecord(id, over = {}) {
     eventTime: '2026-12-19T01:00:00.000Z',
     createdAt: '2026-12-19T01:00:00.000Z',
     updatedAt: '2026-12-19T02:00:00.000Z',
-    evidence: [],
     sessionId: '',
     hidden: false,
     ...over,
@@ -172,7 +171,7 @@ test('recallPreview:热缓冲按真实 budgetAdmission 计单轮预算,超限标
   assert.equal(body.approximations.sessionUsedChars, 0, '返回保留会话 usedChars 从 0 起的近似说明')
 })
 
-test('recallPreview:会话预算用尽后仅高证据(parts.evidence>=1.2)热缓冲豁免;单轮上限照常生效', async () => {
+test('recallPreview:会话预算用尽后所有后续热缓冲一律拦截,旧 parts.evidence 高值不再豁免;单轮上限照常生效', async () => {
   const now = new Date().toISOString()
   const base = { workspaceId: 'ws-a', workspaceLabel: 'a', createdAt: now }
   const normal1 = hotRecord('hb_n1', { ...base, content: 'N1' })
@@ -205,12 +204,13 @@ test('recallPreview:会话预算用尽后仅高证据(parts.evidence>=1.2)热缓
   assert.equal(row('hb_n1').previewSkip, null)
   assert.equal(row('hb_n2').included, false)
   assert.equal(row('hb_n2').previewSkip, 'session-budget')
-  assert.equal(row('hb_high').included, true, 'parts.evidence >= 1.2 仅在会话上限用尽后豁免')
+  assert.equal(row('hb_high').included, false)
+  assert.equal(row('hb_high').previewSkip, 'session-budget', '旧 parts.evidence>=1.2 不再豁免会话上限')
   assert.equal(row('hb_below').included, false)
-  assert.equal(row('hb_below').previewSkip, 'session-budget', '1.19 未达高证据阈值,不豁免')
-  assert.equal(body.preview.lines.length, 2, 'preview.lines 只含 included 行')
-  assert.ok(body.preview.lines[0].includes('「N1」') && body.preview.lines[1].includes('「N4」'), '保持命中顺序')
-  assert.equal(body.preview.lines.join('\n').includes('「N2」') || body.preview.lines.join('\n').includes('「N5」'), false)
+  assert.equal(row('hb_below').previewSkip, 'session-budget', '未达旧阈值同样拦截,不再存在任何豁免档')
+  assert.equal(body.preview.lines.length, 1, 'preview.lines 只含真正 included 的首条')
+  assert.ok(body.preview.lines[0].includes('「N1」'))
+  assert.equal(['「N2」', '「N4」', '「N5」'].some((text) => body.preview.lines[0].includes(text)), false)
 
   // 单轮上限不受高证据豁免:单轮预算不够时同样被挡。
   const tight = testConfig({
@@ -229,9 +229,9 @@ test('recallPreview:会话预算用尽后仅高证据(parts.evidence>=1.2)热缓
   assert.deepEqual(tightBody.preview.lines, [])
 })
 
-test('recallPreview:notes 分支复用同一 budgetAdmission(单轮/会话上限与高证据豁免不再手写漂移)', async () => {
+test('recallPreview:notes 分支复用同一 budgetAdmission,会话/单轮用尽都丢整条且旧高证据值不豁免', async () => {
   const note = noteRecord('n_billing', { title: '计费偏好', scopeNote: '只记偏好', blocks: [{ id: 'b1', role: 'summary', text: '偏好月结。' }] })
-  const highNote = noteRecord('n_high', { title: '高证据笔记', scopeNote: '范围', blocks: [{ id: 'b1', role: 'summary', text: '反复印证过的结论。' }] })
+  const highNote = noteRecord('n_high', { title: '旧高证据笔记', scopeNote: '范围', blocks: [{ id: 'b1', role: 'summary', text: '旧高证据印记不再影响预算。' }] })
   const lowNote = noteRecord('n_low', { title: '低证据笔记', scopeNote: '范围', blocks: [{ id: 'b1', role: 'summary', text: '证据不足的结论。' }] })
   const hit = (record, evidence = 1) => hitOf(record, { parts: { evidence, E: evidence } })
 
@@ -259,9 +259,10 @@ test('recallPreview:notes 分支复用同一 budgetAdmission(单轮/会话上限
   assert.equal(row('n_low').included, false)
   assert.equal(row('n_low').notePreview.included, false, '旧 notePreview.included 字段保持')
   assert.equal(row('n_low').previewSkip, 'session-budget')
-  assert.equal(row('n_high').included, true)
-  assert.equal(row('n_high').previewSkip, null, 'notes 同样按 parts.evidence >= 1.2 豁免会话上限')
-  assert.deepEqual(body.preview.lines, [`- ${renderNoteHit(hit(note), { fullMaxChars: 800, maxChars: 800 }).text}`, `- ${renderNoteHit(hit(highNote), { fullMaxChars: 800, maxChars: 800 }).text}`])
+  assert.equal(row('n_high').included, false)
+  assert.equal(row('n_high').notePreview.included, false)
+  assert.equal(row('n_high').previewSkip, 'session-budget', 'notes 也按旧 parts.evidence>=1.2 不再豁免会话上限')
+  assert.deepEqual(body.preview.lines, [`- ${renderNoteHit(hit(note), { fullMaxChars: 800, maxChars: 800 }).text}`])
 
   // 单轮上限:notes 同样丢整条,标 single-turn-budget 且不进 preview.lines。
   const tight = testConfig({ excerptChars: 800, injectMaxChars: INJECT_WRAPPER_HEADER.length + 5, sessionInjectMaxChars: 6000 })
@@ -285,7 +286,7 @@ test('recallPreview:旧式事件/未决/律法/SOUL 与 hidden 即使从诊断�
     ['m_retired_soul', 'soul', '泄露正文 旧 SOUL 提议'],
   ].map(([id, kind, content]) => hitOf({
     id, kind, content, source: 'user', importance: 5, confidence: 0.9, eventTime: '2026-12-19T00:00:00.000Z',
-    workspaceId: 'ws-a', workspaceLabel: 'a', sessionId: 's-old', evidence: [], status: 'active', createdAt: '2026-12-19T00:00:00.000Z',
+    workspaceId: 'ws-a', workspaceLabel: 'a', sessionId: 's-old', status: 'active', createdAt: '2026-12-19T00:00:00.000Z',
   }))
   const hiddenNote = noteRecord('n_hidden', { hidden: true, title: '隐藏笔记', blocks: [{ id: 'b1', role: 'summary', text: '泄露正文 隐藏笔记' }] })
   const hiddenHot = hotRecord('hb_hidden', { hidden: true, content: '泄露正文 隐藏热缓冲' })
@@ -524,7 +525,7 @@ function ruleRecord(id, content, over = {}) {
   return {
     id, content, kind: 'rule', source: 'assistant', stagedBy: 'model', importance: 6, confidence: 0.7,
     eventTime: '2026-12-01T00:00:00.000Z', workspaceId: '/repo/public', sessionId: 's-rule',
-    evidence: [], status: 'active', createdAt: '2026-12-01T00:00:00.000Z', ...over,
+    status: 'active', createdAt: '2026-12-01T00:00:00.000Z', ...over,
   }
 }
 

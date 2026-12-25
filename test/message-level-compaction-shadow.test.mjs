@@ -90,7 +90,7 @@ function derivedMemory({ id, sessionId, startSeq, endSeq, content }) {
     id, kind: 'note', scope: 'workspace', scopeId: '/repo/a', workspaceId: '/repo/a', workspaceLabel: 'a',
     title: content, scopeNote: '测试范围', blocks: [{ id: 'b1', role: 'summary', text: content }], content,
     topic: content, sourceCaptureIds: [], revision: 1, status: 'active', source: 'user', importance: 5,
-    confidence: 1, eventTime: now, createdAt: now, updatedAt: now, evidence: [], sessionId, hidden: false,
+    confidence: 1, eventTime: now, createdAt: now, updatedAt: now, sessionId, hidden: false,
     vectorsRevision: 1, sourceRange: { startSeq, endSeq },
   }, embedder)
 }

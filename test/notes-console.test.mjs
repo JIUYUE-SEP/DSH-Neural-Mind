@@ -346,7 +346,7 @@ function transferFixture() {
       },
       list: () => {
         if (fixture.failReloads) return new Error('记忆列表读取失败')
-        const rows = visibleWorkspace().map((n) => ({ ...n, evidence: [], filePaths: [], sourceExpandable: false }))
+        const rows = visibleWorkspace().map((n) => ({ ...n, filePaths: [], sourceExpandable: false }))
         return {
           ok: true, total: rows.length, rows,
           facets: { status: { active: rows.length, staged: 0, archived: 0 }, kinds: { event: 0, pending: 0, note: rows.length }, workspaces: [] },
@@ -358,7 +358,7 @@ function transferFixture() {
         return {
           ok: true,
           row: {
-            ...row, evidence: [], filePaths: [], sourceExpandable: false, sessionId: '', sourceRange: null,
+            ...row, filePaths: [], sourceExpandable: false, sessionId: '', sourceRange: null,
             vectors: { current: 'lex-test', currentHasVectors: true, count: 1, models: [] }, chunkCount: 1, embeddingModel: 'lex-test',
           },
         }

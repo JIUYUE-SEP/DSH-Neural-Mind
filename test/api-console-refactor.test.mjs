@@ -37,7 +37,6 @@ function mem(id, over = {}) {
     workspaceId: 'ws-a',
     workspaceLabel: '工作区 A',
     sessionId: 'sess-1',
-    evidence: [],
     status: 'active',
     createdAt: '2026-12-01T00:00:00.000Z',
     ...over,

@@ -159,7 +159,7 @@ test('SOUL 冲突 append:带基线时手改同样先冲突;force 后追加到最
     await env.store.memories.put('m_append', {
       id: 'm_append', content: '追加的一句', kind: 'soul', source: 'assistant', entity: 'soul', stagedBy: 'model',
       soulMode: 'append', soulBaseHash: sha1('初始人格'), importance: 6, confidence: 0.7, eventTime: now,
-      workspaceId: '(unknown)', sessionId: 's-1', evidence: [], status: 'staged', createdAt: now,
+      workspaceId: '(unknown)', sessionId: 's-1', status: 'staged', createdAt: now,
     })
     await writeFile(env.soulFile, '手改后的最新版\n', 'utf8')
     const refused = await env.handlers.soulAdoptProposal({ id: 'm_append' })
@@ -183,7 +183,7 @@ test('SOUL 旧提议(无基线)兼容:append 刷新后直接追加;replace 无�
       await env.store.memories.put(id, {
         id, content, kind: 'soul', source: 'assistant', entity: 'soul', stagedBy: 'model',
         ...(mode === undefined ? {} : { soulMode: mode }), importance: 6, confidence: 0.7,
-        eventTime: old, workspaceId: '(unknown)', sessionId: 's-1', evidence: [], status: 'staged', createdAt: old,
+        eventTime: old, workspaceId: '(unknown)', sessionId: 's-1', status: 'staged', createdAt: old,
       })
     }
     await put('m_legacy_append', '旧追加句')
@@ -224,7 +224,7 @@ test('soulproposal:已 hard-hide(hidden)的旧 SOUL 提议不算重复,不泄露
     const base = {
       content: '同一份提议内容', kind: 'soul', source: 'assistant', entity: 'soul', stagedBy: 'model',
       importance: 6, confidence: 0.7, eventTime: '2026-12-01T00:00:00.000Z',
-      workspaceId: '(unknown)', sessionId: 's-1', evidence: [], createdAt: '2026-12-01T00:00:00.000Z',
+      workspaceId: '(unknown)', sessionId: 's-1', createdAt: '2026-12-01T00:00:00.000Z',
     }
     await env.store.memories.put(hiddenId, { ...base, id: hiddenId, status: 'archived', hidden: true })
     const outcome = await stageProposal({

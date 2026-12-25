@@ -12,8 +12,8 @@ const byClass = (tree, cls) => collectByProp(tree, 'className').filter((n) => St
 const findByAction = (tree, action, extra = () => true) => collectByProp(tree, 'data-action').find((n) => n.props['data-action'] === action && extra(n))
 const textOf = (node) => collectText(node).join('')
 
-async function mountOverview(overview, extraPayloads = {}) {
-  return mountMemoryPage({ payloads: { overview, ...extraPayloads } })
+async function mountOverview(overview, extraPayloads = {}, options = {}) {
+  return mountMemoryPage({ ...options, payloads: { overview, ...extraPayloads } })
 }
 
 test('总览:工作台顺序为待决定→最近更新的笔记→最近召回→运行详情;运行详情默认折叠', async () => {
@@ -392,6 +392,76 @@ test('总览:用量未落盘时如实说明，不假装有统计', async () => {
     const texts = collectText(tree)
     assert.ok(texts.includes('ovUsageUnavailable') && texts.includes('ovUsageUnavailableHint'))
     assert.equal(texts.includes('ovUsageInject'), false)
+  } finally {
+    mounted.harness.unmount()
+    mounted.restore()
+  }
+})
+
+test('总览:展开运行详情才读取记忆池统计，展示计数/估算体积/队列，可强制重算且失败保留旧数据显示就地错误', async () => {
+  const t = (key, vars) => (vars === undefined ? key : key + JSON.stringify(vars));
+  let fail = false;
+  const pool = {
+    ok: true,
+    available: true,
+    partial: false,
+    generatedAt: '2026-12-16T08:00:00.000Z',
+    counts: { active: 3, note: 4, hotTotal: 3, hotUndigested: 2, outboxPending: 1, outboxDead: 1, auditTotal: 9 },
+    volume: { memories: 0, notes: 1536, hotbuffer: 0, totalBytes: 1536 },
+    duplicates: { groups: 1, maxGroup: 2 },
+    queue: { outboxPending: 1, outboxDead: 1, oldestPendingAgeDays: 1.5, hotUndigested: 2 },
+    audit: { total: 9, oldest: null },
+    cacheTtlMs: 60000,
+  };
+  const mounted = await mountOverview(healthyOverview(), {
+    pool: () => (fail ? new Error('池统计暂时读不到') : pool),
+  }, { t });
+  try {
+    let tree = mounted.harness.rerender();
+    const poolCalls = () => mounted.calls.filter((call) => call.action === 'pool');
+    assert.equal(poolCalls().length, 0, '运行详情折叠时不发池统计请求');
+    assert.equal(byClass(tree, 'ov-pool-body').length, 0);
+
+    findByAction(tree, 'toggle-run-details').props.onClick();
+    await mounted.harness.settle(8);
+    tree = mounted.harness.rerender();
+    assert.equal(poolCalls().length, 1);
+    assert.deepEqual(poolCalls()[0].body, { action: 'pool' });
+    assert.equal(byClass(tree, 'ov-pool-body').length, 1);
+    const cells = byClass(byClass(tree, 'ov-pool-body')[0], 'ov-usage-cell').map(textOf);
+    assert.deepEqual(cells, ['ovPoolNotes4', 'ovPoolHot3', 'ovPoolPending1', 'ovPoolDead1']);
+    const text = textOf(tree);
+    assert.ok(text.includes('ovPoolVolume{"size":"1.5 KB"}'), '体积按 KB 估算展示');
+    assert.ok(text.includes('ovPoolUndigested{"n":"2"}'));
+    assert.ok(text.includes('ovPoolOldest{"days":1.5}'));
+    assert.ok(text.includes('ovPoolDuplicate{"n":1}'), '只有确有重复候选组时才展示');
+    assert.ok(text.includes('ovPoolUpdated{"time":'), '展示统计生成时间');
+    assert.equal(text.includes('ovPoolPartial'), false);
+
+    findByAction(tree, 'pool-refresh').props.onClick();
+    await mounted.harness.settle(8);
+    tree = mounted.harness.rerender();
+    assert.equal(poolCalls().length, 2);
+    assert.deepEqual(poolCalls()[1].body, { action: 'pool', refresh: true }, '手动刷新绕过统计缓存');
+
+    fail = true;
+    findByAction(tree, 'pool-refresh').props.onClick();
+    await mounted.harness.settle(8);
+    tree = mounted.harness.rerender();
+    assert.equal(poolCalls().length, 3);
+    const staleText = textOf(tree);
+    assert.ok(staleText.includes('ovPoolError') && staleText.includes('池统计暂时读不到'), '刷新失败就地报错');
+    assert.equal(byClass(tree, 'ov-pool-body').length, 1, '失败时保留上次统计，不清空看板');
+    assert.ok(staleText.includes('ovPoolNotes') && staleText.includes('ovPoolSub'), '旧统计仍可见');
+
+    fail = false;
+    findByAction(tree, 'pool-retry').props.onClick();
+    await mounted.harness.settle(8);
+    tree = mounted.harness.rerender();
+    assert.equal(poolCalls().length, 4);
+    assert.deepEqual(poolCalls()[3].body, { action: 'pool', refresh: true });
+    assert.equal(textOf(tree).includes('ovPoolError'), false, '重试成功后清掉错误');
+    assert.equal(findByAction(tree, 'pool-retry'), undefined);
   } finally {
     mounted.harness.unmount()
     mounted.restore()

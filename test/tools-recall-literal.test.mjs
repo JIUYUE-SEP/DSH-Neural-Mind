@@ -49,7 +49,6 @@ function note(over = {}) {
     eventTime: now,
     createdAt: now,
     updatedAt: now,
-    evidence: [],
     sessionId: 's1',
     hidden: false,
     vectorsRevision: 1,
